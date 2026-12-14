@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">APK Inspector Studio</string>
+    <string name="app_tagline">Offline-First APK Analysis Workstation</string>
+    <string name="foundation_badge">OFFLINE WORKSTATION</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_projects">Projects</string>
+    <string name="nav_workspace">Workspace</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_diagnostics">Diagnostics</string>
+    <string name="cd_navigate_back">Navigate back</string>
+    <string name="cd_open_settings">Open settings</string>
+
+    <!-- Home Dashboard -->
+    <string name="home_header_title">Workstation Dashboard</string>
+    <string name="home_header_subtitle">Local-only APK inspection workspace. Imported APKs are treated as untrusted input and are never executed or installed automatically.</string>
+    <string name="home_import_primary_action">Import APK</string>
+    <string name="home_import_card_title">Import APK Package</string>
+    <string name="home_import_card_subtitle">Read-only Storage Access Framework intake prepares an isolated app-private copy before static analysis.</string>
+    <string name="home_import_unavailable_title">APK Import Flow — Coming in Part 03</string>
+    <string name="home_import_unavailable_body">File intake, SHA-256 verification, ZIP archive validation, and static manifest parsing are scheduled for Part 03. No APK parsing or fake analysis is active yet.</string>
+    <string name="home_badge_part_03">Part 03</string>
+    <string name="home_badge_static">Static Safe</string>
+    <string name="home_badge_isolated">Runtime Isolated</string>
+    <string name="home_section_summary">Local Project Summary</string>
+    <string name="home_section_recent_projects">Recent Projects</string>
+    <string name="home_section_recent_activity">Recent Activity</string>
+    <string name="home_section_posture">Capability &amp; Boundary Posture</string>
+    <string name="home_metric_projects">Stored Projects</string>
+    <string name="home_metric_sessions">Recorded Sessions</string>
+    <string name="home_metric_storage">Local Storage Free</string>
+    <string name="home_metric_logs">Diagnostic Logs</string>
+    <string name="home_quick_projects">Browse Projects</string>
+    <string name="home_quick_history">View History</string>
+    <string name="home_empty_projects_title">Ready for Your First APK</string>
+    <string name="home_empty_projects_body">Tap Import APK to select a local .apk, .apks, or .xapk file via Android Storage Access Framework, validate its structure, and save an isolated working copy.</string>
+    <string name="home_empty_activity_title">No Application Activity Yet</string>
+    <string name="home_empty_activity_body">Recorded workstation actions such as APK imports, theme changes, project edits, and diagnostic checks will appear here.</string>
+
+    <!-- Import Screen -->
+    <string name="import_header_title">Import APK Package</string>
+    <string name="import_header_subtitle">Read-only SAF intake • Never installed or executed</string>
+    <string name="import_ready_title">Select an Android Package</string>
+    <string name="import_ready_body">Choose a local .apk, .apks split archive, or .xapk container. Files are streamed once to verify SHA-256, container safety, and binary manifest metadata.</string>
+    <string name="import_action_select_file">Select APK / APKS / XAPK</string>
+    <string name="import_action_select_another">Choose Another File</string>
+    <string name="import_action_cancel">Cancel Import</string>
+    <string name="import_action_open_workspace">Open in Workspace</string>
+    <string name="import_action_import_another">Import Another</string>
+    <string name="import_storage_strategy_title">Storage Strategy</string>
+    <string name="import_storage_strategy_body">Validated packages are copied into an isolated app-private workspace directory while retaining the read-only SAF source reference when supported. Your original file is never modified.</string>
+    <string name="import_active_limits_title">Active Safety Limits</string>
+    <string name="import_section_metadata">Extracted Metadata</string>
+    <string name="import_section_splits">Validated Splits (%1$d)</string>
+    <string name="import_section_warnings">Validation Warnings (%1$d)</string>
+    <string name="import_cancelled_title">Import Cancelled</string>
+    <string name="import_cancelled_body">The import was cancelled before completion and all temporary staging files were removed.</string>
+    <string name="import_failed_title">Import Rejected</string>
+    <string name="import_sha_copied">SHA-256 copied to clipboard.</string>
+    <string name="import_cd_copy_sha">Copy SHA-256 digest</string>
+
+    <!-- Projects Screen -->
+    <string name="projects_header_title">Projects</string>
+    <string name="projects_header_subtitle">Locally indexed APK workspaces stored in app-private storage. Original user files stay read-only.</string>
+    <string name="projects_search_placeholder">Search by name, package, or file</string>
+    <string name="projects_sort_recent">Recent</string>
+    <string name="projects_sort_name">Name</string>
+    <string name="projects_sort_size">Size</string>
+    <string name="projects_toggle_grid">Switch to grid layout</string>
+    <string name="projects_toggle_list">Switch to list layout</string>
+    <string name="projects_empty_title">No Projects Stored Locally</string>
+    <string name="projects_empty_body">Use Import APK to validate an .apk, .apks, or .xapk package via Storage Access Framework and create an isolated app-private workspace.</string>
+    <string name="projects_search_empty_title">No Matching Projects</string>
+    <string name="projects_search_empty_body">Try clearing your search query or adjusting the sort order.</string>
+    <string name="projects_action_open">Open</string>
+    <string name="projects_action_rename">Rename</string>
+    <string name="projects_action_remove_list">Remove from List</string>
+    <string name="projects_action_delete_working">Delete Working Data</string>
+    <string name="projects_action_more">More project actions</string>
+    <string name="projects_rename_dialog_title">Rename Project</string>
+    <string name="projects_rename_label">Project name</string>
+    <string name="projects_remove_confirm_title">Remove Project from List?</string>
+    <string name="projects_remove_confirm_body">This removes the project record and associated session index from APK Inspector Studio. Your original APK file will NOT be deleted.</string>
+    <string name="projects_delete_working_confirm_title">Delete Local Working Data?</string>
+    <string name="projects_delete_working_confirm_body">This removes extracted or temporary files inside the app-private working folder for this project. Your original APK file will NOT be deleted.</string>
+    <string name="projects_meta_package_unknown">Package unknown</string>
+    <string name="projects_meta_version_unknown">Version unknown</string>
+    <string name="projects_workspace_dir_label">App-Private Workspace</string>
+
+    <!-- Workspace Screen -->
+    <string name="workspace_header_title">Workspace</string>
+    <string name="workspace_no_project_title">No Project Selected</string>
+    <string name="workspace_no_project_body">Select an indexed APK project from Projects to prepare the inspection shell. No code, preview, or runtime traces are fabricated before real engines are added.</string>
+    <string name="workspace_go_to_projects">Choose Project</string>
+    <string name="workspace_not_running_badge">No APK Process Running</string>
+    <string name="workspace_not_implemented_badge">Not implemented yet</string>
+    <string name="workspace_tab_actual_preview">Actual Preview</string>
+    <string name="workspace_tab_reconstructed_preview">Reconstructed</string>
+    <string name="workspace_tab_code">Code</string>
+    <string name="workspace_tab_execution">Execution</string>
+    <string name="workspace_panel_preview_title">Preview Panel</string>
+    <string name="workspace_panel_code_title">Code Panel</string>
+    <string name="workspace_panel_execution_title">Execution Panel</string>
+    <string name="workspace_actual_preview_notice">Actual target-app preview is not implemented yet. No APK is installed or running in this workstation.</string>
+    <string name="workspace_reconstructed_preview_notice">Static layout and resource reconstruction preview is not implemented yet. Planned for a later phase after manifest and resource decoding.</string>
+    <string name="workspace_code_notice">DEX parsing, Smali disassembly, and source browsing are not implemented yet. No fabricated classes or bytecode are displayed.</string>
+    <string name="workspace_execution_notice">Runtime inspection and execution tracing are not implemented yet. No target process is attached or simulated.</string>
+    <string name="workspace_layout_tabs">Compact Tabs</string>
+    <string name="workspace_layout_split">Split Panels</string>
+    <string name="workspace_split_narrow">Decrease primary panel width</string>
+    <string name="workspace_split_widen">Increase primary panel width</string>
+    <string name="workspace_toggle_execution">Toggle execution panel</string>
+    <string name="workspace_change_project">Switch Project</string>
+    <string name="workspace_open_project_detail">Extract &amp; Artifacts</string>
+
+    <!-- Project Detail & Extraction Screen -->
+    <string name="detail_header_fallback">Project Details</string>
+    <string name="detail_extraction_engine_title">Artifact Extraction</string>
+    <string name="detail_status_not_extracted">Not Extracted</string>
+    <string name="detail_not_extracted_subtitle">Extract Manifest, DEX, resources, assets, and native libraries into an isolated versioned snapshot.</string>
+    <string name="detail_action_extract_now">Extract Artifacts</string>
+    <string name="detail_action_retry_extract">Re-Extract</string>
+    <string name="detail_action_cancel_extract">Cancel Extraction</string>
+    <string name="detail_action_open_artifacts">Browse Artifacts</string>
+    <string name="detail_action_verify_files">Verify Files</string>
+    <string name="detail_categories_title">Extracted Categories</string>
+    <string name="detail_warnings_title">Extraction Warnings (%1$d)</string>
+    <string name="detail_manifest_structured_title">Decoded Manifest Overview</string>
+    <string name="detail_manifest_permissions_label">Declared Permissions</string>
+    <string name="detail_manifest_components_label">Registered Components</string>
+    <string name="detail_browser_title">Extracted Artifacts</string>
+    <string name="detail_browser_search_placeholder">Filter by archive path, output path, or type</string>
+    <string name="detail_browser_part05_note">Artifact extraction and metadata indexing are active. Source code browsing and DEX decompilation belong to Part 05.</string>
+    <string name="detail_browser_empty_title">No Matching Artifacts</string>
+    <string name="detail_browser_empty_body">Adjust the category filter or search query to browse other extracted entries.</string>
+    <string name="detail_project_missing_title">Project Not Found</string>
+    <string name="detail_project_missing_body">This project record is no longer available in the local database.</string>
+    <string name="projects_action_details">Details &amp; Extract</string>
+    <string name="import_action_extract_details">Details &amp; Extract</string>
+
+    <!-- History Screen -->
+    <string name="history_header_title">History</string>
+    <string name="history_header_subtitle">Recorded static analysis and future runtime sessions stored locally.</string>
+    <string name="history_filter_all_projects">All Projects</string>
+    <string name="history_filter_all_types">All Types</string>
+    <string name="history_filter_analysis">Analysis</string>
+    <string name="history_filter_runtime">Runtime</string>
+    <string name="history_runtime_notice_title">Runtime Collection Not Implemented Yet</string>
+    <string name="history_runtime_notice_body">Runtime sessions will appear only after real, user-authorized instrumentation is implemented in a later phase. No simulated events are recorded.</string>
+    <string name="history_empty_title">No Recorded Sessions</string>
+    <string name="history_empty_body">Import and validation sessions are recorded automatically when you import an APK package. No fake history entries are generated.</string>
+    <string name="history_detail_title">Session Details</string>
+    <string name="history_detail_placeholder_note">Detailed artifact inspection and trace drill-down will connect to this session record in later phases.</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_header_title">Settings</string>
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_section_workspace_layout">Default Workspace Layout</string>
+    <string name="settings_layout_auto">Auto</string>
+    <string name="settings_layout_compact">Compact</string>
+    <string name="settings_layout_split">Split</string>
+    <string name="settings_layout_note">Controls how portrait and landscape panels arrange by default when opening Workspace.</string>
+    <string name="settings_section_storage">Local Storage Usage</string>
+    <string name="settings_storage_workspaces">App-Private Workspaces</string>
+    <string name="settings_storage_diagnostics">Diagnostic Logs</string>
+    <string name="settings_storage_available">Available on Device</string>
+    <string name="settings_section_security">Security &amp; Resource Limits</string>
+    <string name="settings_security_note">Strict caps guard against zip bombs and oversized untrusted archives.</string>
+    <string name="settings_limit_preset_conservative">Conservative</string>
+    <string name="settings_limit_preset_standard">Standard</string>
+    <string name="settings_limit_preset_large">Workstation</string>
+    <string name="settings_limit_max_apk_label">Max APK File Size</string>
+    <string name="settings_limit_max_entries_label">Max Archive Entries</string>
+    <string name="settings_limit_max_extract_label">Max Extracted Size</string>
+    <string name="settings_limit_max_ratio_label">Max Compression Ratio</string>
+    <string name="settings_section_observability">Observability &amp; Diagnostics</string>
+    <string name="settings_logging_enabled_title">Structured Local Logging</string>
+    <string name="settings_logging_enabled_subtitle">Redacts tokens, credentials, and sensitive paths before storage.</string>
+    <string name="settings_min_level_label">Minimum Log Level</string>
+    <string name="settings_open_diagnostics_title">Diagnostics Console</string>
+    <string name="settings_open_diagnostics_subtitle">View redacted logs, run redaction self-check, or export via SAF.</string>
+    <string name="settings_section_permissions">Privacy, Permissions &amp; Security</string>
+    <string name="settings_privacy_summary">100% offline-first. No account, telemetry, cloud sync, automatic APK installation, or broad external storage permissions.</string>
+    <string name="settings_section_about">About APK Inspector Studio</string>
+    <string name="settings_about_version">Version</string>
+    <string name="settings_about_app_id">Application ID</string>
+    <string name="settings_about_mode">Execution Model</string>
+    <string name="settings_about_mode_value">Offline-first • Static-safe</string>
+    <string name="settings_section_data_management">Local Data Management</string>
+    <string name="settings_clear_data_button">Clear Local Data</string>
+    <string name="settings_clear_data_subtitle">Clears indexed project records, session history, activity feed, app-private working copies, and diagnostic logs.</string>
+    <string name="settings_clear_data_confirm_title">Clear All Local Workstation Data?</string>
+    <string name="settings_clear_data_confirm_body">This permanently deletes all indexed projects, session records, activity logs, diagnostic files, and app-private working directories inside APK Inspector Studio. Your original APK files outside the app are NOT affected.</string>
+    <string name="settings_clear_data_success">All local workstation data cleared.</string>
+
+    <!-- Diagnostics Screen -->
+    <string name="diagnostics_header_title">Diagnostics Console</string>
+    <string name="diagnostics_header_subtitle">Crash-safe local log stream with automatic sensitive-data redaction.</string>
+    <string name="diagnostics_filter_all">ALL</string>
+    <string name="diagnostics_action_self_check">Run Self-Check</string>
+    <string name="diagnostics_action_export">Export Logs</string>
+    <string name="diagnostics_action_clear">Clear</string>
+    <string name="diagnostics_empty_title">No Matching Diagnostic Entries</string>
+    <string name="diagnostics_empty_body">Toggle logging on in Settings or run a diagnostic self-check to verify structured logging and sensitive-data redaction.</string>
+    <string name="diagnostics_clear_dialog_title">Clear Local Diagnostic Logs?</string>
+    <string name="diagnostics_clear_dialog_body">Deletes all stored local log entries and crash reports from the app-private diagnostics directory.</string>
+    <string name="diagnostics_crash_banner_title">Previous Local Crash Report Captured</string>
+    <string name="diagnostics_export_success">Redacted diagnostic log exported.</string>
+    <string name="diagnostics_self_check_done">Self-check recorded with redaction verification.</string>
+    <string name="diagnostics_logging_disabled_banner">Local logging is currently paused in Settings.</string>
+
+    <!-- Common Actions & Labels -->
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_save">Save</string>
+    <string name="action_close">Close</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_retry">Retry</string>
+    <string name="loading_caption">Loading workstation state…</string>
+    <string name="status_ready">Ready</string>
+    <string name="status_not_required">Not Required</string>
+    <string name="status_unavailable">Unavailable</string>
+    <string name="status_planned">Part 06+</string>
+
+    <!-- Part 05: Decompiler Engine -->
+    <string name="decompiler_screen_title">Decompiler Engine</string>
+    <string name="decompiler_open_action">Decompile &amp; Inspect</string>
+    <string name="decompiler_tab_overview">Status</string>
+    <string name="decompiler_tab_code">Code Viewer</string>
+    <string name="decompiler_tab_resources">Resources</string>
+    <string name="decompiler_tab_mappings">Mappings</string>
+    <string name="decompiler_action_run">Run Decompiler</string>
+    <string name="decompiler_action_rerun">Re-run Decompiler</string>
+    <string name="decompiler_action_cancel">Cancel Decompilation</string>
+    <string name="decompiler_cached_badge">Cached Output</string>
+    <string name="decompiler_all_succeeded_badge">All Classes Succeeded</string>
+    <string name="decompiler_partial_warning_badge">Partial / Warnings Present</string>
+    <string name="decompiler_reconstructed_banner_title">Reconstructed / Decompiled Output — Not Original Source</string>
+    <string name="decompiler_reconstructed_banner_body">Java-like output is reconstructed statically from Dalvik bytecode. Verify exact instruction behavior in Smali.</string>
+    <string name="decompiler_format_java">Java-like (Reconstructed)</string>
+    <string name="decompiler_format_smali">Smali</string>
+    <string name="decompiler_jump_to_smali">Jump to Smali</string>
+    <string name="decompiler_copy_code">Copy Code</string>
+    <string name="decompiler_copy_descriptor">Copy Descriptor</string>
+    <string name="decompiler_copied_code">Copied decompiled code to clipboard.</string>
+    <string name="decompiler_copied_descriptor">Copied original descriptor to clipboard.</string>
+    <string name="decompiler_search_in_class_hint">Search inside current class…</string>
+    <string name="decompiler_import_mapping">Import R8 / ProGuard Mapping</string>
+    <string name="decompiler_mapping_notice">Mapping files are stored per project and applied ONLY when explicitly enabled. Changing active mapping creates a separate cache key without altering extracted DEX files.</string>
+    <string name="decompiler_resources_boundary_notice">Decoded strictly from resources.arsc and res/**/*.xml. Arbitrary assets/ files remain separate and are never misclassified as Android resources.</string>
+    <string name="decompiler_no_extraction_title">Extraction Required First</string>
+    <string name="decompiler_no_extraction_body">Extract this APK on the Project Detail screen before running the decompiler engine.</string>
+    <string name="decompiler_empty_code_title">No Decompiled Classes Yet</string>
+    <string name="decompiler_empty_code_body">Run the decompiler from the Status tab to inspect reconstructed Java-like source and Smali.</string>
+    <string name="workspace_open_decompiler">Open Decompiler</string>
+    <string name="workspace_code_ready_badge">Decompiled</string>
+    <string name="workspace_code_not_run_notice">Run extraction and decompilation for this project to inspect reconstructed Java-like source, Smali, and decoded resources here.</string>
+</resources>

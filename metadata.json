@@ -1,0 +1,6 @@
+{
+  "name": "APK Inspector Studio",
+  "description": "Offline-first Android APK analysis and reverse-engineering workstation foundation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
