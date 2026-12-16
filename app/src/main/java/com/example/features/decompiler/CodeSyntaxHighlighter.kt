@@ -28,37 +28,98 @@ object CodeSyntaxHighlighter {
     private val SMALI_REGISTER_REGEX = Regex("""\b[vp]\d+\b""")
     private val SMALI_OPCODE_REGEX = Regex("""^\s*([a-z][a-z0-9/-]*)\b""")
 
+    private val XML_TAG_REGEX = Regex("""</?[A-Za-z0-9_.:-]+|/?>""")
+    private val XML_ATTR_REGEX = Regex("""\s([A-Za-z0-9_.:-]+)=""")
+
     fun highlightLine(
         line: String,
         format: DecompilerOutputFormat,
         colors: SyntaxHighlightColors,
         searchQuery: String = "",
+        isRegexSearch: Boolean = false,
+        caseSensitive: Boolean = false,
     ): AnnotatedString = buildAnnotatedString {
         append(line)
 
-        if (format == DecompilerOutputFormat.SMALI) {
-            highlightSmaliLine(line, colors)
-        } else {
-            highlightJavaLine(line, colors)
+        when (format) {
+            DecompilerOutputFormat.SMALI -> highlightSmaliLine(line, colors)
+            DecompilerOutputFormat.DECODED_XML -> highlightXmlLine(line, colors)
+            DecompilerOutputFormat.JAVA_LIKE_RECONSTRUCTED -> highlightJavaLine(line, colors)
+            DecompilerOutputFormat.RESOURCE_TABLE -> highlightResourceLine(line, colors)
         }
 
         if (searchQuery.isNotBlank()) {
-            val lowerLine = line.lowercase()
-            val lowerQuery = searchQuery.lowercase()
-            var startIndex = 0
-            while (true) {
-                val found = lowerLine.indexOf(lowerQuery, startIndex)
-                if (found < 0) break
-                addStyle(
-                    style = SpanStyle(
-                        background = colors.searchMatchBackground,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    start = found,
-                    end = (found + lowerQuery.length).coerceAtMost(line.length),
-                )
-                startIndex = found + lowerQuery.length.coerceAtLeast(1)
+            if (isRegexSearch) {
+                val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+                runCatching { Regex(searchQuery, options) }.getOrNull()?.let { rx ->
+                    rx.findAll(line).take(32).forEach { m ->
+                        if (m.range.first <= m.range.last) {
+                            addStyle(
+                                style = SpanStyle(
+                                    background = colors.searchMatchBackground,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                start = m.range.first,
+                                end = (m.range.last + 1).coerceAtMost(line.length),
+                            )
+                        }
+                    }
+                }
+            } else {
+                val haystack = if (caseSensitive) line else line.lowercase()
+                val needle = if (caseSensitive) searchQuery else searchQuery.lowercase()
+                var startIndex = 0
+                while (true) {
+                    val found = haystack.indexOf(needle, startIndex)
+                    if (found < 0) break
+                    addStyle(
+                        style = SpanStyle(
+                            background = colors.searchMatchBackground,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        start = found,
+                        end = (found + needle.length).coerceAtMost(line.length),
+                    )
+                    startIndex = found + needle.length.coerceAtLeast(1)
+                }
             }
+        }
+    }
+
+    private fun AnnotatedString.Builder.highlightXmlLine(
+        line: String,
+        colors: SyntaxHighlightColors,
+    ) {
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith("<!--") || trimmed.startsWith("<?")) {
+            addStyle(SpanStyle(color = colors.comment), 0, line.length)
+            return
+        }
+        XML_TAG_REGEX.findAll(line).forEach { m ->
+            addStyle(
+                SpanStyle(color = colors.keyword, fontWeight = FontWeight.SemiBold),
+                m.range.first,
+                m.range.last + 1,
+            )
+        }
+        XML_ATTR_REGEX.findAll(line).forEach { m ->
+            val grp = m.groups[1] ?: return@forEach
+            addStyle(SpanStyle(color = colors.type), grp.range.first, grp.range.last + 1)
+        }
+        STRING_REGEX.findAll(line).forEach { m ->
+            addStyle(SpanStyle(color = colors.stringLiteral), m.range.first, m.range.last + 1)
+        }
+    }
+
+    private fun AnnotatedString.Builder.highlightResourceLine(
+        line: String,
+        colors: SyntaxHighlightColors,
+    ) {
+        NUMBER_REGEX.findAll(line).forEach { m ->
+            addStyle(SpanStyle(color = colors.number), m.range.first, m.range.last + 1)
+        }
+        STRING_REGEX.findAll(line).forEach { m ->
+            addStyle(SpanStyle(color = colors.stringLiteral), m.range.first, m.range.last + 1)
         }
     }
 

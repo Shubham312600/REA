@@ -578,6 +578,7 @@ class BuiltInPureKotlinDecompilerProvider : DecompilerProvider {
                 registerCount = m.registersSize,
                 instructionCount = disasm?.instructions?.size ?: 0,
                 codeOffset = m.codeOffset,
+                dexMethodIndex = m.methodIndex,
                 javaLineStart = javaResult.methodLineStarts[key] ?: 1,
                 smaliLineStart = smaliResult.methodLineStarts[key] ?: 1,
                 lineMappings = m.lineMappings,

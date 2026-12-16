@@ -29,20 +29,28 @@ import androidx.navigation.navArgument
 import com.example.AppContainer
 import com.example.R
 import com.example.core.model.ProjectId
+import com.example.features.actualpreview.ActualPreviewScreen
+import com.example.features.actualpreview.ActualPreviewViewModel
 import com.example.features.decompiler.DecompilerScreen
 import com.example.features.decompiler.DecompilerViewModel
 import com.example.features.diagnostics.DiagnosticsScreen
 import com.example.features.diagnostics.DiagnosticsViewModel
+import com.example.features.explorer.CodeExplorerScreen
+import com.example.features.explorer.ExplorerViewModel
 import com.example.features.history.HistoryScreen
 import com.example.features.history.HistoryViewModel
 import com.example.features.home.HomeScreen
 import com.example.features.home.HomeViewModel
 import com.example.features.importapk.ImportScreen
 import com.example.features.importapk.ImportViewModel
+import com.example.features.preview.PreviewViewModel
+import com.example.features.preview.ReconstructedPreviewScreen
 import com.example.features.projectdetail.ProjectDetailScreen
 import com.example.features.projectdetail.ProjectDetailViewModel
 import com.example.features.projects.ProjectsScreen
 import com.example.features.projects.ProjectsViewModel
+import com.example.features.runtime.RuntimeMonitorScreen
+import com.example.features.runtime.RuntimeMonitorViewModel
 import com.example.features.settings.SettingsScreen
 import com.example.features.settings.SettingsViewModel
 import com.example.features.workspace.WorkspaceScreen
@@ -60,10 +68,31 @@ object ApkInspectorRoutes {
     const val ROUTE_IMPORT = "import"
     const val ROUTE_PROJECT_DETAIL_PATTERN = "project_detail/{projectId}"
     const val ROUTE_DECOMPILER_PATTERN = "decompiler/{projectId}"
+    const val ROUTE_EXPLORER_PATTERN = "explorer/{projectId}?documentId={documentId}"
+    const val ROUTE_PREVIEW_PATTERN = "preview/{projectId}?documentId={documentId}"
+    const val ROUTE_ACTUAL_PREVIEW_PATTERN = "actual_preview/{projectId}"
+    const val ROUTE_RUNTIME_MONITOR_PATTERN = "runtime_monitor/{projectId}"
     const val ARG_PROJECT_ID = "projectId"
+    const val ARG_DOCUMENT_ID = "documentId"
 
     fun projectDetailRoute(projectId: ProjectId): String = "project_detail/${projectId.value}"
     fun decompilerRoute(projectId: ProjectId): String = "decompiler/${projectId.value}"
+    fun explorerRoute(projectId: ProjectId, documentId: String? = null): String =
+        if (documentId.isNullOrBlank()) {
+            "explorer/${projectId.value}"
+        } else {
+            "explorer/${projectId.value}?documentId=${android.net.Uri.encode(documentId)}"
+        }
+
+    fun previewRoute(projectId: ProjectId, documentId: String? = null): String =
+        if (documentId.isNullOrBlank()) {
+            "preview/${projectId.value}"
+        } else {
+            "preview/${projectId.value}?documentId=${android.net.Uri.encode(documentId)}"
+        }
+
+    fun actualPreviewRoute(projectId: ProjectId): String = "actual_preview/${projectId.value}"
+    fun runtimeMonitorRoute(projectId: ProjectId): String = "runtime_monitor/${projectId.value}"
 }
 
 @Composable
@@ -144,6 +173,30 @@ fun ApkInspectorApp(
         }
     }
 
+    fun navigateToExplorer(projectId: ProjectId, documentId: String? = null) {
+        navController.navigate(ApkInspectorRoutes.explorerRoute(projectId, documentId)) {
+            launchSingleTop = true
+        }
+    }
+
+    fun navigateToPreview(projectId: ProjectId, documentId: String? = null) {
+        navController.navigate(ApkInspectorRoutes.previewRoute(projectId, documentId)) {
+            launchSingleTop = true
+        }
+    }
+
+    fun navigateToActualPreview(projectId: ProjectId) {
+        navController.navigate(ApkInspectorRoutes.actualPreviewRoute(projectId)) {
+            launchSingleTop = true
+        }
+    }
+
+    fun navigateToRuntimeMonitor(projectId: ProjectId) {
+        navController.navigate(ApkInspectorRoutes.runtimeMonitorRoute(projectId)) {
+            launchSingleTop = true
+        }
+    }
+
     ResponsiveScaffold(
         destinations = topLevelItems,
         selectedRoute = selectedTopLevelRoute,
@@ -195,6 +248,10 @@ fun ApkInspectorApp(
                     onNavigateToProjects = { navigateTopLevel(ApkInspectorRoutes.ROUTE_PROJECTS) },
                     onOpenProjectDetail = ::navigateToProjectDetail,
                     onOpenDecompiler = ::navigateToDecompiler,
+                    onOpenExplorer = { pid -> navigateToExplorer(pid) },
+                    onOpenReconstructedPreview = { pid -> navigateToPreview(pid) },
+                    onOpenActualPreview = { pid -> navigateToActualPreview(pid) },
+                    onOpenRuntimeMonitor = { pid -> navigateToRuntimeMonitor(pid) },
                 )
             }
 
@@ -267,6 +324,10 @@ fun ApkInspectorApp(
                         navigateTopLevel(ApkInspectorRoutes.ROUTE_WORKSPACE)
                     },
                     onOpenDecompiler = { navigateToDecompiler(projectId) },
+                    onOpenExplorer = { navigateToExplorer(projectId) },
+                    onOpenPreview = { navigateToPreview(projectId) },
+                    onOpenActualPreview = { navigateToActualPreview(projectId) },
+                    onOpenRuntimeMonitor = { navigateToRuntimeMonitor(projectId) },
                 )
             }
 
@@ -284,6 +345,97 @@ fun ApkInspectorApp(
                 )
                 DecompilerScreen(
                     viewModel = decompilerVm,
+                    onNavigateBack = { navController.popBackStack() },
+                )
+            }
+
+            composable(
+                route = ApkInspectorRoutes.ROUTE_EXPLORER_PATTERN,
+                arguments = listOf(
+                    navArgument(ApkInspectorRoutes.ARG_PROJECT_ID) { type = NavType.StringType },
+                    navArgument(ApkInspectorRoutes.ARG_DOCUMENT_ID) {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+            ) { entry ->
+                val rawId = entry.arguments?.getString(ApkInspectorRoutes.ARG_PROJECT_ID).orEmpty()
+                val docId = entry.arguments?.getString(ApkInspectorRoutes.ARG_DOCUMENT_ID)?.takeIf { it.isNotBlank() }
+                val projectId = ProjectId(rawId)
+                val explorerVm: ExplorerViewModel = viewModel(
+                    key = "explorer_${rawId}_${docId.orEmpty()}",
+                    factory = ExplorerViewModel.factory(container, projectId, initialDocumentId = docId),
+                )
+                CodeExplorerScreen(
+                    viewModel = explorerVm,
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenDecompiler = { navigateToDecompiler(projectId) },
+                    onOpenPreview = { layoutDocId -> navigateToPreview(projectId, layoutDocId) },
+                )
+            }
+
+            composable(
+                route = ApkInspectorRoutes.ROUTE_PREVIEW_PATTERN,
+                arguments = listOf(
+                    navArgument(ApkInspectorRoutes.ARG_PROJECT_ID) { type = NavType.StringType },
+                    navArgument(ApkInspectorRoutes.ARG_DOCUMENT_ID) {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+            ) { entry ->
+                val rawId = entry.arguments?.getString(ApkInspectorRoutes.ARG_PROJECT_ID).orEmpty()
+                val docId = entry.arguments?.getString(ApkInspectorRoutes.ARG_DOCUMENT_ID)?.takeIf { it.isNotBlank() }
+                val projectId = ProjectId(rawId)
+                val previewVm: PreviewViewModel = viewModel(
+                    key = "preview_${rawId}_${docId.orEmpty()}",
+                    factory = PreviewViewModel.factory(container, projectId, initialDocumentId = docId),
+                )
+                ReconstructedPreviewScreen(
+                    viewModel = previewVm,
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenInExplorer = { targetDocId -> navigateToExplorer(projectId, targetDocId) },
+                    onOpenDecompiler = { navigateToDecompiler(projectId) },
+                )
+            }
+
+            composable(
+                route = ApkInspectorRoutes.ROUTE_ACTUAL_PREVIEW_PATTERN,
+                arguments = listOf(
+                    navArgument(ApkInspectorRoutes.ARG_PROJECT_ID) { type = NavType.StringType },
+                ),
+            ) { entry ->
+                val rawId = entry.arguments?.getString(ApkInspectorRoutes.ARG_PROJECT_ID).orEmpty()
+                val projectId = ProjectId(rawId)
+                val actualVm: ActualPreviewViewModel = viewModel(
+                    key = "actual_preview_$rawId",
+                    factory = ActualPreviewViewModel.factory(container, projectId),
+                )
+                ActualPreviewScreen(
+                    viewModel = actualVm,
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenReconstructedPreview = { navigateToPreview(projectId) },
+                    onOpenExplorer = { navigateToExplorer(projectId) },
+                    onOpenRuntimeMonitor = { navigateToRuntimeMonitor(projectId) },
+                )
+            }
+
+            composable(
+                route = ApkInspectorRoutes.ROUTE_RUNTIME_MONITOR_PATTERN,
+                arguments = listOf(
+                    navArgument(ApkInspectorRoutes.ARG_PROJECT_ID) { type = NavType.StringType },
+                ),
+            ) { entry ->
+                val rawId = entry.arguments?.getString(ApkInspectorRoutes.ARG_PROJECT_ID).orEmpty()
+                val projectId = ProjectId(rawId)
+                val runtimeVm: RuntimeMonitorViewModel = viewModel(
+                    key = "runtime_monitor_$rawId",
+                    factory = RuntimeMonitorViewModel.factory(container, projectId),
+                )
+                RuntimeMonitorScreen(
+                    viewModel = runtimeVm,
                     onNavigateBack = { navController.popBackStack() },
                 )
             }

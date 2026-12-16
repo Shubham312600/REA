@@ -200,6 +200,11 @@ object ResourceTableDecoder {
                 val entryCount = buf.getInt(pos + 12).coerceIn(0, limits.maxResourceEntries)
                 val entriesStart = buf.getInt(pos + 16)
                 val typeName = typeStrings.getOrNull(typeId - 1) ?: "type_0x${typeId.toString(16)}"
+                val configQualifier = parseResTableConfigQualifier(
+                    buf = buf,
+                    configStart = pos + 20,
+                    maxConfigBytes = (cHeaderSize - 20).coerceAtLeast(0),
+                )
                 val offsetsBase = pos + cHeaderSize
 
                 for (entryIdx in 0 until entryCount) {
@@ -259,7 +264,7 @@ object ResourceTableDecoder {
                         typeName = typeName,
                         entryName = entryName,
                         resourceCategory = decoded.category,
-                        configQualifier = "default",
+                        configQualifier = configQualifier,
                         valuePreview = decoded.preview,
                         rawValueType = decoded.rawTypeLabel,
                         isUnknownOrUnsupported = decoded.isUnknown,
@@ -491,5 +496,67 @@ object ResourceTableDecoder {
             else -> 1.0f / (1 shl 31)
         }
         return mantissa * mult
+    }
+
+    internal fun parseResTableConfigQualifier(
+        buf: ByteBuffer,
+        configStart: Int,
+        maxConfigBytes: Int,
+    ): String {
+        if (maxConfigBytes < 8 || configStart + 8 > buf.limit()) return "default"
+        val configSize = buf.getInt(configStart).coerceAtMost(maxConfigBytes)
+        if (configSize < 12) return "default"
+
+        val parts = mutableListOf<String>()
+        // Locale bytes at +8..+11 inside ResTable_config (language[2], country[2])
+        if (configSize >= 12 && configStart + 12 <= buf.limit()) {
+            val lang0 = buf.get(configStart + 8).toInt() and 0xFF
+            val lang1 = buf.get(configStart + 9).toInt() and 0xFF
+            val reg0 = buf.get(configStart + 10).toInt() and 0xFF
+            val reg1 = buf.get(configStart + 11).toInt() and 0xFF
+            val lang = if (lang0 in 0x61..0x7A && lang1 in 0x61..0x7A) {
+                "${lang0.toChar()}${lang1.toChar()}"
+            } else {
+                ""
+            }
+            val region = if (reg0 in 0x41..0x5A && reg1 in 0x41..0x5A) {
+                "r${reg0.toChar()}${reg1.toChar()}"
+            } else {
+                ""
+            }
+            if (lang.isNotEmpty()) {
+                parts += if (region.isNotEmpty()) "$lang-$region" else lang
+            }
+        }
+
+        // ScreenType at +12..+15: orientation(1), touchscreen(1), density(2)
+        if (configSize >= 16 && configStart + 16 <= buf.limit()) {
+            val orientation = buf.get(configStart + 12).toInt() and 0xFF
+            when (orientation) {
+                1 -> parts += "port"
+                2 -> parts += "land"
+            }
+            val density = buf.getShort(configStart + 14).toInt() and 0xFFFF
+            when (density) {
+                120 -> parts += "ldpi"
+                160 -> parts += "mdpi"
+                213 -> parts += "tvdpi"
+                240 -> parts += "hdpi"
+                320 -> parts += "xhdpi"
+                480 -> parts += "xxhdpi"
+                640 -> parts += "xxxhdpi"
+                0xFFFE -> parts += "anydpi"
+                0xFFFF -> parts += "nodpi"
+                else -> if (density in 1..1000) parts += "${density}dpi"
+            }
+        }
+
+        // Version at +24..+27: sdkVersion(2), minorVersion(2)
+        if (configSize >= 26 && configStart + 26 <= buf.limit()) {
+            val sdkVersion = buf.getShort(configStart + 24).toInt() and 0xFFFF
+            if (sdkVersion > 0) parts += "v$sdkVersion"
+        }
+
+        return if (parts.isEmpty()) "default" else parts.joinToString("-")
     }
 }

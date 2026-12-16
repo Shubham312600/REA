@@ -2,8 +2,20 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Zero broad storage or network permissions required for offline-first Part 01 foundation. -->
-    <!-- User file selection and log export use Android Storage Access Framework (SAF). -->
+    <!-- Zero broad storage or network permissions required for offline-first foundation. -->
+    <!-- User file selection, log export, and screenshots use SAF and Android Photo Picker. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Targeted visibility for launcher-capable target packages without QUERY_ALL_PACKAGES. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:name=".ApkInspectorApplication"
@@ -26,6 +38,21 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".runtime.selftest.SampleInstrumentedTargetActivity"
+            android:exported="false"
+            android:label="@string/runtime_selftest_target_title"
+            android:theme="@style/Theme.MyApplication" />
+
+        <service
+            android:name=".actualpreview.MediaProjectionCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <receiver
+            android:name=".actualpreview.PackageInstallerStatusReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

@@ -377,4 +377,674 @@ class ApkInspectorDatabaseTest {
         assertEquals(0, decompilerDao.observeResourcesForJob("djob_001").first().size)
         assertEquals(0, decompilerDao.observeMappingFiles("proj_dec_001").first().size)
     }
+
+    @Test
+    fun `persists Room v6 search index, bookmarks, recents, state and cascades delete cleanly`() = runTest {
+        val explorerDao = database.explorerDao()
+        projectDao.upsertProject(
+            ProjectEntity(
+                id = "proj_exp_001",
+                name = "Explorer Test App",
+                packageNameHint = "com.example.explorer",
+                versionName = "1.5",
+                versionCode = 6L,
+                fileDisplayName = "explorer.apk",
+                fileByteSize = 64_000L,
+                fileMimeType = "application/vnd.android.package-archive",
+                fileSha256Hex = "eef123",
+                sourceUriReference = "content://fake/explorer.apk",
+                importedAtEpochMs = 1_700_000_000_000L,
+                workspaceRelativePath = "workspaces/proj_exp_001",
+                createdAtEpochMs = 1_700_000_000_000L,
+                lastOpenedAtEpochMs = 1_700_000_000_000L,
+            ),
+        )
+
+        explorerDao.upsertSearchIndexMeta(
+            SearchIndexMetaEntity(
+                projectId = "proj_exp_001",
+                indexFingerprint = "fp_1",
+                schemaVersion = 1,
+                extractionVersion = 1,
+                decompilationJobId = "djob_1",
+                decompilationCacheKey = "ck_1",
+                providerId = "builtin_pure_kotlin_dex",
+                providerVersion = "1.0.0",
+                totalEntries = 1,
+                buildDurationMs = 12L,
+                builtAtEpochMs = 1_700_000_030_000L,
+            ),
+        )
+        explorerDao.insertSearchIndexEntries(
+            listOf(
+                SearchIndexEntryEntity(
+                    projectId = "proj_exp_001",
+                    scope = "CLASS_PACKAGE",
+                    documentId = "class:c1",
+                    documentKind = "CLASS",
+                    targetFormat = "JAVA_LIKE_RECONSTRUCTED",
+                    classOrFileLabel = "com.example.explorer.MainActivity",
+                    packageName = "com.example.explorer",
+                    contextLabel = "public",
+                    dexOrigin = "classes.dex",
+                    visibility = "PUBLIC",
+                    symbolId = null,
+                    lineNumber = null,
+                    locationLabel = "classes.dex",
+                    locationResolvable = false,
+                    searchableText = "com.example.explorer.MainActivity",
+                    searchableLower = "com.example.explorer.mainactivity",
+                    snippet = "public class com.example.explorer.MainActivity",
+                ),
+            ),
+        )
+        explorerDao.upsertBookmark(
+            ExplorerBookmarkEntity(
+                bookmarkId = "bm_1",
+                projectId = "proj_exp_001",
+                targetType = "CLASS",
+                documentId = "class:c1",
+                symbolId = null,
+                title = "MainActivity",
+                subtitle = "com.example.explorer.MainActivity",
+                dexOrigin = "classes.dex",
+                format = "JAVA_LIKE_RECONSTRUCTED",
+                lineNumber = null,
+                createdAtEpochMs = 1_700_000_030_100L,
+            ),
+        )
+        explorerDao.upsertRecentItem(
+            ExplorerRecentItemEntity(
+                entryId = "rec_1",
+                projectId = "proj_exp_001",
+                entryType = "FILE",
+                documentId = "class:c1",
+                symbolId = null,
+                title = "MainActivity",
+                subtitle = "com.example.explorer.MainActivity",
+                dexOrigin = "classes.dex",
+                format = "JAVA_LIKE_RECONSTRUCTED",
+                lineNumber = null,
+                visitedAtEpochMs = 1_700_000_030_200L,
+            ),
+        )
+        explorerDao.upsertRecentSearch(
+            RecentSearchEntity(
+                searchId = "srch_1",
+                projectId = "proj_exp_001",
+                queryText = "MainActivity",
+                scopesCsv = "CLASS_PACKAGE",
+                matchMode = "SUBSTRING",
+                caseSensitive = false,
+                resultCount = 1,
+                executedAtEpochMs = 1_700_000_030_300L,
+            ),
+        )
+        explorerDao.upsertProjectState(
+            ExplorerProjectStateEntity(
+                projectId = "proj_exp_001",
+                lastDocumentId = "class:c1",
+                lastFormat = "SMALI",
+                lastSymbolId = "m1",
+                expandedPackagesJson = "[\"pkg:com\",\"pkg:com.example\"]",
+                fontSizeSp = 14,
+                wordWrap = true,
+                showLineNumbers = true,
+                showDetailsPanel = false,
+                updatedAtEpochMs = 1_700_000_030_400L,
+            ),
+        )
+
+        assertEquals(1, explorerDao.getSearchIndexMeta("proj_exp_001")?.totalEntries)
+        assertEquals(
+            1,
+            explorerDao.queryIndexByLike("proj_exp_001", listOf("CLASS_PACKAGE"), null, "%mainactivity%", 10, 0).size,
+        )
+        assertEquals(1, explorerDao.observeBookmarks("proj_exp_001").first().size)
+        assertEquals(1, explorerDao.observeRecentItems("proj_exp_001", 10).first().size)
+        assertEquals(1, explorerDao.observeRecentSearches("proj_exp_001", 10).first().size)
+        assertEquals(14, explorerDao.getProjectState("proj_exp_001")?.fontSizeSp)
+
+        // Verify cascade deletion removes all Explorer rows for project
+        projectDao.deleteProjectById("proj_exp_001")
+        assertNull(explorerDao.getSearchIndexMeta("proj_exp_001"))
+        assertEquals(0, explorerDao.scanIndexSlice("proj_exp_001", listOf("CLASS_PACKAGE"), null, 10, 0).size)
+        assertEquals(0, explorerDao.observeBookmarks("proj_exp_001").first().size)
+        assertEquals(0, explorerDao.observeRecentItems("proj_exp_001", 10).first().size)
+        assertEquals(0, explorerDao.observeRecentSearches("proj_exp_001", 10).first().size)
+        assertNull(explorerDao.getProjectState("proj_exp_001"))
+    }
+
+    @Test
+    fun `migration 5 to 6 creates all explorer and search tables preserving v5 data`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_v5_to_v6_test_${System.nanoTime()}.db"
+        val dbFile = context.getDatabasePath(dbName)
+        try {
+            val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(5) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                            db.execSQL(
+                                """
+                                CREATE TABLE IF NOT EXISTS projects (
+                                    id TEXT NOT NULL PRIMARY KEY,
+                                    name TEXT NOT NULL,
+                                    package_name_hint TEXT,
+                                    version_name TEXT,
+                                    version_code INTEGER,
+                                    analysis_status TEXT NOT NULL,
+                                    file_display_name TEXT NOT NULL,
+                                    file_byte_size INTEGER NOT NULL,
+                                    file_mime_type TEXT NOT NULL,
+                                    file_sha256_hex TEXT,
+                                    source_uri_reference TEXT NOT NULL,
+                                    imported_at_epoch_ms INTEGER NOT NULL,
+                                    workspace_relative_path TEXT NOT NULL,
+                                    is_split_bundle INTEGER NOT NULL,
+                                    split_count INTEGER NOT NULL,
+                                    validation_status TEXT NOT NULL,
+                                    validation_warnings_json TEXT NOT NULL,
+                                    latest_extraction_version INTEGER NOT NULL,
+                                    latest_extraction_status TEXT,
+                                    manifest_decode_status TEXT,
+                                    created_at_epoch_ms INTEGER NOT NULL,
+                                    last_opened_at_epoch_ms INTEGER NOT NULL
+                                )
+                                """.trimIndent(),
+                            )
+                            db.execSQL(
+                                """
+                                INSERT INTO projects (
+                                    id, name, package_name_hint, version_name, version_code, analysis_status,
+                                    file_display_name, file_byte_size, file_mime_type, file_sha256_hex,
+                                    source_uri_reference, imported_at_epoch_ms, workspace_relative_path,
+                                    is_split_bundle, split_count, validation_status, validation_warnings_json,
+                                    latest_extraction_version, latest_extraction_status, manifest_decode_status,
+                                    created_at_epoch_ms, last_opened_at_epoch_ms
+                                ) VALUES (
+                                    'mig_proj_1', 'Migrated App', 'com.mig', '1.0', 1, 'EXTRACTED',
+                                    'mig.apk', 1000, 'application/vnd.android.package-archive', 'abcd',
+                                    'content://mig', 1000, 'workspaces/mig_proj_1',
+                                    0, 1, 'VALID', '[]', 1, 'COMPLETED', 'DECODED', 1000, 1000
+                                )
+                                """.trimIndent(),
+                            )
+                        }
+
+                        override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                    })
+                    .build(),
+            )
+            val writableDb = helper.writableDatabase
+            ApkInspectorDatabase.MIGRATION_5_6.migrate(writableDb)
+
+            // Verify existing v5 project survives & all 6 new tables accept reads/writes
+            val cursor = writableDb.query("SELECT name FROM projects WHERE id = 'mig_proj_1'")
+            assertEquals(true, cursor.moveToFirst())
+            assertEquals("Migrated App", cursor.getString(0))
+            cursor.close()
+
+            val tablesCursor = writableDb.query(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('search_index_meta','search_index_entries','explorer_bookmarks','explorer_recent_items','recent_searches','explorer_project_state')",
+            )
+            assertEquals(6, tablesCursor.count)
+            tablesCursor.close()
+            writableDb.close()
+            helper.close()
+        } finally {
+            dbFile.delete()
+        }
+    }
+
+    @Test
+    fun `persists Room v7 preview session preferences and cascades delete cleanly`() = runTest {
+        val previewDao = database.previewDao()
+        projectDao.upsertProject(
+            ProjectEntity(
+                id = "proj_prev_001",
+                name = "Preview Test App",
+                packageNameHint = "com.example.preview",
+                versionName = "1.6",
+                versionCode = 7L,
+                fileDisplayName = "preview.apk",
+                fileByteSize = 48_000L,
+                fileMimeType = "application/vnd.android.package-archive",
+                fileSha256Hex = "cafe1234",
+                sourceUriReference = "content://fake/preview.apk",
+                importedAtEpochMs = 1_700_000_000_000L,
+                workspaceRelativePath = "workspaces/proj_prev_001",
+                createdAtEpochMs = 1_700_000_000_000L,
+                lastOpenedAtEpochMs = 1_700_000_000_000L,
+            ),
+        )
+
+        val prefs = com.example.preview.PreviewSessionPreferences(
+            projectId = com.example.core.model.ProjectId("proj_prev_001"),
+            deviceProfile = com.example.preview.DevicePreviewProfile(
+                sizeCategory = com.example.preview.PreviewSizeCategory.EXPANDED,
+                orientation = com.example.preview.PreviewOrientation.LANDSCAPE,
+                densityBucket = com.example.preview.PreviewDensityBucket.XXHDPI,
+                apiLevelProfile = com.example.preview.PreviewApiProfile.API_35,
+                localeTag = "fr",
+                viewportWidthDp = 1024,
+                viewportHeightDp = 720,
+            ),
+            lastScreenId = "screen_act_MainActivity",
+            lastLayoutPath = "extracted/v1/res/layout/activity_main.xml",
+            zoomScale = 1.25f,
+            showHierarchyBounds = false,
+            diagnosticsSummary = listOf("UNSUPPORTED_WIDGET: WebView"),
+            updatedAtEpochMs = 1_700_000_050_000L,
+        )
+        previewDao.upsertSession(PreviewSessionEntity.fromDomain(prefs))
+
+        val loaded = previewDao.observeSession("proj_prev_001").first()?.toDomain()
+        assertEquals("fr", loaded?.deviceProfile?.localeTag)
+        assertEquals(com.example.preview.PreviewDensityBucket.XXHDPI, loaded?.deviceProfile?.densityBucket)
+        assertEquals(com.example.preview.PreviewOrientation.LANDSCAPE, loaded?.deviceProfile?.orientation)
+        assertEquals("screen_act_MainActivity", loaded?.lastScreenId)
+        assertEquals(1.25f, loaded?.zoomScale)
+        assertEquals(false, loaded?.showHierarchyBounds)
+
+        projectDao.deleteProjectById("proj_prev_001")
+        assertNull(previewDao.getSession("proj_prev_001"))
+    }
+
+    @Test
+    fun `migration 6 to 7 creates preview_sessions table preserving existing projects`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_v6_to_v7_test_${System.nanoTime()}.db"
+        val dbFile = context.getDatabasePath(dbName)
+        try {
+            val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(6) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                            db.execSQL(
+                                """
+                                CREATE TABLE IF NOT EXISTS projects (
+                                    id TEXT NOT NULL PRIMARY KEY,
+                                    name TEXT NOT NULL,
+                                    package_name_hint TEXT,
+                                    version_name TEXT,
+                                    version_code INTEGER,
+                                    analysis_status TEXT NOT NULL,
+                                    file_display_name TEXT NOT NULL,
+                                    file_byte_size INTEGER NOT NULL,
+                                    file_mime_type TEXT NOT NULL,
+                                    file_sha256_hex TEXT,
+                                    source_uri_reference TEXT NOT NULL,
+                                    imported_at_epoch_ms INTEGER NOT NULL,
+                                    workspace_relative_path TEXT NOT NULL,
+                                    is_split_bundle INTEGER NOT NULL,
+                                    split_count INTEGER NOT NULL,
+                                    validation_status TEXT NOT NULL,
+                                    validation_warnings_json TEXT NOT NULL,
+                                    latest_extraction_version INTEGER NOT NULL,
+                                    latest_extraction_status TEXT,
+                                    manifest_decode_status TEXT,
+                                    created_at_epoch_ms INTEGER NOT NULL,
+                                    last_opened_at_epoch_ms INTEGER NOT NULL
+                                )
+                                """.trimIndent(),
+                            )
+                            db.execSQL(
+                                """
+                                INSERT INTO projects (
+                                    id, name, package_name_hint, version_name, version_code, analysis_status,
+                                    file_display_name, file_byte_size, file_mime_type, file_sha256_hex,
+                                    source_uri_reference, imported_at_epoch_ms, workspace_relative_path,
+                                    is_split_bundle, split_count, validation_status, validation_warnings_json,
+                                    latest_extraction_version, latest_extraction_status, manifest_decode_status,
+                                    created_at_epoch_ms, last_opened_at_epoch_ms
+                                ) VALUES (
+                                    'mig_v6_proj_1', 'Migrated V6 App', 'com.mig.v6', '1.5', 6, 'EXTRACTED',
+                                    'mig6.apk', 1200, 'application/vnd.android.package-archive', 'abcd',
+                                    'content://mig6', 1000, 'workspaces/mig_v6_proj_1',
+                                    0, 1, 'VALID', '[]', 1, 'COMPLETED', 'DECODED', 1000, 1000
+                                )
+                                """.trimIndent(),
+                            )
+                        }
+
+                        override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                    })
+                    .build(),
+            )
+            val writableDb = helper.writableDatabase
+            ApkInspectorDatabase.MIGRATION_6_7.migrate(writableDb)
+
+            val cursor = writableDb.query("SELECT name FROM projects WHERE id = 'mig_v6_proj_1'")
+            assertEquals(true, cursor.moveToFirst())
+            assertEquals("Migrated V6 App", cursor.getString(0))
+            cursor.close()
+
+            val tableCursor = writableDb.query(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='preview_sessions'",
+            )
+            assertEquals(1, tableCursor.count)
+            tableCursor.close()
+            writableDb.close()
+            helper.close()
+        } finally {
+            dbFile.delete()
+        }
+    }
+
+    @Test
+    fun `persists Room v8 actual preview session and screenshots and cascades delete cleanly`() = runTest {
+        val actualDao = database.actualPreviewDao()
+        projectDao.upsertProject(
+            ProjectEntity(
+                id = "proj_act_001",
+                name = "Actual Preview App",
+                packageNameHint = "com.example.actual",
+                versionName = "1.7",
+                versionCode = 8L,
+                fileDisplayName = "actual.apk",
+                fileByteSize = 96_000L,
+                fileMimeType = "application/vnd.android.package-archive",
+                fileSha256Hex = "beef1234",
+                sourceUriReference = "content://fake/actual.apk",
+                importedAtEpochMs = 1_700_000_000_000L,
+                workspaceRelativePath = "workspaces/proj_act_001",
+                createdAtEpochMs = 1_700_000_000_000L,
+                lastOpenedAtEpochMs = 1_700_000_000_000L,
+            ),
+        )
+
+        val session = com.example.actualpreview.ActualPreviewSessionRecord(
+            projectId = com.example.core.model.ProjectId("proj_act_001"),
+            strategyType = com.example.actualpreview.ExecutionStrategyType.ANDROID_PACKAGE_INSTALL_LAUNCH,
+            state = com.example.actualpreview.ActualSessionLifecycleState.READY,
+            targetPackageName = "com.example.actual",
+            isTargetInstalled = true,
+            installedVersionCode = 8L,
+            signingSha256 = "AA:BB:CC:DD",
+            lastFailureReason = null,
+            lastInstallRequestedAtEpochMs = 1_700_000_060_000L,
+            lastLaunchRequestedAtEpochMs = null,
+            lastObservedAtEpochMs = 1_700_000_061_000L,
+            updatedAtEpochMs = 1_700_000_061_000L,
+        )
+        actualDao.upsertSession(ActualPreviewSessionEntity.fromDomain(session))
+
+        val shot = com.example.actualpreview.ActualPreviewScreenshotRecord(
+            screenshotId = "shot_001",
+            projectId = com.example.core.model.ProjectId("proj_act_001"),
+            sessionStateAtCapture = "READY",
+            source = com.example.actualpreview.ScreenshotSource.PHOTO_PICKER,
+            relativePrivatePath = "actual_preview/screenshots/shot_001.png",
+            widthPx = 1080,
+            heightPx = 1920,
+            byteSize = 42_000L,
+            capturedAtEpochMs = 1_700_000_062_000L,
+        )
+        actualDao.insertScreenshot(ActualPreviewScreenshotEntity.fromDomain(shot))
+
+        val loadedSession = actualDao.observeSession("proj_act_001").first()?.toDomain()
+        assertEquals(com.example.actualpreview.ActualSessionLifecycleState.READY, loadedSession?.state)
+        assertEquals("com.example.actual", loadedSession?.targetPackageName)
+        assertEquals("AA:BB:CC:DD", loadedSession?.signingSha256)
+
+        val loadedShots = actualDao.observeScreenshots("proj_act_001").first().map { it.toDomain() }
+        assertEquals(1, loadedShots.size)
+        assertEquals(com.example.actualpreview.ScreenshotSource.PHOTO_PICKER, loadedShots.first().source)
+        assertEquals(1080, loadedShots.first().widthPx)
+
+        projectDao.deleteProjectById("proj_act_001")
+        assertNull(actualDao.getSession("proj_act_001"))
+        assertEquals(0, actualDao.observeScreenshots("proj_act_001").first().size)
+    }
+
+    @Test
+    fun `migration 7 to 8 creates actual preview tables preserving v7 data`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_v7_to_v8_test_${System.nanoTime()}.db"
+        val dbFile = context.getDatabasePath(dbName)
+        try {
+            val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(7) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                            db.execSQL(
+                                """
+                                CREATE TABLE IF NOT EXISTS projects (
+                                    id TEXT NOT NULL PRIMARY KEY,
+                                    name TEXT NOT NULL,
+                                    package_name_hint TEXT,
+                                    version_name TEXT,
+                                    version_code INTEGER,
+                                    analysis_status TEXT NOT NULL,
+                                    file_display_name TEXT NOT NULL,
+                                    file_byte_size INTEGER NOT NULL,
+                                    file_mime_type TEXT NOT NULL,
+                                    file_sha256_hex TEXT,
+                                    source_uri_reference TEXT NOT NULL,
+                                    imported_at_epoch_ms INTEGER NOT NULL,
+                                    workspace_relative_path TEXT NOT NULL,
+                                    is_split_bundle INTEGER NOT NULL,
+                                    split_count INTEGER NOT NULL,
+                                    validation_status TEXT NOT NULL,
+                                    validation_warnings_json TEXT NOT NULL,
+                                    latest_extraction_version INTEGER NOT NULL,
+                                    latest_extraction_status TEXT,
+                                    manifest_decode_status TEXT,
+                                    created_at_epoch_ms INTEGER NOT NULL,
+                                    last_opened_at_epoch_ms INTEGER NOT NULL
+                                )
+                                """.trimIndent(),
+                            )
+                            db.execSQL(
+                                """
+                                INSERT INTO projects (
+                                    id, name, package_name_hint, version_name, version_code, analysis_status,
+                                    file_display_name, file_byte_size, file_mime_type, file_sha256_hex,
+                                    source_uri_reference, imported_at_epoch_ms, workspace_relative_path,
+                                    is_split_bundle, split_count, validation_status, validation_warnings_json,
+                                    latest_extraction_version, latest_extraction_status, manifest_decode_status,
+                                    created_at_epoch_ms, last_opened_at_epoch_ms
+                                ) VALUES (
+                                    'mig_v7_proj_1', 'Migrated V7 App', 'com.mig.v7', '1.6', 7, 'EXTRACTED',
+                                    'mig7.apk', 1500, 'application/vnd.android.package-archive', 'efgh',
+                                    'content://mig7', 1000, 'workspaces/mig_v7_proj_1',
+                                    0, 1, 'VALID', '[]', 1, 'COMPLETED', 'DECODED', 1000, 1000
+                                )
+                                """.trimIndent(),
+                            )
+                        }
+
+                        override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                    })
+                    .build(),
+            )
+            val writableDb = helper.writableDatabase
+            ApkInspectorDatabase.MIGRATION_7_8.migrate(writableDb)
+
+            val cursor = writableDb.query("SELECT name FROM projects WHERE id = 'mig_v7_proj_1'")
+            assertEquals(true, cursor.moveToFirst())
+            assertEquals("Migrated V7 App", cursor.getString(0))
+            cursor.close()
+
+            val tablesCursor = writableDb.query(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('actual_preview_sessions','actual_preview_screenshots')",
+            )
+            assertEquals(2, tablesCursor.count)
+            tablesCursor.close()
+            writableDb.close()
+            helper.close()
+        } finally {
+            dbFile.delete()
+        }
+    }
+
+    @Test
+    fun `persists Room v9 runtime sessions and events, enforces quota, and cascades delete cleanly`() = runTest {
+        val runtimeDao = database.runtimeInstrumentationDao()
+        projectDao.upsertProject(
+            ProjectEntity(
+                id = "proj_rt_001",
+                name = "Runtime Test App",
+                packageNameHint = "com.example.runtime",
+                versionName = "1.8",
+                versionCode = 9L,
+                fileDisplayName = "runtime.apk",
+                fileByteSize = 100_000L,
+                fileMimeType = "application/vnd.android.package-archive",
+                fileSha256Hex = "cafe0009",
+                sourceUriReference = "content://fake/runtime.apk",
+                importedAtEpochMs = 1_700_000_000_000L,
+                workspaceRelativePath = "workspaces/proj_rt_001",
+                createdAtEpochMs = 1_700_000_000_000L,
+                lastOpenedAtEpochMs = 1_700_000_000_000L,
+            ),
+        )
+
+        val session = com.example.runtime.InstrumentationSessionRecord(
+            sessionId = "rt_sess_001",
+            projectId = com.example.core.model.ProjectId("proj_rt_001"),
+            providerId = "os_session_telemetry",
+            providerName = "Android OS Session Telemetry",
+            providerVersion = "1.0.0",
+            mode = com.example.runtime.InstrumentationMode.OS_SESSION_TELEMETRY,
+            targetPackageName = "com.example.runtime",
+            state = com.example.runtime.RuntimeSessionState.ACTIVE,
+            supportsPauseResume = true,
+            enabledCategories = listOf(com.example.runtime.RuntimeEventCategory.SESSION_LIFECYCLE),
+            totalObservedEvents = 5L,
+            totalDroppedEvents = 1L,
+            startedAtEpochMs = 1_700_000_070_000L,
+            updatedAtEpochMs = 1_700_000_071_000L,
+        )
+        runtimeDao.upsertSession(RuntimeSessionEntity.fromDomain(session))
+
+        val batch = (1..15).map { idx ->
+            RuntimeEventEntity.fromDomain(
+                com.example.runtime.RuntimeEvent(
+                    eventId = "ev_$idx",
+                    sessionId = "rt_sess_001",
+                    projectId = com.example.core.model.ProjectId("proj_rt_001"),
+                    sequenceNumber = idx.toLong(),
+                    monotonicNanos = 1_000_000L + idx * 100L,
+                    wallClockEpochMs = 1_700_000_070_000L + idx * 10L,
+                    packageName = "com.example.runtime",
+                    processId = 1234,
+                    threadName = "main",
+                    category = com.example.runtime.RuntimeEventCategory.SESSION_LIFECYCLE,
+                    classOrComponent = "MainActivity",
+                    methodOrAction = "tick_$idx",
+                    durationMicros = 50L,
+                    exceptionType = null,
+                    sanitizedDetail = "Detail $idx",
+                    providerId = "os_session_telemetry",
+                    providerVersion = "1.0.0",
+                    provenance = com.example.runtime.RuntimeProvenance.OBSERVED,
+                    droppedSincePrevious = 0L,
+                    diagnosticFlags = listOf(com.example.runtime.RuntimeDiagnosticFlag.NONE),
+                ),
+            )
+        }
+        val pruned = runtimeDao.insertEventsWithQuota("proj_rt_001", batch, maxEventsForProject = 10)
+        assertEquals(5, pruned)
+        assertEquals(10, runtimeDao.countEventsForProject("proj_rt_001"))
+
+        val remaining = runtimeDao.getAllEventsForProject("proj_rt_001").map { it.toDomain() }
+        assertEquals(6L, remaining.first().sequenceNumber)
+        assertEquals(15L, remaining.last().sequenceNumber)
+
+        val loadedSession = runtimeDao.getLatestSessionForProject("proj_rt_001")?.toDomain()
+        assertEquals(com.example.runtime.RuntimeSessionState.ACTIVE, loadedSession?.state)
+
+        projectDao.deleteProjectById("proj_rt_001")
+        assertNull(runtimeDao.getLatestSessionForProject("proj_rt_001"))
+        assertEquals(0, runtimeDao.countEventsForProject("proj_rt_001"))
+    }
+
+    @Test
+    fun `migration 8 to 9 creates runtime instrumentation tables preserving v8 data`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_v8_to_v9_test_${System.nanoTime()}.db"
+        val dbFile = context.getDatabasePath(dbName)
+        try {
+            val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(8) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                            db.execSQL(
+                                """
+                                CREATE TABLE IF NOT EXISTS projects (
+                                    id TEXT NOT NULL PRIMARY KEY,
+                                    name TEXT NOT NULL,
+                                    package_name_hint TEXT,
+                                    version_name TEXT,
+                                    version_code INTEGER,
+                                    analysis_status TEXT NOT NULL,
+                                    file_display_name TEXT NOT NULL,
+                                    file_byte_size INTEGER NOT NULL,
+                                    file_mime_type TEXT NOT NULL,
+                                    file_sha256_hex TEXT,
+                                    source_uri_reference TEXT NOT NULL,
+                                    imported_at_epoch_ms INTEGER NOT NULL,
+                                    workspace_relative_path TEXT NOT NULL,
+                                    is_split_bundle INTEGER NOT NULL,
+                                    split_count INTEGER NOT NULL,
+                                    validation_status TEXT NOT NULL,
+                                    validation_warnings_json TEXT NOT NULL,
+                                    latest_extraction_version INTEGER NOT NULL,
+                                    latest_extraction_status TEXT,
+                                    manifest_decode_status TEXT,
+                                    created_at_epoch_ms INTEGER NOT NULL,
+                                    last_opened_at_epoch_ms INTEGER NOT NULL
+                                )
+                                """.trimIndent(),
+                            )
+                            db.execSQL(
+                                """
+                                INSERT INTO projects (
+                                    id, name, package_name_hint, version_name, version_code, analysis_status,
+                                    file_display_name, file_byte_size, file_mime_type, file_sha256_hex,
+                                    source_uri_reference, imported_at_epoch_ms, workspace_relative_path,
+                                    is_split_bundle, split_count, validation_status, validation_warnings_json,
+                                    latest_extraction_version, latest_extraction_status, manifest_decode_status,
+                                    created_at_epoch_ms, last_opened_at_epoch_ms
+                                ) VALUES (
+                                    'mig_v8_proj_1', 'Migrated V8 App', 'com.mig.v8', '1.7', 8, 'EXTRACTED',
+                                    'mig8.apk', 1800, 'application/vnd.android.package-archive', 'abcd',
+                                    'content://mig8', 1000, 'workspaces/mig_v8_proj_1',
+                                    0, 1, 'VALID', '[]', 1, 'COMPLETED', 'DECODED', 1000, 1000
+                                )
+                                """.trimIndent(),
+                            )
+                        }
+
+                        override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                    })
+                    .build(),
+            )
+            val writableDb = helper.writableDatabase
+            ApkInspectorDatabase.MIGRATION_8_9.migrate(writableDb)
+
+            val cursor = writableDb.query("SELECT name FROM projects WHERE id = 'mig_v8_proj_1'")
+            assertEquals(true, cursor.moveToFirst())
+            assertEquals("Migrated V8 App", cursor.getString(0))
+            cursor.close()
+
+            val tablesCursor = writableDb.query(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('runtime_sessions','runtime_events')",
+            )
+            assertEquals(2, tablesCursor.count)
+            tablesCursor.close()
+            writableDb.close()
+            helper.close()
+        } finally {
+            dbFile.delete()
+        }
+    }
 }
+
+

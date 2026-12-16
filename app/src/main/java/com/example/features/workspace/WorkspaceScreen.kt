@@ -66,6 +66,10 @@ fun WorkspaceScreen(
     modifier: Modifier = Modifier,
     onOpenProjectDetail: (com.example.core.model.ProjectId) -> Unit = {},
     onOpenDecompiler: (com.example.core.model.ProjectId) -> Unit = {},
+    onOpenExplorer: (com.example.core.model.ProjectId) -> Unit = {},
+    onOpenReconstructedPreview: (com.example.core.model.ProjectId) -> Unit = {},
+    onOpenActualPreview: (com.example.core.model.ProjectId) -> Unit = {},
+    onOpenRuntimeMonitor: (com.example.core.model.ProjectId) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -109,6 +113,10 @@ fun WorkspaceScreen(
                     onAdjustSplit = viewModel::adjustSplitRatio,
                     onToggleExecution = viewModel::toggleExecutionExpanded,
                     onOpenDecompiler = onOpenDecompiler,
+                    onOpenExplorer = onOpenExplorer,
+                    onOpenReconstructedPreview = onOpenReconstructedPreview,
+                    onOpenActualPreview = onOpenActualPreview,
+                    onOpenRuntimeMonitor = onOpenRuntimeMonitor,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("workspace_landscape_layout"),
@@ -120,6 +128,10 @@ fun WorkspaceScreen(
                     onSelectPreviewMode = viewModel::selectPreviewMode,
                     onToggleExecution = viewModel::toggleExecutionExpanded,
                     onOpenDecompiler = onOpenDecompiler,
+                    onOpenExplorer = onOpenExplorer,
+                    onOpenReconstructedPreview = onOpenReconstructedPreview,
+                    onOpenActualPreview = onOpenActualPreview,
+                    onOpenRuntimeMonitor = onOpenRuntimeMonitor,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("workspace_portrait_layout"),
@@ -453,6 +465,10 @@ private fun PortraitWorkspaceBody(
     onSelectPreviewMode: (PreviewMode) -> Unit,
     onToggleExecution: () -> Unit,
     onOpenDecompiler: (com.example.core.model.ProjectId) -> Unit,
+    onOpenExplorer: (com.example.core.model.ProjectId) -> Unit,
+    onOpenReconstructedPreview: (com.example.core.model.ProjectId) -> Unit,
+    onOpenActualPreview: (com.example.core.model.ProjectId) -> Unit,
+    onOpenRuntimeMonitor: (com.example.core.model.ProjectId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -488,38 +504,53 @@ private fun PortraitWorkspaceBody(
 
             when (state.activeTab) {
                 WorkspaceTab.ACTUAL_PREVIEW -> PreviewPanelCard(
+                    state = state,
                     previewMode = PreviewMode.ACTUAL,
                     onSelectPreviewMode = onSelectPreviewMode,
+                    onOpenReconstructedPreview = onOpenReconstructedPreview,
+                    onOpenActualPreview = onOpenActualPreview,
                 )
                 WorkspaceTab.RECONSTRUCTED_PREVIEW -> PreviewPanelCard(
+                    state = state,
                     previewMode = PreviewMode.RECONSTRUCTED,
                     onSelectPreviewMode = onSelectPreviewMode,
+                    onOpenReconstructedPreview = onOpenReconstructedPreview,
+                    onOpenActualPreview = onOpenActualPreview,
                 )
                 WorkspaceTab.CODE -> CodePanelCard(
                     state = state,
                     onOpenDecompiler = onOpenDecompiler,
+                    onOpenExplorer = onOpenExplorer,
                 )
                 WorkspaceTab.EXECUTION -> ExecutionPanelCard(
+                    state = state,
                     isExpanded = true,
                     collapsible = false,
                     onToggleExpand = {},
+                    onOpenRuntimeMonitor = onOpenRuntimeMonitor,
                 )
             }
         } else {
             PreviewPanelCard(
+                state = state,
                 previewMode = state.previewMode,
                 onSelectPreviewMode = onSelectPreviewMode,
+                onOpenReconstructedPreview = onOpenReconstructedPreview,
+                onOpenActualPreview = onOpenActualPreview,
                 modifier = Modifier.heightIn(min = (150 + (state.splitRatio * 100)).dp),
             )
             CodePanelCard(
                 state = state,
                 onOpenDecompiler = onOpenDecompiler,
+                onOpenExplorer = onOpenExplorer,
                 modifier = Modifier.heightIn(min = (140 + ((1f - state.splitRatio) * 90)).dp),
             )
             ExecutionPanelCard(
+                state = state,
                 isExpanded = state.isExecutionExpanded,
                 collapsible = true,
                 onToggleExpand = onToggleExecution,
+                onOpenRuntimeMonitor = onOpenRuntimeMonitor,
             )
         }
         Spacer(modifier = Modifier.height(8.dp))
@@ -533,6 +564,10 @@ private fun LandscapeWorkspaceBody(
     onAdjustSplit: (Float) -> Unit,
     onToggleExecution: () -> Unit,
     onOpenDecompiler: (com.example.core.model.ProjectId) -> Unit,
+    onOpenExplorer: (com.example.core.model.ProjectId) -> Unit,
+    onOpenReconstructedPreview: (com.example.core.model.ProjectId) -> Unit,
+    onOpenActualPreview: (com.example.core.model.ProjectId) -> Unit,
+    onOpenRuntimeMonitor: (com.example.core.model.ProjectId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -552,8 +587,11 @@ private fun LandscapeWorkspaceBody(
                     .verticalScroll(rememberScrollState()),
             ) {
                 PreviewPanelCard(
+                    state = state,
                     previewMode = state.previewMode,
                     onSelectPreviewMode = onSelectPreviewMode,
+                    onOpenReconstructedPreview = onOpenReconstructedPreview,
+                    onOpenActualPreview = onOpenActualPreview,
                 )
             }
 
@@ -588,28 +626,48 @@ private fun LandscapeWorkspaceBody(
                 CodePanelCard(
                     state = state,
                     onOpenDecompiler = onOpenDecompiler,
+                    onOpenExplorer = onOpenExplorer,
                 )
             }
         }
 
         ExecutionPanelCard(
+            state = state,
             isExpanded = state.isExecutionExpanded,
             collapsible = true,
             onToggleExpand = onToggleExecution,
+            onOpenRuntimeMonitor = onOpenRuntimeMonitor,
         )
     }
 }
 
 @Composable
 private fun PreviewPanelCard(
+    state: WorkspaceUiState,
     previewMode: PreviewMode,
     onSelectPreviewMode: (PreviewMode) -> Unit,
+    onOpenReconstructedPreview: (com.example.core.model.ProjectId) -> Unit,
+    onOpenActualPreview: (com.example.core.model.ProjectId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val selectedProject = state.selectedProject
+    val actualSessionState = state.actualPreviewSession?.state
+    val actualReady = previewMode == PreviewMode.ACTUAL && selectedProject != null
+    val reconstructedReady = previewMode == PreviewMode.RECONSTRUCTED &&
+        selectedProject != null &&
+        state.hasExtractedSnapshot
+    val statusBadge = when {
+        previewMode == PreviewMode.ACTUAL && actualSessionState != null -> actualSessionState.label
+        actualReady -> stringResource(R.string.workspace_actual_ready_badge)
+        previewMode == PreviewMode.ACTUAL -> stringResource(R.string.workspace_not_implemented_badge)
+        reconstructedReady -> stringResource(R.string.workspace_reconstructed_ready_badge)
+        else -> stringResource(R.string.workspace_not_implemented_badge)
+    }
+
     WorkspacePanel(
         title = stringResource(R.string.workspace_panel_preview_title),
         icon = if (previewMode == PreviewMode.ACTUAL) Icons.Filled.PhoneAndroid else Icons.Filled.Layers,
-        statusLabel = stringResource(R.string.workspace_not_implemented_badge),
+        statusLabel = statusBadge,
         modifier = modifier.testTag("workspace_preview_panel"),
     ) {
         Row(
@@ -636,22 +694,117 @@ private fun PreviewPanelCard(
             )
         }
 
-        val noticeTitle = if (previewMode == PreviewMode.ACTUAL) {
-            stringResource(R.string.workspace_tab_actual_preview)
+        if (previewMode == PreviewMode.ACTUAL && selectedProject != null) {
+            val statusColors = LocalWorkstationStatusColors.current
+            val stateLabel = actualSessionState?.label ?: "Not Prepared"
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("workspace_actual_preview_card"),
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = statusColors.cautionContainer,
+                    border = BorderStroke(1.dp, statusColors.caution.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.actual_preview_truthfulness_banner),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = statusColors.caution,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.workspace_actual_active_summary,
+                                stateLabel,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                FilledTonalButton(
+                    onClick = { onOpenActualPreview(selectedProject.id) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("workspace_open_actual_preview_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PhoneAndroid,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(text = stringResource(R.string.workspace_open_actual_preview))
+                }
+            }
+        } else if (previewMode == PreviewMode.ACTUAL) {
+            FeatureUnavailableNotice(
+                title = stringResource(R.string.workspace_tab_actual_preview),
+                description = stringResource(R.string.workspace_no_project_body),
+                icon = Icons.Filled.PhoneAndroid,
+            )
+        } else if (reconstructedReady && selectedProject != null) {
+            val statusColors = LocalWorkstationStatusColors.current
+            val profile = state.activePreviewProfile
+            val profileDesc = "${profile.effectiveWidthDp}x${profile.effectiveHeightDp}dp (${profile.densityBucket.qualifierName}, ${profile.localeTag})"
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("workspace_reconstructed_ready_card"),
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = statusColors.infoContainer,
+                    border = BorderStroke(1.dp, statusColors.info.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.preview_truthfulness_banner_text),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = statusColors.info,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.workspace_reconstructed_active_summary,
+                                state.discoveredPreviewScreenCount,
+                                profileDesc,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                FilledTonalButton(
+                    onClick = { onOpenReconstructedPreview(selectedProject.id) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("workspace_open_reconstructed_preview_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Layers,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(text = stringResource(R.string.workspace_open_reconstructed_preview))
+                }
+            }
         } else {
-            stringResource(R.string.workspace_tab_reconstructed_preview)
+            FeatureUnavailableNotice(
+                title = stringResource(R.string.workspace_tab_reconstructed_preview),
+                description = stringResource(R.string.preview_needs_extraction_body),
+                icon = Icons.Filled.Layers,
+            )
         }
-        val noticeBody = if (previewMode == PreviewMode.ACTUAL) {
-            stringResource(R.string.workspace_actual_preview_notice)
-        } else {
-            stringResource(R.string.workspace_reconstructed_preview_notice)
-        }
-
-        FeatureUnavailableNotice(
-            title = noticeTitle,
-            description = noticeBody,
-            icon = if (previewMode == PreviewMode.ACTUAL) Icons.Filled.PhoneAndroid else Icons.Filled.Layers,
-        )
     }
 }
 
@@ -659,6 +812,7 @@ private fun PreviewPanelCard(
 private fun CodePanelCard(
     state: WorkspaceUiState,
     onOpenDecompiler: (com.example.core.model.ProjectId) -> Unit,
+    onOpenExplorer: (com.example.core.model.ProjectId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val selectedProject = state.selectedProject
@@ -715,20 +869,48 @@ private fun CodePanelCard(
                     )
                 }
 
-                FilledTonalButton(
-                    onClick = { onOpenDecompiler(selectedProject.id) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("workspace_open_decompiler_button"),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Code,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text(text = stringResource(R.string.workspace_open_decompiler))
+                    FilledTonalButton(
+                        onClick = { onOpenDecompiler(selectedProject.id) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("workspace_open_decompiler_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Code,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(
+                            text = stringResource(R.string.workspace_open_decompiler),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = { onOpenExplorer(selectedProject.id) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("workspace_open_explorer_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.FolderOpen,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(
+                            text = stringResource(R.string.explorer_open_action),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -737,24 +919,88 @@ private fun CodePanelCard(
 
 @Composable
 private fun ExecutionPanelCard(
+    state: WorkspaceUiState,
     isExpanded: Boolean,
     collapsible: Boolean,
     onToggleExpand: () -> Unit,
+    onOpenRuntimeMonitor: (com.example.core.model.ProjectId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val selectedProject = state.selectedProject
+    val runtimeSession = state.runtimeInstrumentationSession
+    val statusBadge = when {
+        selectedProject == null -> stringResource(R.string.workspace_not_implemented_badge)
+        runtimeSession != null -> runtimeSession.state.label
+        else -> stringResource(R.string.workspace_execution_ready_badge)
+    }
+
     WorkspacePanel(
         title = stringResource(R.string.workspace_panel_execution_title),
         icon = Icons.Filled.Terminal,
-        statusLabel = stringResource(R.string.workspace_not_implemented_badge),
+        statusLabel = statusBadge,
         collapsible = collapsible,
         isExpanded = isExpanded,
         onToggleExpand = onToggleExpand,
         modifier = modifier.testTag("workspace_execution_panel"),
     ) {
-        FeatureUnavailableNotice(
-            title = stringResource(R.string.workspace_panel_execution_title),
-            description = stringResource(R.string.workspace_execution_notice),
-            icon = Icons.Filled.Terminal,
-        )
+        if (selectedProject == null) {
+            FeatureUnavailableNotice(
+                title = stringResource(R.string.workspace_panel_execution_title),
+                description = stringResource(R.string.workspace_execution_notice),
+                icon = Icons.Filled.Terminal,
+            )
+        } else {
+            val statusColors = LocalWorkstationStatusColors.current
+            val stateLabel = runtimeSession?.state?.label ?: "Idle"
+            val observedCount = runtimeSession?.totalObservedEvents ?: 0L
+            val droppedCount = runtimeSession?.totalDroppedEvents ?: 0L
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("workspace_execution_ready_card"),
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = statusColors.infoContainer,
+                    border = BorderStroke(1.dp, statusColors.info.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.runtime_monitor_truthfulness_banner),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = statusColors.info,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.workspace_execution_summary,
+                                stateLabel,
+                                observedCount,
+                                droppedCount,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                FilledTonalButton(
+                    onClick = { onOpenRuntimeMonitor(selectedProject.id) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("workspace_open_runtime_monitor_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Terminal,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(text = stringResource(R.string.workspace_execution_open_monitor))
+                }
+            }
+        }
     }
 }

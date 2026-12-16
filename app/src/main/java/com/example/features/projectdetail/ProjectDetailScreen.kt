@@ -27,9 +27,12 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Launch
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -86,6 +89,10 @@ fun ProjectDetailScreen(
     onNavigateToWorkspace: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenDecompiler: () -> Unit = {},
+    onOpenExplorer: () -> Unit = {},
+    onOpenPreview: () -> Unit = {},
+    onOpenActualPreview: () -> Unit = {},
+    onOpenRuntimeMonitor: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -207,6 +214,10 @@ fun ProjectDetailScreen(
                     onVerifyIntegrity = viewModel::verifyIntegrity,
                     onOpenWorkspace = { viewModel.openInWorkspace(onNavigateToWorkspace) },
                     onOpenDecompiler = onOpenDecompiler,
+                    onOpenExplorer = onOpenExplorer,
+                    onOpenPreview = onOpenPreview,
+                    onOpenActualPreview = onOpenActualPreview,
+                    onOpenRuntimeMonitor = onOpenRuntimeMonitor,
                     onDismissError = viewModel::dismissError,
                     modifier = Modifier.padding(innerPadding),
                 )
@@ -225,6 +236,10 @@ private fun ProjectDetailSummaryContent(
     onVerifyIntegrity: () -> Unit,
     onOpenWorkspace: () -> Unit,
     onOpenDecompiler: () -> Unit,
+    onOpenExplorer: () -> Unit,
+    onOpenPreview: () -> Unit,
+    onOpenActualPreview: () -> Unit,
+    onOpenRuntimeMonitor: () -> Unit,
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -398,20 +413,154 @@ private fun ProjectDetailSummaryContent(
                         }
 
                         if (project.latestExtractionVersion > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onOpenDecompiler,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("detail_open_decompiler_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Code,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.decompiler_open_action),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = onOpenExplorer,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("detail_open_explorer_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FolderOpen,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.explorer_open_action),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onOpenPreview,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("detail_open_preview_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Layers,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.preview_open_action),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = onOpenActualPreview,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("detail_open_actual_preview_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PhoneAndroid,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.actual_preview_open_action),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                             FilledTonalButton(
-                                onClick = onOpenDecompiler,
+                                onClick = onOpenRuntimeMonitor,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .testTag("detail_open_decompiler_button"),
+                                    .testTag("detail_open_runtime_monitor_button"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Code,
+                                    imageVector = Icons.Filled.Sensors,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.size(6.dp))
-                                Text(text = stringResource(R.string.decompiler_open_action))
+                                Text(
+                                    text = stringResource(R.string.runtime_monitor_open_action),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onOpenActualPreview,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("detail_open_actual_preview_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PhoneAndroid,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.actual_preview_open_action),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = onOpenRuntimeMonitor,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("detail_open_runtime_monitor_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Sensors,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.runtime_monitor_open_action),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }

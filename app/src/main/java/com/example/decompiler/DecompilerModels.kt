@@ -151,6 +151,7 @@ data class DecompiledMethodMetadata(
     val registerCount: Int,
     val instructionCount: Int,
     val codeOffset: Int,
+    val dexMethodIndex: Int? = null,
     val javaLineStart: Int,
     val smaliLineStart: Int,
     val lineMappings: List<BytecodeLineMapping> = emptyList(),

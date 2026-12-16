@@ -94,16 +94,37 @@ class AndroidCapabilityInspector(
                 status = CapabilityStatus.READY,
             ),
             CapabilityItem(
-                id = "cap_static_engine",
-                title = "Full Code Explorer & Reconstructed UI Preview",
-                summary = "Project-wide code search explorer (Part 06) and reconstructed UI previews are planned for upcoming parts.",
+                id = "cap_code_explorer",
+                title = "Code Explorer & Indexed Search",
+                summary = "Hierarchical package tree, Smali/Java-like/XML/Manifest viewer, cross-navigation links, bookmarks, recents, and project-scoped indexed search are active.",
                 category = CapabilityCategory.STATIC_ANALYSIS,
-                status = CapabilityStatus.PLANNED_PART_02,
+                status = CapabilityStatus.READY,
+            ),
+            CapabilityItem(
+                id = "cap_static_engine",
+                title = "Reconstructed UI Preview Engine",
+                summary = "Static layout IR compiler, qualifier-aware resource resolver, bounded asset decoders, device profiles, and evidence inspection are active without target APK execution.",
+                category = CapabilityCategory.STATIC_ANALYSIS,
+                status = CapabilityStatus.READY,
+            ),
+            CapabilityItem(
+                id = "cap_actual_preview",
+                title = "Actual App Preview Engine",
+                summary = "Consent-gated PackageInstaller launch (single & split APKs), signing/ABI/SDK guardrails, observable resume recovery, and Photo Picker / optional MediaProjection screenshots.",
+                category = CapabilityCategory.RUNTIME_ISOLATION,
+                status = CapabilityStatus.READY,
+            ),
+            CapabilityItem(
+                id = "cap_runtime_instrumentation",
+                title = "Runtime Instrumentation Engine",
+                summary = "Capability-gated OS session telemetry and authorized debug/self-test probe collection with bounded drop accounting and automatic privacy redaction. Release APK method hooks remain honestly marked unavailable.",
+                category = CapabilityCategory.RUNTIME_ISOLATION,
+                status = CapabilityStatus.READY,
             ),
             CapabilityItem(
                 id = "cap_runtime_isolation",
                 title = "Untrusted Code Execution Guard",
-                summary = "Imported APKs are never installed, executed, or dynamically loaded into the inspector process.",
+                summary = "Imported APKs are never auto-installed, silently replaced on signature mismatch, or dynamically loaded into the inspector process.",
                 category = CapabilityCategory.RUNTIME_ISOLATION,
                 status = CapabilityStatus.ISOLATED,
             ),
@@ -129,17 +150,29 @@ class AndroidCapabilityInspector(
                 isRequested = declaredPermissions.any {
                     it.endsWith("READ_EXTERNAL_STORAGE") || it.endsWith("MANAGE_EXTERNAL_STORAGE")
                 },
-                rationale = "Not requested. User files are accessed strictly through Android Storage Access Framework.",
+                rationale = "Not requested. User files and screenshots use Storage Access Framework and Android Photo Picker.",
             ),
             PermissionAuditRecord(
-                permissionName = "INTERNET",
-                isRequested = declaredPermissions.any { it.endsWith("INTERNET") },
-                rationale = "Not requested in Part 01. Core workstation operates 100% offline with zero telemetry.",
+                permissionName = "QUERY_ALL_PACKAGES",
+                isRequested = declaredPermissions.any { it.endsWith("QUERY_ALL_PACKAGES") },
+                rationale = "Not requested. Package checks use targeted MAIN/LAUNCHER <queries> declarations only.",
             ),
             PermissionAuditRecord(
                 permissionName = "REQUEST_INSTALL_PACKAGES",
                 isRequested = declaredPermissions.any { it.endsWith("REQUEST_INSTALL_PACKAGES") },
-                rationale = "Not requested. Auto-install of untrusted APKs is prohibited (${!SecurityPolicy.AUTO_INSTALL_ALLOWED}).",
+                rationale = "Declared for user-confirmed Actual App Preview installation via Android PackageInstaller. Auto-install remains prohibited (${!SecurityPolicy.AUTO_INSTALL_ALLOWED}).",
+            ),
+            PermissionAuditRecord(
+                permissionName = "FOREGROUND_SERVICE_MEDIA_PROJECTION",
+                isRequested = declaredPermissions.any { it.endsWith("FOREGROUND_SERVICE_MEDIA_PROJECTION") },
+                rationale = "Declared strictly for optional user-consented single-frame screenshot capture during Actual App Preview.",
+            ),
+            PermissionAuditRecord(
+                permissionName = "PACKAGE_USAGE_STATS / READ_LOGS",
+                isRequested = declaredPermissions.any {
+                    it.endsWith("PACKAGE_USAGE_STATS") || it.endsWith("READ_LOGS")
+                },
+                rationale = "Not requested. Cross-app usage/system log scraping is avoided; deeper probes require an authorized debug/self-test target.",
             ),
             PermissionAuditRecord(
                 permissionName = "BIND_ACCESSIBILITY_SERVICE",

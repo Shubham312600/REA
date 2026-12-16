@@ -318,6 +318,14 @@ class LocalProjectRepository(
                 extractionReportDao.deleteReportsForProject(projectId.value)
                 database.decompilerDao().deleteJobsForProject(projectId.value)
                 database.decompilerDao().deleteMappingsForProject(projectId.value)
+                database.explorerDao().deleteSearchIndexEntriesForProject(projectId.value)
+                database.explorerDao().deleteSearchIndexMetaForProject(projectId.value)
+                database.explorerDao().deleteProjectState(projectId.value)
+                database.previewDao().deleteSessionForProject(projectId.value)
+                database.actualPreviewDao().deleteScreenshotsForProject(projectId.value)
+                database.actualPreviewDao().deleteSessionForProject(projectId.value)
+                database.runtimeInstrumentationDao().deleteEventsForProject(projectId.value)
+                database.runtimeInstrumentationDao().deleteSessionsForProject(projectId.value)
                 activityEventDao.insertEvent(
                     ActivityEventEntity(
                         actionTitle = "Working Data Deleted",
@@ -379,6 +387,17 @@ class LocalProjectRepository(
                     ).also { logger.logError(TAG, it) }
                 },
             ) {
+                database.explorerDao().clearAllSearchIndexEntries()
+                database.explorerDao().clearAllSearchIndexMeta()
+                database.explorerDao().clearAllBookmarks()
+                database.explorerDao().clearAllRecentItems()
+                database.explorerDao().clearAllRecentSearches()
+                database.explorerDao().clearAllProjectStates()
+                database.previewDao().clearAllSessions()
+                database.actualPreviewDao().clearAllScreenshots()
+                database.actualPreviewDao().clearAllSessions()
+                database.runtimeInstrumentationDao().clearAllEvents()
+                database.runtimeInstrumentationDao().clearAllSessions()
                 database.decompilerDao().clearAllDecompilationJobs()
                 database.decompilerDao().clearAllMappings()
                 extractedArtifactDao.clearAllExtractedArtifacts()

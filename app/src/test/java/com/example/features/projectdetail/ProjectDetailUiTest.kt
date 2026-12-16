@@ -201,8 +201,8 @@ class ProjectDetailUiTest {
         waitForTag("detail_extract_action_button")
         composeTestRule.onNodeWithTag("detail_extract_action_button").performClick()
 
-        // Wait for extraction categories card to render and scroll through category rows
-        waitForTag("detail_categories_card")
+        // Wait for extraction to complete, then scroll LazyColumn to categories card
+        waitForTag("detail_open_artifacts_button")
         composeTestRule.onNodeWithTag("project_detail_summary")
             .performScrollToNode(hasTestTag("detail_categories_card"))
         listOf(

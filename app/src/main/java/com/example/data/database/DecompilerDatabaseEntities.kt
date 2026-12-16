@@ -573,6 +573,7 @@ internal object DecompilerJsonCodec {
                     put("registerCount", m.registerCount)
                     put("instructionCount", m.instructionCount)
                     put("codeOffset", m.codeOffset)
+                    put("dexMethodIndex", m.dexMethodIndex ?: JSONObject.NULL)
                     put("javaLineStart", m.javaLineStart)
                     put("smaliLineStart", m.smaliLineStart)
                     put(
@@ -620,6 +621,7 @@ internal object DecompilerJsonCodec {
                 registerCount = o.optInt("registerCount", 0),
                 instructionCount = o.optInt("instructionCount", 0),
                 codeOffset = o.optInt("codeOffset", 0),
+                dexMethodIndex = if (o.has("dexMethodIndex") && !o.isNull("dexMethodIndex")) o.optInt("dexMethodIndex") else null,
                 javaLineStart = o.optInt("javaLineStart", 1),
                 smaliLineStart = o.optInt("smaliLineStart", 1),
                 lineMappings = mappings,
