@@ -30,7 +30,7 @@ jobs:
         run: npm run lint
 
       - name: Unit & integration tests
-        run: npx --yes tsx --test src/engines/*.test.ts
+        run: npm run test
 
       - name: Production build
         run: npm run build

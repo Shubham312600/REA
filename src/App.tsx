@@ -110,7 +110,10 @@ export default function App() {
     <div className="h-screen w-screen overflow-hidden bg-canvas text-ink-primary flex flex-col md:flex-row">
       {/* Side Navigation Rail (md+ / landscape) */}
       {isTopLevel && (
-        <aside className="hidden md:flex flex-col w-20 lg:w-52 shrink-0 border-r border-outline-variant bg-surface-low py-4 px-2.5 gap-1">
+        <aside
+          aria-label="Primary navigation"
+          className="hidden md:flex flex-col w-20 lg:w-52 shrink-0 border-r border-outline-variant bg-surface-low py-4 px-2.5 gap-1"
+        >
           <div className="flex items-center gap-2.5 px-2 pb-4 mb-2 border-b border-outline-variant/60">
             <img
               src="/icon.png"
@@ -132,8 +135,9 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => navigate({ name: item.id })}
-                className={`flex flex-col lg:flex-row items-center lg:gap-3 gap-1 rounded-xl px-2 lg:px-3 py-2.5 text-xs font-medium transition-colors ${
+                className={`flex flex-col lg:flex-row items-center lg:gap-3 gap-1 rounded-xl px-2 lg:px-3 py-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                   active
                     ? 'bg-primary-container text-on-primary-container'
                     : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
@@ -154,7 +158,10 @@ export default function App() {
 
       {/* Bottom Navigation Bar (mobile portrait) */}
       {isTopLevel && (
-        <nav className="md:hidden shrink-0 border-t border-outline-variant bg-surface-low px-2 py-1.5 flex items-center justify-around z-30">
+        <nav
+          aria-label="Bottom navigation"
+          className="md:hidden shrink-0 border-t border-outline-variant bg-surface-low px-2 py-1.5 flex items-center justify-around z-30"
+        >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = route.name === item.id;
@@ -162,8 +169,9 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => navigate({ name: item.id })}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl px-3 py-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                   active ? 'text-on-primary-container bg-primary-container' : 'text-ink-secondary'
                 }`}
               >
@@ -177,11 +185,16 @@ export default function App() {
 
       {/* Snackbar Toast */}
       {snackbarMessage && (
-        <div className="fixed bottom-18 md:bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-2rem)]">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-18 md:bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-2rem)]"
+        >
           <button
             type="button"
             onClick={consumeSnackbar}
-            className="w-full rounded-xl border border-primary/40 bg-surface-container px-4 py-2.5 text-left text-xs font-medium text-ink-primary shadow-lg"
+            aria-label={`Dismiss notification: ${snackbarMessage}`}
+            className="w-full rounded-xl border border-primary/40 bg-surface-container px-4 py-2.5 text-left text-xs font-medium text-ink-primary shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             {snackbarMessage}
           </button>

@@ -597,6 +597,8 @@ export interface CompatibilityCheckItem {
   value: string;
   status: 'PASS' | 'WARN' | 'BLOCKING' | 'INFO';
   detail: string;
+  evidenceSource?: 'STATIC_ANALYSIS' | 'BROWSER_RUNTIME' | 'UNAVAILABLE';
+  limitation?: string;
 }
 
 export interface CompatibilityReport {

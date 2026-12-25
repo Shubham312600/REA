@@ -1,79 +1,76 @@
-# Architecture — APK Inspector Studio
+# Architecture — REA / APK Inspector Studio
 
-## 1. Architectural Style
+> **Truthfulness Notice:** This document reflects the actual live repository architecture (`1.24.0`). The previous Kotlin / Jetpack Compose / Room / DataStore description did not match the live React/TypeScript/Capacitor codebase and has been replaced.
 
-APK Inspector Studio follows **Clean Architecture** paired with **MVVM** at the Jetpack Compose presentation layer, organized into strict package boundaries inside the `:app` module so builds remain fast while preserving module-extraction readiness for later phases.
+## 1. Current Architecture Summary
+
+REA / APK Inspector Studio is a **browser-first static APK inspection application** built with **React 19 + Vite 6 + TypeScript + Tailwind CSS v4**, optionally packaged into an Android WebView shell by **Capacitor 9.1.1**.
 
 ```text
-app (com.example)
-├── core/
-│   ├── common/       # AppResult, AppError (7 typed error categories), DiagnosticIdGenerator, DispatcherProvider
-│   ├── model/        # Android-free domain models (ProjectId, InspectorProject, AnalysisJobState, AppSettings)
-│   ├── security/     # SecurityPolicy invariants, SecurityLimits, SafePathValidator
-│   ├── storage/      # WorkspaceStorageManager (app-private dirs + SAF text export)
-│   ├── permissions/  # CapabilityInspector & PermissionAuditRecord
-│   └── logging/      # LogLevel, LogEntry, LogRedactor, LocalAppLogger, LocalCrashHandler
-├── data/
-│   ├── database/     # Room ApkInspectorDatabase (v1), ProjectEntity, AnalysisJobEntity, DAOs
-│   └── repositories/ # LocalProjectRepository, LocalSettingsRepository (DataStore), LocalDiagnosticsRepository
-├── domain/
-│   ├── repositories/ # Pure Kotlin repository interfaces
-│   └── usecases/     # Single-responsibility workspace, settings, and diagnostics use cases
-├── features/
-│   ├── home/         # Workstation Dashboard screen & HomeViewModel
-│   ├── projects/     # Searchable/sortable Projects screen & ProjectsViewModel
-│   ├── workspace/    # Adaptive Portrait/Landscape Workspace shell & WorkspaceViewModel
-│   ├── history/      # Filterable Analysis/Runtime History screen & HistoryViewModel
-│   ├── settings/     # Appearance, layout, storage, security, data clear & SettingsViewModel
-│   └── diagnostics/  # Redacted log viewer, self-check & SAF export screen & DiagnosticsViewModel
-├── navigation/       # 5-destination ResponsiveScaffold shell & NavHost routes
-└── ui/
-    ├── theme/        # Dark Navy & Light Material 3 theme, bundled Space Grotesk / Inter / JetBrains Mono
-    └── components/   # Reusable ProjectCard, WorkspacePanel, ResponsiveScaffold, SearchBar, dialogs, badges
+User Device / Browser (or CI-generated Capacitor Android WebView)
+│
+├── UI Layer (src/App.tsx, src/screens/*, src/components/*)
+│   └── 17 client routes + accessible WorkstationUI primitives
+│
+├── State & Context (src/state/AppStateContext.tsx)
+│   └── Theme (Light / Dark / System), settings, route history, logs
+│
+├── Pure TypeScript Analysis Engines (src/engines/*)
+│   ├── Static Intake & Validation: apkEngine.ts, binaryXmlDecoder.ts
+│   ├── Decompiler & Explorer: decompilerEngine.ts, explorerEngine.ts
+│   ├── Graph & Preview: callGraphEngine.ts, previewEngine.ts
+│   ├── Security & Inspection: securityPostureEngine.ts, advancedInspectionEngine.ts, elfInspectorEngine.ts
+│   ├── Working Copy & Guards: editorEngine.ts, liveUpdateEngine.ts, rebuildPipelineEngine.ts
+│   └── Evidence & Reliability: runtimeEvidenceEngine.ts, reliabilityEngine.ts
+│
+├── Web Worker Offloading
+│   └── src/engines/callGraphLayoutWorker.ts (bounded schema-validated layout)
+│
+├── Core Contracts & Security Guards (src/core/*)
+│   ├── capabilities.ts, security.ts, logger.ts, models.ts
+│   ├── nativeBridge.ts (strict allowlisted contract; BROWSER_ONLY today)
+│   └── Local Persistence (4 IndexedDB stores + localStorage)
+│       ├── storage.ts (apk_inspector_studio_db)
+│       ├── editorStorage.ts (apk_inspector_editor_db)
+│       ├── liveUpdateStorage.ts (apk_inspector_live_update_db)
+│       └── advancedStorage.ts (apk_inspector_advanced_db)
+│
+└── CI-Generated Android Wrapper (not committed in repo)
+    ├── capacitor.config.ts (appId: com.aistudio.apkinspector.vkmqtr)
+    ├── scripts/configure-android-release.mjs
+    └── .github/workflows/android-apk.yml (generates android/ at build time)
 ```
 
-## 2. Dependency Rules
+## 2. Execution Boundary: What Runs Where
 
-- `core/common` and `core/model` contain **no Android framework types** (no `Context`, `Uri`, `Bundle`, or `Intent`).
-- `domain/` depends only on `core/common`, `core/model`, `core/logging` (pure models), and Kotlin Coroutines.
-- `data/` implements `domain/repositories` interfaces using Room, DataStore Preferences, and `core/storage`.
-- `features/*` ViewModels depend on `domain/usecases` and `domain/repositories` contracts, exposing lifecycle-safe `StateFlow` UI states collected via `collectAsStateWithLifecycle()`.
-- Composables never access Room DAOs, DataStore, or raw `File` APIs directly.
+| Layer | Current Runtime | Status |
+|---|---|---|
+| APK/APKS/XAPK intake, ZIP safety checks, SHA-256 | Browser (TypeScript + `fflate` + Web Crypto) | Active (in-memory) |
+| Binary XML, DEX/Smali, ARSC, ELF static inspection | Browser (pure TypeScript) | Active (static only) |
+| Call graph layout | Browser Web Worker (`callGraphLayoutWorker.ts`) | Active (bounded, with fallback) |
+| Working-copy text/XML/Smali editor | Browser (IndexedDB isolated copy) | Active (original APK immutable) |
+| Reconstructed UI preview | Browser (static XML/resource approximation) | Active (not real app execution) |
+| Runtime evidence log parser | Browser (user-imported logs / optional sandbox self-test) | Limited (no live external hooking) |
+| APK rebuild, alignment, cryptographic signing | Requires isolated JVM/Android toolchain | **Unavailable in browser** |
+| Native `PackageInstaller` / OS install & launch | Requires custom native Android Capacitor plugin | **Planned / Not implemented** |
+| Persistent SAF directory grants & native workspace | Requires custom native Android Capacitor plugin | **Planned / Not implemented** |
+| Device-wide Logcat / external app instrumentation | Blocked by Android sandbox / unprivileged runtime | **Blocked by platform** |
 
-## 3. Dependency Injection Strategy
+## 3. Planned Native Components (Not Yet Implemented)
 
-APK Inspector Studio uses a lightweight, constructor-injected `AppContainer` (`DefaultAppContainer`) owned by `ApkInspectorApplication` rather than Hilt. This avoids unnecessary KSP/plugin complexity while allowing unit and Robolectric tests to substitute fakes or in-memory Room databases cleanly.
+No committed `android/` directory or custom Kotlin plugins exist in the repository yet. Future native phases are tracked in `docs/implementation/MASTER_PLAN_ALIGNMENT_REPORT.md`:
 
-## 4. Persistence & Offline-First Boundary
+- `ReaCapabilitiesPlugin` — real device/API/ABI handshake
+- `ReaDocumentPickerPlugin` — native SAF picker and persisted URI grants
+- `ReaWorkspacePlugin` — app-private streaming workspace and free-space checks
+- `ReaPackageInstallerPlugin` — session-based APK/split installation with PackageManager verification
+- `ReaInstalledAppsPlugin` — package-visibility-aware installed app metadata
+- `ReaDiagnosticsPlugin` — native crash and diagnostic bundle export
 
-- **Room (`apk_inspector_studio.db`, v2 with `MIGRATION_1_2`)**: Stores structured local metadata for indexed projects (`projects`), analysis sessions (`analysis_jobs` with foreign-key cascade), and real application actions (`activity_events`).
-- **DataStore Preferences (`workstation_settings`)**: Persists theme mode (`DARK` default, `LIGHT`, `SYSTEM`), default workspace layout (`AUTO_ADAPTIVE`, `COMPACT_TABS`, `SPLIT_PANELS`), selected workspace project ID, logging configuration, and security resource limit preset.
-- **App-Private Files (`filesDir/workspaces`, `filesDir/diagnostics`)**: Stores internal working directories and bounded, redacted diagnostic log/crash files.
-- **Zero Cloud/Account Requirement**: Core functionality operates 100% offline with no backend, telemetry, or required network permissions.
+## 4. Security Invariants
 
-## 5. Error & Result Model
-
-All fallible operations return `AppResult<T>` (`Success` / `Failure(AppError)`), preserving coroutine `CancellationException` propagation. `AppError` defines seven explicit categories:
-
-1. `InvalidInput` (`INP-*`)
-2. `UnsupportedFile` (`FIL-*`)
-3. `PermissionDenied` (`PRM-*`)
-4. `StorageUnavailable` (`STG-*`)
-5. `OperationCancelled` (`CNC-*`)
-6. `ResourceLimitExceeded` (`LIM-*`)
-7. `InternalFailure` (`INT-*`)
-
-Every `AppError` carries a human-readable `userMessage` and a unique `diagnosticId` correlated with `LocalAppLogger`.
-
-## 6. Planned Extension Points (Parts 02+)
-
-No empty placeholder modules were created in Part 01. Future phases will plug into the existing `domain`, `core/security`, `core/storage`, and `data/database` contracts along these planned boundaries:
-
-- `apk/` — Read-only SAF APK intake, ZIP central-directory inspection, manifest/resource binary decoding, SHA-256 verification.
-- `analysis/` — Static DEX/bytecode parsing, component/permission/certificate analyzers, string/endpoint indexing.
-- `preview/` — Safe static resource, layout, and manifest previews.
-- `editor/` — Working-copy text/Smali/resource editing (original source APK always read-only).
-- `runtime/` — Explicitly opt-in, clearly separated runtime/device inspection capabilities (never required for static analysis).
-- `build/` — Working-copy repackaging and user-controlled signing workflows.
-- `synchronization/` — Optional explicit local export/archive sharing.
-- `visualization/` — Package dependency, component, and call-graph views.
+- Imported APKs are treated as untrusted bytes and never executed inside REA.
+- Original imported archives remain strictly read-only.
+- No arbitrary shell execution, dynamic DEX loading, `.so` execution, or accessibility-service workarounds exist.
+- All logs and runtime event details pass through redaction (`src/core/logger.ts`) before persistence or export.
+- `nativeBridge.ts` enforces origin pinning, session tokens, payload caps, and a fixed command allowlist, failing closed in `BROWSER_ONLY` mode.

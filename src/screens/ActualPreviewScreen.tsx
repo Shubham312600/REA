@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
-  CheckCircle2,
   Code2,
   Eye,
   FileImage,
@@ -108,6 +107,18 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
       active = false;
     };
   }, [project, projectId]);
+
+  useEffect(() => {
+    if (!feasibilityOpen && !lightboxShot) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (lightboxShot) setLightboxShot(null);
+        else if (feasibilityOpen) setFeasibilityOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [feasibilityOpen, lightboxShot]);
 
   const handleAttachScreenshot = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -228,11 +239,11 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
           <div className="rounded-xl border border-primary/40 bg-surface-low p-4 flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <span className="font-display text-sm font-semibold text-ink-primary">Strategy C: Static Fallback</span>
-              <StatusChip label="READY" tone="ready" />
+              <StatusChip label="STATIC ANALYSIS" tone="info" />
             </div>
             <p className="text-xs text-ink-secondary flex-1">
-              Recommended safe path: inspect reconstructed UI layouts, decoded XML, DEX Smali/Java-like code, and
-              self-test runtime probes without executing untrusted code.
+              Recommended safe path in browser: inspect reconstructed UI layouts, decoded XML, and DEX Smali/Java-like
+              code without executing untrusted target code.
             </p>
             <button
               type="button"
@@ -273,15 +284,28 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
         {report && (
           <div className="rounded-xl border border-outline-variant bg-surface-low divide-y divide-outline-variant/60">
             {report.checks.map((chk) => (
-              <div key={chk.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-medium text-ink-primary">{chk.label}</span>
-                    <StatusChip label={chk.status} tone={checkTone(chk.status)} />
+              <div key={chk.id} className="p-3.5 flex flex-col gap-1.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-medium text-ink-primary">{chk.label}</span>
+                      <StatusChip label={chk.status} tone={checkTone(chk.status)} />
+                      {chk.evidenceSource && (
+                        <StatusChip
+                          label={chk.evidenceSource.replace(/_/g, ' ')}
+                          tone={chk.evidenceSource === 'STATIC_ANALYSIS' ? 'secondary' : 'caution'}
+                        />
+                      )}
+                    </div>
+                    <p className="text-xs text-ink-secondary mt-0.5">{chk.detail}</p>
+                    {chk.limitation && (
+                      <p className="text-[11px] text-ink-secondary/85 mt-0.5">
+                        Limitation: {chk.limitation}
+                      </p>
+                    )}
                   </div>
-                  <p className="text-xs text-ink-secondary mt-0.5">{chk.detail}</p>
+                  <div className="text-xs font-mono-code text-ink-primary shrink-0">{chk.value}</div>
                 </div>
-                <div className="text-xs font-mono-code text-ink-primary shrink-0">{chk.value}</div>
               </div>
             ))}
           </div>
@@ -290,18 +314,25 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
         {/* Signing Certificate & Permissions */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
-            <div className="flex items-center gap-2 text-sm font-display font-semibold text-ink-primary">
-              <CheckCircle2 className="h-4 w-4 text-primary" />
-              <span>APK Signing Certificate</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-display font-semibold text-ink-primary">
+                <ShieldAlert className="h-4 w-4 text-caution" />
+                <span>APK Signing Block (Metadata Only)</span>
+              </div>
+              <StatusChip label="UNVERIFIED" tone="caution" />
             </div>
             {signingInfo.schemeLabel ? (
               <>
                 <div className="text-xs text-ink-secondary">
-                  Scheme: <span className="font-mono-code text-ink-primary">{signingInfo.schemeLabel}</span>
+                  Detected header: <span className="font-mono-code text-ink-primary">{signingInfo.schemeLabel}</span>
                 </div>
                 <div className="text-[11px] font-mono-code text-ink-primary bg-surface-container rounded-lg p-2 break-all">
-                  {signingInfo.certSha256 ?? 'Signature block found; certificate digest unavailable.'}
+                  {signingInfo.certSha256 ?? 'Signature block found; digest unavailable.'}
                 </div>
+                <p className="text-[11px] text-ink-secondary">
+                  SHA-256 hash of raw signing block bytes only. Full cryptographic signature and certificate-chain
+                  verification requires <code className="font-mono-code">apksigner</code> on an Android/JVM host.
+                </p>
               </>
             ) : (
               <p className="text-xs text-ink-secondary">
@@ -441,16 +472,26 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
 
       {/* Strategy B Feasibility Gate Modal */}
       {feasibilityOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setFeasibilityOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="strategy-b-gate-title"
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-display text-lg font-semibold text-ink-primary">
+              <h3 id="strategy-b-gate-title" className="font-display text-lg font-semibold text-ink-primary">
                 Strategy B Feasibility Gate
               </h3>
               <button
                 type="button"
+                aria-label="Close Strategy B feasibility dialog"
                 onClick={() => setFeasibilityOpen(false)}
-                className="p-1.5 rounded-lg text-ink-secondary hover:text-ink-primary"
+                className="p-1.5 rounded-lg text-ink-secondary hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -477,7 +518,7 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
               <button
                 type="button"
                 onClick={() => setFeasibilityOpen(false)}
-                className="px-4 py-2 rounded-lg bg-primary text-on-primary text-xs font-semibold"
+                className="px-4 py-2 rounded-lg bg-primary text-on-primary text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
                 Close
               </button>
@@ -493,17 +534,21 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
           onClick={() => setLightboxShot(null)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="screenshot-lightbox-title"
             className="max-w-2xl max-h-[90vh] flex flex-col gap-2"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-3 text-white">
-              <div className="text-xs font-mono-code truncate">
+              <div id="screenshot-lightbox-title" className="text-xs font-mono-code truncate">
                 {lightboxShot.fileName} • {formatTimestamp(lightboxShot.capturedAtEpochMs)}
               </div>
               <button
                 type="button"
+                aria-label="Close screenshot preview"
                 onClick={() => setLightboxShot(null)}
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20"
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
               >
                 <X className="h-4 w-4" />
               </button>

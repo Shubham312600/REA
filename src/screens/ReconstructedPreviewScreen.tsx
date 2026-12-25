@@ -283,7 +283,7 @@ export function ReconstructedPreviewScreen({
         <div className="rounded-xl border border-info/45 bg-info-container px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap text-xs font-mono-code text-info">
             <Layers className="h-4 w-4 shrink-0" />
-            <span>Reconstructed Preview • Not Live App Runtime</span>
+            <span>Static reconstruction — not the original app running.</span>
             {syncedOverlay.isFromWorkingCopy && (
               <StatusChip
                 label={`Working Copy Rev #${syncedOverlay.appliedWorkingRevision}`}

@@ -36,8 +36,8 @@ import {
 } from '../components/WorkstationUI';
 
 const QUEUE_CAPACITY = 256;
-const PROVIDER_ID = 'authorized-self-test-probe';
-const PROVIDER_NAME = 'Authorized Controlled Self-Test Target';
+const PROVIDER_ID = 'sandbox-self-test-demo';
+const PROVIDER_NAME = 'Sandbox Self-Test Demo (Not Target APK)';
 const PROVIDER_VERSION = '1.0.0-web';
 
 interface CapabilityMatrixRow {
@@ -88,8 +88,8 @@ const CAPABILITY_MATRIX: CapabilityMatrixRow[] = [
     category: 'FILE_DATABASE_METADATA',
     label: 'Cache / Storage I/O',
     externalApk: 'UNAVAILABLE',
-    selfTest: 'OBSERVED',
-    note: 'Synthetic metadata events for sandboxed storage operations.',
+    selfTest: 'SAMPLED',
+    note: 'Local sandbox demo event only — does not inspect target APK private storage.',
   },
   {
     category: 'CUSTOM_PROBE',
@@ -152,6 +152,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
 
   const [consentOpen, setConsentOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
+  const [demoModeEnabled, setDemoModeEnabled] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<RuntimeEventCategory | 'ALL'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedEvent, setSelectedEvent] = useState<RuntimeEvent | null>(null);
@@ -235,7 +236,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
       sanitizedDetail: sanitized.text,
       providerId: PROVIDER_ID,
       providerVersion: PROVIDER_VERSION,
-      provenance: payload.provenance ?? 'OBSERVED',
+      provenance: payload.provenance ?? 'SAMPLED',
       droppedSincePrevious: pendingDroppedRef.current,
       diagnosticFlags: flags,
       parentEventId: payload.parentEventId ?? null,
@@ -371,15 +372,16 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
   const triggerUiCallback = () => {
     if (!ensureArmed()) return;
     const t0 = performance.now();
-    // Perform real measurable layout read work
+    // Perform real measurable work inside inspector sandbox
     const checksum = Array.from({ length: 1000 }).reduce<number>((acc, _, idx) => acc + (idx % 7), 0);
     const durationMicros = Math.max(1, Math.round((performance.now() - t0) * 1000));
     emitEvent({
       category: 'UI_CALLBACK',
-      classOrComponent: 'SampleInstrumentedTarget',
+      classOrComponent: 'SandboxSelfTestTarget',
       methodOrAction: 'onProbeButtonClick',
       durationMicros,
-      rawDetail: `Handled UI callback; workChecksum=${checksum}.`,
+      provenance: 'SAMPLED',
+      rawDetail: `Demo UI callback inside inspector sandbox; workChecksum=${checksum}.`,
     });
   };
 
@@ -391,10 +393,11 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
       const e = err as Error;
       emitEvent({
         category: 'EXCEPTION',
-        classOrComponent: 'SampleInstrumentedTarget',
+        classOrComponent: 'SandboxSelfTestTarget',
         methodOrAction: 'validateInputBoundary',
         exceptionType: e.name,
-        rawDetail: `Caught non-fatal ${e.name}: ${e.message}`,
+        provenance: 'SAMPLED',
+        rawDetail: `Demo caught non-fatal ${e.name}: ${e.message}`,
       });
     }
   };
@@ -418,7 +421,8 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
       classOrComponent: 'SandboxCacheProbe',
       methodOrAction: 'putMetadataEntry',
       durationMicros: 620,
-      rawDetail: 'Committed 412 bytes to IndexedDB app-private cache bucket /users/local/cache/meta.json',
+      provenance: 'SAMPLED',
+      rawDetail: 'Simulated sandbox cache write (412 bytes) /users/local/cache/meta.json',
     });
   };
 
@@ -427,20 +431,22 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
     const t0 = performance.now();
     const parentId = emitEvent({
       category: 'METHOD_TRACE',
-      classOrComponent: 'SampleInstrumentedTarget',
+      classOrComponent: 'SandboxSelfTestTarget',
       methodOrAction: 'onActionFlowStart',
       durationMicros: 120,
-      rawDetail: 'Root correlated self-test span initiated.',
+      provenance: 'SAMPLED',
+      rawDetail: 'Root correlated self-test demo span initiated.',
     });
     if (!parentId) return;
     const childWork = Math.max(1, Math.round((performance.now() - t0) * 1000)) + 85;
     emitEvent({
       category: 'METHOD_TRACE',
-      classOrComponent: 'SampleCacheHelper',
+      classOrComponent: 'SandboxSelfTestHelper',
       methodOrAction: 'persistValidatedState',
       durationMicros: childWork,
       parentEventId: parentId,
-      rawDetail: `Child span correlated to ${parentId}.`,
+      provenance: 'SAMPLED',
+      rawDetail: `Child demo span correlated to ${parentId}.`,
     });
   };
 
@@ -585,38 +591,78 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
       />
 
       <div className="flex-1 overflow-y-auto p-4 pb-24 max-w-6xl w-full mx-auto flex flex-col gap-4">
-        {/* Truthfulness Notice */}
-        <div className="rounded-xl border border-caution/35 bg-surface-container p-3.5 flex items-start gap-2.5">
-          <ShieldAlert className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
-          <div className="text-xs text-ink-secondary leading-relaxed">
-            <span className="font-semibold text-ink-primary">Honest Instrumentation Policy:</span>{' '}
-            Arbitrary external release APKs cannot be method-hooked inside a standard unprivileged web sandbox.
-            Use the <span className="font-semibold text-ink-primary">Authorized Controlled Self-Test Target</span>{' '}
-            below to validate live session lifecycle, privacy redaction, malformed-payload recovery, and bounded
-            256-slot queue overflow accounting.
+        {/* Provider Unavailable / Evidence Integrity Notice */}
+        <div className="rounded-xl border border-caution/35 bg-surface-container p-3.5 flex flex-col gap-2.5">
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
+            <div className="text-xs text-ink-secondary leading-relaxed flex-1">
+              <span className="font-semibold text-ink-primary">Runtime Evidence Source: UNAVAILABLE</span> —{' '}
+              No authorized Android device or debug instrumentation provider is connected. External release APKs
+              cannot be hooked inside a browser sandbox.
+            </div>
+            <StatusChip label="PROVIDER NOT CONNECTED" tone="error" />
           </div>
+          <label className="flex items-center justify-between gap-3 pt-2 border-t border-outline-variant/60 cursor-pointer">
+            <span className="text-xs text-ink-primary font-medium">
+              Enable Sandbox Demo Mode (simulated self-test probes — not target APK data)
+            </span>
+            <input
+              type="checkbox"
+              checked={demoModeEnabled}
+              onChange={(e) => {
+                setDemoModeEnabled(e.target.checked);
+                if (!e.target.checked && sessionState === 'ACTIVE') {
+                  stopSession();
+                }
+              }}
+              aria-label="Enable Sandbox Demo Mode"
+              className="h-4 w-4 accent-primary shrink-0"
+            />
+          </label>
         </div>
+
+        {/* Persistent Demo Warning Banner when Demo Mode is active */}
+        {demoModeEnabled && (
+          <div
+            role="status"
+            className="rounded-xl border border-caution/60 bg-caution-container/40 px-3.5 py-2.5 flex items-center gap-2 text-xs text-caution"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              <strong>DEMO / SANDBOX DATA:</strong> Events emitted below come solely from REA’s local browser
+              self-test sandbox, never from the imported APK.
+            </span>
+          </div>
+        )}
 
         {/* Session Control Bar */}
         <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex flex-col gap-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-display text-sm font-semibold text-ink-primary">{PROVIDER_NAME}</span>
+              <span className="font-display text-sm font-semibold text-ink-primary">
+                {demoModeEnabled ? PROVIDER_NAME : 'External Target Runtime Provider'}
+              </span>
               <StatusChip
-                label={sessionState}
+                label={demoModeEnabled ? sessionState : 'UNAVAILABLE'}
                 tone={
-                  sessionState === 'ACTIVE'
-                    ? 'ready'
-                    : sessionState === 'PAUSED'
-                      ? 'caution'
-                      : 'secondary'
+                  !demoModeEnabled
+                    ? 'error'
+                    : sessionState === 'ACTIVE'
+                      ? 'ready'
+                      : sessionState === 'PAUSED'
+                        ? 'caution'
+                        : 'secondary'
                 }
                 dot
               />
-              <span className="text-xs font-mono-code text-ink-secondary">{formatElapsed(elapsedMs)}</span>
+              {demoModeEnabled && (
+                <span className="text-xs font-mono-code text-ink-secondary">{formatElapsed(elapsedMs)}</span>
+              )}
             </div>
             <div className="flex items-center gap-3 text-[11px] font-mono-code text-ink-secondary flex-wrap">
-              <span>Observed: {events.length}</span>
+              <span>Observed (Target APK): {events.filter((e) => e.providerId !== PROVIDER_ID && e.provenance === 'OBSERVED').length}</span>
+              <span>Sampled: {events.filter((e) => e.provenance === 'SAMPLED').length}</span>
+              <span>Self-Test (Local): {events.filter((e) => e.providerId === PROVIDER_ID).length}</span>
               <span>Dropped: {droppedCount}</span>
               <span>Redacted: {redactionCount}</span>
               <span>Queue Cap: {QUEUE_CAPACITY}</span>
@@ -627,10 +673,11 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
             {sessionState === 'IDLE' || sessionState === 'STOPPED' || sessionState === 'INTERRUPTED' ? (
               <button
                 type="button"
+                disabled={!demoModeEnabled}
                 onClick={() => setConsentOpen(true)}
-                className="h-9 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 flex items-center gap-1.5"
+                className="h-9 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5"
               >
-                <Play className="h-3.5 w-3.5" /> Start Self-Test
+                <Play className="h-3.5 w-3.5" /> Start Self-Test Demo
               </button>
             ) : (
               <>
@@ -863,8 +910,9 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
               {selectedEvent && (
                 <button
                   type="button"
+                  aria-label="Close event inspector"
                   onClick={() => setSelectedEvent(null)}
-                  className="p-1 rounded-lg text-ink-secondary hover:text-ink-primary"
+                  className="p-1 rounded-lg text-ink-secondary hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   <X className="h-4 w-4" />
                 </button>

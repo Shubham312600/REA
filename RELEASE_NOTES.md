@@ -4,9 +4,9 @@ The first official signed Android release of REA (APK Inspector Studio).
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.23.1`
-- **Version code:** `29`
-- **Release tag:** `v1.23.1`
+- **App version:** `1.24.0`
+- **Version code:** `30`
+- **Release tag:** `v1.24.0`
 - **APK:** Signed release build (`app-release.apk`)
 
 ## Installation

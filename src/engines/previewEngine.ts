@@ -332,56 +332,68 @@ export function buildCompatibilityReport(
       label: 'Host Execution Environment',
       value: 'Web Browser Sandbox',
       status: 'BLOCKING',
+      evidenceSource: 'BROWSER_RUNTIME',
       detail:
         'Browsers cannot invoke Android PackageInstaller or execute Dalvik/ART APKs natively. Use Reconstructed Preview & Code Explorer for static inspection.',
+      limitation: 'Requires a native Android Capacitor plugin with PackageInstaller on a physical device.',
     },
     {
       id: 'chk_sdk',
-      label: 'SDK Compatibility',
+      label: 'SDK Declaration (Static)',
       value: `minSdk ${minSdk ?? '?'} / targetSdk ${targetSdk ?? '?'}`,
-      status: minSdk !== null && minSdk <= 35 ? 'PASS' : 'WARN',
+      status: minSdk !== null ? 'INFO' : 'WARN',
+      evidenceSource: 'STATIC_ANALYSIS',
       detail:
         minSdk !== null
-          ? `Compatible with Android API ${minSdk}–36 host devices.`
-          : 'Extract artifacts to verify exact uses-sdk levels.',
+          ? `Manifest declares minSdk=${minSdk} and targetSdk=${targetSdk ?? 'unspecified'}. Actual device compatibility must be verified against a connected Android API level.`
+          : 'Extract artifacts to read uses-sdk values from AndroidManifest.xml.',
+      limitation: 'Static manifest check only — no physical device API level connected.',
     },
     {
       id: 'chk_abi',
-      label: 'Native ABI Coverage',
-      value: project.nativeAbis.length > 0 ? project.nativeAbis.join(', ') : 'Pure Dalvik / No .so',
-      status: project.nativeAbis.length === 0 || project.nativeAbis.includes('arm64-v8a') ? 'PASS' : 'WARN',
+      label: 'Native ABI Directories (Static)',
+      value: project.nativeAbis.length > 0 ? project.nativeAbis.join(', ') : 'No lib/ .so entries found',
+      status: project.nativeAbis.length === 0 || project.nativeAbis.includes('arm64-v8a') ? 'INFO' : 'WARN',
+      evidenceSource: 'STATIC_ANALYSIS',
       detail:
         project.nativeAbis.length === 0
-          ? 'Architecture-independent bytecode.'
-          : 'Checked against standard 64-bit arm64-v8a Android hosts.',
+          ? 'No native shared-library directories detected in archive entries.'
+          : `Archive contains ABI directory entries (${project.nativeAbis.join(', ')}). Presence does not prove library loadability on a target device.`,
+      limitation: 'Directory presence check only — does not verify runtime linking or device ABI.',
     },
     {
       id: 'chk_splits',
-      label: 'Package / Split Set',
+      label: 'Package / Split Set (Static)',
       value: project.splitCount > 0 ? `${project.containerType} (${project.splitCount} splits)` : `Single ${project.containerType}`,
-      status: project.containerType === 'APK' || project.splitCount >= 2 ? 'PASS' : 'WARN',
+      status: project.containerType === 'APK' || project.splitCount >= 2 ? 'INFO' : 'WARN',
+      evidenceSource: 'STATIC_ANALYSIS',
       detail:
         project.containerType === 'APK'
-          ? 'Standalone single APK.'
-          : 'Verify base APK + matching ABI config split are present.',
+          ? 'Single APK container detected (signature/split compatibility still requires OS verification).'
+          : 'Split container detected; verify base APK and matching config splits share package, version, and signing cert.',
+      limitation: 'Container metadata check only — OS PackageInstaller validation not run.',
     },
     {
       id: 'chk_launcher',
-      label: 'Launcher Activity',
-      value: hasLauncher ? 'MAIN / LAUNCHER detected' : manifest ? 'Not found' : 'Pending extraction',
-      status: hasLauncher ? 'PASS' : manifest ? 'WARN' : 'INFO',
+      label: 'Launcher Activity (Static)',
+      value: hasLauncher ? 'MAIN / LAUNCHER declared' : manifest ? 'Not declared' : 'Pending extraction',
+      status: hasLauncher ? 'INFO' : manifest ? 'WARN' : 'INFO',
+      evidenceSource: 'STATIC_ANALYSIS',
       detail: hasLauncher
-        ? 'Primary launch entry point resolved from AndroidManifest.xml.'
-        : 'Packages without a LAUNCHER activity cannot be launched directly.',
+        ? 'Manifest contains an activity with MAIN/LAUNCHER intent filter. Runtime launch has not been tested.'
+        : 'Packages without a LAUNCHER activity cannot be launched directly from a home screen.',
+      limitation: 'Static manifest declaration only — exported/enabled launch not verified on device.',
     },
     {
       id: 'chk_multiwindow',
-      label: 'Android Multi-Window',
-      value: resizeable ? 'Resizeable' : 'Fixed orientation / non-resizeable',
-      status: resizeable ? 'PASS' : 'WARN',
+      label: 'Multi-Window Attribute (Static)',
+      value: resizeable ? 'resizeableActivity not false' : 'resizeableActivity="false"',
+      status: resizeable ? 'INFO' : 'WARN',
+      evidenceSource: 'STATIC_ANALYSIS',
       detail: resizeable
-        ? 'Supports split-screen and wide-screen adaptive resizing.'
-        : 'Manifest declares resizeableActivity="false".',
+        ? 'Manifest does not explicitly disable resizing. Actual split-screen behavior depends on device OS and activity code.'
+        : 'Manifest explicitly declares resizeableActivity="false".',
+      limitation: 'Static manifest attribute only — runtime multi-window behavior not verified.',
     },
   ];
 

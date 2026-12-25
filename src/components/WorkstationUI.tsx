@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -162,12 +162,14 @@ export function LoadingIndicator({ caption = 'Loading workstation state…' }: {
 
 export function ErrorBanner({ error, onDismiss }: { error: AppError; onDismiss: () => void }) {
   return (
-    <div
+    <button
+      type="button"
       role="alert"
       onClick={onDismiss}
-      className="cursor-pointer rounded-xl border border-error/45 bg-error-container p-3.5 flex flex-col gap-1 text-on-error-container"
+      aria-label={`Dismiss error ${error.diagnosticId}`}
+      className="w-full text-left cursor-pointer rounded-xl border border-error/45 bg-error-container p-3.5 flex flex-col gap-1 text-on-error-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-error"
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 w-full">
         <div className="flex items-center gap-1.5 text-xs font-semibold font-mono-code">
           <AlertCircle className="h-4 w-4 shrink-0" />
           <span>{error.category.replace(/_/g, ' ')}</span>
@@ -175,7 +177,7 @@ export function ErrorBanner({ error, onDismiss }: { error: AppError; onDismiss: 
         <span className="text-[10px] font-mono-code opacity-85">{error.diagnosticId}</span>
       </div>
       <p className="text-sm">{error.userMessage}</p>
-    </div>
+    </button>
   );
 }
 
@@ -235,8 +237,9 @@ export function WorkspacePanel({
           <button
             type="button"
             onClick={onToggleExpand}
+            aria-expanded={isExpanded}
             aria-label={`Toggle ${title}`}
-            className="p-1.5 rounded-lg text-ink-secondary hover:text-ink-primary hover:bg-surface-container transition-colors"
+            className="p-1.5 rounded-lg text-ink-secondary hover:text-ink-primary hover:bg-surface-container transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
           </button>
@@ -329,15 +332,28 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onCancel]);
+
   if (!open) return null;
   const titleId = `confirm-dialog-title-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}`;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onClick={onCancel}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="w-full max-w-md rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl"
       >
         <h3 id={titleId} className="font-display text-lg font-semibold text-ink-primary">{title}</h3>
         <p className="text-sm text-ink-secondary whitespace-pre-line">{body}</p>
@@ -345,14 +361,14 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 rounded-lg text-sm font-medium text-ink-secondary hover:bg-surface-container transition-colors"
+            className="px-4 py-2 rounded-lg text-sm font-medium text-ink-secondary hover:bg-surface-container transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={onConfirm}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors ${
+            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
               isDestructive
                 ? 'bg-error text-on-error hover:opacity-90'
                 : 'bg-primary text-on-primary hover:opacity-90'
@@ -380,8 +396,9 @@ export function FilterChip({
   return (
     <button
       type="button"
+      aria-pressed={selected}
       onClick={onClick}
-      className={`h-9 px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
+      className={`h-9 px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
         selected
           ? 'bg-primary-container border-primary/40 text-on-primary-container'
           : 'bg-surface-low border-outline-variant text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
