@@ -105,16 +105,26 @@ function renderRoute(route: AppRoute) {
 export default function App() {
   const { route, navigate, snackbarMessage, consumeSnackbar } = useAppState();
   const isTopLevel = NAV_ITEMS.some((item) => item.id === route.name);
+  const mainRef = React.useRef<HTMLElement>(null);
+  const previousRoute = React.useRef(route.name);
+
+  React.useEffect(() => {
+    if (previousRoute.current === route.name) return;
+    previousRoute.current = route.name;
+    mainRef.current?.scrollTo({ top: 0 });
+    mainRef.current?.focus({ preventScroll: true });
+  }, [route.name]);
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-canvas text-ink-primary flex flex-col md:flex-row">
+    <div className="app-shell h-screen w-screen overflow-hidden bg-canvas text-ink-primary flex flex-col md:flex-row">
+      <a href="#main-content" className="skip-link">Skip to main content</a>
       {/* Side Navigation Rail (md+ / landscape) */}
       {isTopLevel && (
-        <aside className="hidden md:flex flex-col w-20 lg:w-52 shrink-0 border-r border-outline-variant bg-surface-low py-4 px-2.5 gap-1">
+        <nav aria-label="Primary navigation" className="hidden md:flex flex-col w-20 lg:w-52 shrink-0 border-r border-outline-variant bg-surface-low py-4 px-2.5 gap-1">
           <div className="flex items-center gap-2.5 px-2 pb-4 mb-2 border-b border-outline-variant/60">
             <img
               src="/icon.png"
-              alt="APK Inspector Studio"
+              alt=""
               className="h-8 w-8 rounded-lg shrink-0 object-cover"
             />
             <div className="hidden lg:block min-w-0">
@@ -132,6 +142,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => navigate({ name: item.id })}
                 className={`flex flex-col lg:flex-row items-center lg:gap-3 gap-1 rounded-xl px-2 lg:px-3 py-2.5 text-xs font-medium transition-colors ${
                   active
@@ -139,22 +150,22 @@ export default function App() {
                     : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
                 }`}
               >
-                <Icon className="h-5 w-5 shrink-0" />
+                <Icon aria-hidden="true" className="h-5 w-5 shrink-0" />
                 <span className="truncate">{item.label}</span>
               </button>
             );
           })}
-        </aside>
+        </nav>
       )}
 
       {/* Main Content */}
-      <main className="flex-1 min-w-0 min-h-0 overflow-y-auto flex flex-col">
+      <main id="main-content" ref={mainRef} tabIndex={-1} aria-label="Main content" className="flex-1 min-w-0 min-h-0 overflow-y-auto flex flex-col">
         {renderRoute(route)}
       </main>
 
       {/* Bottom Navigation Bar (mobile portrait) */}
       {isTopLevel && (
-        <nav className="md:hidden shrink-0 border-t border-outline-variant bg-surface-low px-2 py-1.5 flex items-center justify-around z-30">
+        <nav aria-label="Primary navigation" className="md:hidden shrink-0 border-t border-outline-variant bg-surface-low px-2 py-1.5 flex items-center justify-around z-30">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = route.name === item.id;
@@ -162,12 +173,13 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => navigate({ name: item.id })}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                className={`flex flex-col items-center justify-center gap-0.5 min-h-11 min-w-0 flex-1 rounded-xl px-1 py-1.5 text-[11px] font-medium transition-colors ${
                   active ? 'text-on-primary-container bg-primary-container' : 'text-ink-secondary'
                 }`}
               >
-                <Icon className="h-4.5 w-4.5" />
+                <Icon aria-hidden="true" className="h-4.5 w-4.5" />
                 <span>{item.label}</span>
               </button>
             );
@@ -177,7 +189,7 @@ export default function App() {
 
       {/* Snackbar Toast */}
       {snackbarMessage && (
-        <div className="fixed bottom-18 md:bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-2rem)]">
+        <div role="status" className="fixed bottom-18 md:bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-2rem)]">
           <button
             type="button"
             onClick={consumeSnackbar}

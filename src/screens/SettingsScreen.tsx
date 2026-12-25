@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { AccessibilitySettings } from '../components/AccessibilitySettings';
+import { GeneralHelp } from '../components/GeneralHelp';
 import {
   Database,
   FileText,
@@ -129,6 +131,9 @@ export function SettingsScreen() {
             })}
           </div>
         </div>
+
+        <AccessibilitySettings />
+        <GeneralHelp />
 
         {/* Default Workspace Layout */}
         <SectionHeader title="Default Workspace Layout" icon={<LayoutPanelLeft className="h-4.5 w-4.5" />} />

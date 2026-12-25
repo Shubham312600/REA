@@ -15,6 +15,7 @@ import type {
 import { redactLogText, shouldLogLevel } from '../core/logger';
 import { createSecurityLimitsFromPreset } from '../core/security';
 import { localStore } from '../core/storage';
+import { useAccessibility } from '../components/AccessibilityPreferences';
 
 export type AppRoute =
   | { name: 'home' }
@@ -110,6 +111,7 @@ function applyThemeClass(mode: ThemeMode): 'DARK' | 'LIGHT' {
 }
 
 export function AppStateProvider({ children }: { children: React.ReactNode }) {
+  const { resetPreferences } = useAccessibility();
   const [navStack, setNavStack] = useState<AppRoute[]>([{ name: 'home' }]);
   const [settings, setSettings] = useState<AppSettings>(() => localStore.getSettings());
   const [projects, setProjects] = useState<InspectorProject[]>(() => localStore.getProjects());
@@ -378,6 +380,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
   const clearAllLocalData = useCallback(async () => {
     await localStore.clearAllLocalData();
+    resetPreferences();
     setProjects([]);
     setJobs([]);
     setActivity([]);
@@ -387,7 +390,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     setSettings(localStore.getSettings());
     await refreshStorage();
     showSnackbar('All local workstation data cleared.');
-  }, [refreshStorage, showSnackbar]);
+  }, [refreshStorage, showSnackbar, resetPreferences]);
 
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
