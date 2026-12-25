@@ -13,6 +13,7 @@ import type {
   ActiveInstallSessionInfo,
   CommitInstallSessionOptions,
   InstallSessionStatusSnapshot,
+  LaunchInstalledPackageResult,
   NativeCapabilityHandshake,
   NativeDiagnosticsSnapshot,
   NativeJournalRecoveryResult,
@@ -88,6 +89,7 @@ interface ReaPackageInstallerNativePlugin {
     listenerFunc: (event: InstallSessionStatusSnapshot) => void,
   ): Promise<{ remove: () => Promise<void> }>;
   verifyInstalledPackage(opts: { packageName: string }): Promise<PackageInstallVerification>;
+  launchInstalledPackage(opts: { packageName: string }): Promise<LaunchInstalledPackageResult>;
 }
 
 interface ReaInstalledAppsNativePlugin {
@@ -430,6 +432,12 @@ export const capacitorAndroidProvider: ReaNativeProvider = {
   verifyInstalledPackage(packageName: string) {
     return invokeSafe('ReaPackageInstaller.verifyInstalledPackage', () =>
       getInstallerPlugin().verifyInstalledPackage({ packageName }),
+    );
+  },
+
+  launchInstalledPackage(packageName: string) {
+    return invokeSafe('ReaPackageInstaller.launchInstalledPackage', () =>
+      getInstallerPlugin().launchInstalledPackage({ packageName }),
     );
   },
 

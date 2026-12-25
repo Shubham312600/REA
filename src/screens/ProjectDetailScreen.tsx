@@ -391,6 +391,13 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
             </button>
             <button
               type="button"
+              onClick={() => navigate({ name: 'preview_lab', projectId: project.id })}
+              className="h-11 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-1.5 hover:opacity-95"
+            >
+              <Play className="h-4 w-4" /> Preview Lab
+            </button>
+            <button
+              type="button"
               onClick={() => navigate({ name: 'preview', projectId: project.id })}
               className="h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-1.5 hover:opacity-90"
             >

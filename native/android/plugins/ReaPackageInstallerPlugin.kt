@@ -370,6 +370,86 @@ class ReaPackageInstallerPlugin : Plugin() {
         }
     }
 
+    @PluginMethod
+    fun launchInstalledPackage(call: PluginCall) {
+        val packageName = call.getString("packageName")?.trim() ?: ""
+        val validPackageRegex = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+        if (!validPackageRegex.matches(packageName)) {
+            call.reject("Invalid Android package name.", "INVALID_INPUT")
+            return
+        }
+        try {
+            val pm = context.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, 0)
+            }
+            if (info.applicationInfo?.enabled == false) {
+                call.resolve(
+                    JSObject().apply {
+                        put("launched", false)
+                        put("packageName", packageName)
+                        put("reasonCode", "APP_DISABLED")
+                        put("note", "Package is installed but currently disabled by the user or device policy.")
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    }
+                )
+                return
+            }
+
+            // Strictly resolve explicit launcher intent via PackageManager; never accept arbitrary components or extras from JS.
+            val launchIntent = pm.getLaunchIntentForPackage(packageName)
+            if (launchIntent == null) {
+                call.resolve(
+                    JSObject().apply {
+                        put("launched", false)
+                        put("packageName", packageName)
+                        put("reasonCode", "NO_LAUNCHER_ACTIVITY")
+                        put("note", "Package is installed but declares no launchable main activity.")
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    }
+                )
+                return
+            }
+
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val componentName = launchIntent.component?.flattenToShortString()
+            val hostActivity = activity
+            if (hostActivity != null && !hostActivity.isFinishing) {
+                hostActivity.startActivity(launchIntent)
+            } else {
+                context.startActivity(launchIntent)
+            }
+            call.resolve(
+                JSObject().apply {
+                    put("launched", true)
+                    put("packageName", packageName)
+                    put("componentName", componentName)
+                    put("evidenceType", "OBSERVED_DEVICE")
+                    put("note", "Launch requested via PackageManager; does not prove app rendered correctly.")
+                }
+            )
+        } catch (_: PackageManager.NameNotFoundException) {
+            call.resolve(
+                JSObject().apply {
+                    put("launched", false)
+                    put("packageName", packageName)
+                    put("reasonCode", "PACKAGE_NOT_FOUND")
+                    put("note", "Package is not installed or is hidden by Android package visibility rules.")
+                    put("evidenceType", "OBSERVED_DEVICE")
+                }
+            )
+        } catch (err: SecurityException) {
+            call.reject("Android denied launching this package: ${err.javaClass.simpleName}", "PERMISSION_DENIED")
+        } catch (err: android.content.ActivityNotFoundException) {
+            call.reject("Launcher activity could not be opened: ${err.javaClass.simpleName}", "LAUNCH_FAILED")
+        } catch (err: Exception) {
+            call.reject("Unable to launch verified package: ${err.javaClass.simpleName}", "LAUNCH_FAILED")
+        }
+    }
+
     private fun extractFirstCertSha256(info: android.content.pm.PackageInfo): String? {
         val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val signingInfo = info.signingInfo ?: return null
@@ -416,12 +496,13 @@ class ReaPackageInstallerPlugin : Plugin() {
                 put("abandonInstallSession")
                 put("listActiveSessions")
                 put("verifyInstalledPackage")
+                put("launchInstalledPackage")
                 put("checkHealth")
             }
             call.resolve(
                 JSObject().apply {
                     put("pluginId", "ReaPackageInstaller")
-                    put("pluginVersion", "1.2.0")
+                    put("pluginVersion", "1.3.0")
                     put("contractVersion", 1)
                     put("state", state)
                     if (!installerAvailable) {

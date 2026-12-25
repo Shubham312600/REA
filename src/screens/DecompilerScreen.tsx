@@ -47,9 +47,14 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
   const [codeFormat, setCodeFormat] = useState<'JAVA' | 'SMALI'>('JAVA');
   const [classSearch, setClassSearch] = useState('');
+  const [visibleClassCount, setVisibleClassCount] = useState(150);
   const [inClassFind, setInClassFind] = useState('');
   const [resSearch, setResSearch] = useState('');
   const mappingInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setVisibleClassCount(150);
+  }, [classSearch, projectId]);
 
   useEffect(() => {
     setLoading(true);
@@ -361,22 +366,31 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
             <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-3">
               <div className="rounded-xl border border-outline-variant bg-surface-low p-2.5 flex flex-col gap-2 max-h-[680px]">
                 <SearchBar value={classSearch} onChange={setClassSearch} placeholder="Filter classes…" />
-                <div className="flex-1 overflow-y-auto flex flex-col gap-1">
-                  {filteredClasses.map((cls) => (
+                <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-1 pr-1">
+                  {filteredClasses.slice(0, visibleClassCount).map((cls) => (
                     <button
                       key={cls.classId}
                       type="button"
                       onClick={() => setSelectedClassId(cls.classId)}
-                      className={`text-left rounded-lg px-2.5 py-2 text-xs font-mono-code truncate transition-colors ${
+                      className={`w-full shrink-0 text-left rounded-lg px-2.5 py-2 text-xs font-mono-code transition-colors ${
                         cls.classId === selectedClassId
                           ? 'bg-primary-container text-on-primary-container'
                           : 'text-ink-secondary hover:bg-surface-container hover:text-ink-primary'
                       }`}
                     >
-                      {cls.simpleName}
-                      <span className="block text-[10px] opacity-75 truncate">{cls.packageName || '(default)'}</span>
+                      <span className="block truncate font-medium leading-snug">{cls.simpleName}</span>
+                      <span className="block text-[10px] opacity-75 truncate leading-snug">{cls.packageName || '(default)'}</span>
                     </button>
                   ))}
+                  {filteredClasses.length > visibleClassCount && (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleClassCount((prev) => prev + 200)}
+                      className="w-full shrink-0 rounded-lg border border-outline-variant bg-surface-container px-2.5 py-2 text-[11px] font-semibold text-primary hover:opacity-90"
+                    >
+                      Show more ({filteredClasses.length - visibleClassCount} remaining)
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -449,20 +463,33 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
               Decoded strictly from resources.arsc and res/**/*.xml. Arbitrary assets/ files remain separate and are never misclassified as Android resources.
             </div>
             <SearchBar value={resSearch} onChange={setResSearch} placeholder="Filter by @type, name, hex ID, or value…" />
-            <div className="flex flex-col gap-1.5">
-              {filteredResources.slice(0, 200).map((r, i) => (
-                <div
-                  key={`${r.resourceIdHex}-${i}`}
-                  className="rounded-lg border border-outline-variant bg-surface-low px-3 py-2 flex items-center justify-between gap-3 text-xs font-mono-code"
-                >
-                  <div className="min-w-0 flex-1">
-                    <span className="text-primary">@{r.type}/{r.name}</span>
-                    <span className="text-ink-secondary ml-2">{r.resourceIdHex} ({r.qualifier})</span>
+            {filteredResources.length === 0 ? (
+              <EmptyState
+                icon={<Layers className="h-7 w-7" />}
+                title={data && data.resources.length === 0 ? 'No Decoded Resources Found' : 'No Matching Resources'}
+                body={
+                  data && data.resources.length === 0
+                    ? (data.job.warnings.find((w) => w.includes('ARSC')) ??
+                      'resources.arsc may have been skipped before this update or uses an unsupported chunk encoding. Re-extract the APK and re-run decompilation to decode resources.')
+                    : 'Clear or adjust your resource filter.'
+                }
+              />
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {filteredResources.slice(0, 200).map((r, i) => (
+                  <div
+                    key={`${r.resourceIdHex}-${i}`}
+                    className="rounded-lg border border-outline-variant bg-surface-low px-3 py-2 flex items-center justify-between gap-3 text-xs font-mono-code"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span className="text-primary">@{r.type}/{r.name}</span>
+                      <span className="text-ink-secondary ml-2">{r.resourceIdHex} ({r.qualifier})</span>
+                    </div>
+                    <span className="text-ink-primary truncate max-w-[45%]">{r.value}</span>
                   </div>
-                  <span className="text-ink-primary truncate max-w-[45%]">{r.value}</span>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
           <div className="flex flex-col gap-3">

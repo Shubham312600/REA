@@ -303,7 +303,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
       state: 'ACTIVE',
       startedAtEpochMs: now,
       endedAtEpochMs: null,
-      totalObservedEvents: 1,
+      totalObservedEvents: 0,
       totalDroppedEvents: 0,
       redactionCount: 0,
     };
@@ -673,14 +673,18 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
       <div className="flex-1 overflow-y-auto p-4 pb-24 max-w-6xl w-full mx-auto flex flex-col gap-4">
         {/* Provider Unavailable / Evidence Integrity Notice */}
         <div className="rounded-xl border border-caution/35 bg-surface-container p-3.5 flex flex-col gap-2.5">
-          <div className="flex items-start gap-2.5">
-            <ShieldAlert className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
-            <div className="text-xs text-ink-secondary leading-relaxed flex-1">
-              <span className="font-semibold text-ink-primary">{NO_LIVE_PROVIDER_MESSAGE}</span> —{' '}
-              No authorized Android device companion session or heartbeat is active. External APKs cannot be
-              hooked in a browser sandbox. Use log import for recorded traces or explicitly enable local self-test.
+          <div className="flex flex-col sm:flex-row sm:items-start gap-2.5">
+            <div className="flex items-start gap-2.5 flex-1 min-w-0">
+              <ShieldAlert className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
+              <div className="text-xs text-ink-secondary leading-relaxed flex-1">
+                <span className="font-semibold text-ink-primary">{NO_LIVE_PROVIDER_MESSAGE}</span> —{' '}
+                No authorized Android device companion session or heartbeat is active. External APKs cannot be
+                hooked in a browser sandbox. Use log import for recorded traces or explicitly enable local self-test.
+              </div>
             </div>
-            <StatusChip label={companionConnected ? 'COMPANION READY' : 'NO PROVIDER'} tone={companionConnected ? 'ready' : 'error'} />
+            <div className="self-start sm:self-auto shrink-0 pl-7 sm:pl-0">
+              <StatusChip label={companionConnected ? 'COMPANION READY' : 'NO PROVIDER'} tone={companionConnected ? 'ready' : 'error'} />
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-outline-variant/60">
             <input
@@ -771,6 +775,10 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
               <span>Redacted: {redactionCount}</span>
               <span>Queue Cap: {QUEUE_CAPACITY}</span>
             </div>
+            <p className="text-[11px] text-ink-secondary">
+              Evidence boundary: Reconstructed Preview <code className="font-mono-code">SIMULATED</code> interactions
+              stay inside Preview Lab and are never recorded as Runtime Monitor or device-observed events.
+            </p>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap shrink-0">

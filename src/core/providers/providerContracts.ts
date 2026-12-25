@@ -105,6 +105,15 @@ export interface PackageInstallVerification {
   signingCertSha256?: string | null;
 }
 
+export interface LaunchInstalledPackageResult {
+  launched: boolean;
+  packageName: string;
+  componentName?: string | null;
+  reasonCode?: string;
+  note: string;
+  evidenceType: ProviderEvidenceType;
+}
+
 export interface VisibleInstalledApp {
   packageName: string;
   label: string;
@@ -259,6 +268,7 @@ export interface ReaNativeProvider {
     handler: (event: InstallSessionStatusSnapshot) => void,
   ) => () => void;
   verifyInstalledPackage(packageName: string): Promise<ProviderResult<PackageInstallVerification>>;
+  launchInstalledPackage(packageName: string): Promise<ProviderResult<LaunchInstalledPackageResult>>;
   listVisibleApps(): Promise<ProviderResult<{ apps: VisibleInstalledApp[]; visibilityNote: string }>>;
   openAppDetails(packageName: string): Promise<ProviderResult<{ opened: boolean }>>;
   launchApp(packageName: string): Promise<ProviderResult<{ launched: boolean }>>;

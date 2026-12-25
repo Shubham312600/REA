@@ -575,14 +575,57 @@ export interface ExplorerProjectState {
   recentSearches: string[];
 }
 
-// Reconstructed Preview Models
+// Reconstructed Preview & Dual Preview Models
+export type PreviewMode = 'RECONSTRUCTED' | 'ACTUAL_ANDROID';
+
 export type PreviewEvidenceSource =
   | 'DECODED_XML_LAYOUT'
+  | 'DECODED_RESOURCE_FILE'
   | 'RESOURCE_TABLE_VALUE'
+  | 'RESOURCE_TABLE'
   | 'MANIFEST_METADATA'
+  | 'MANIFEST'
   | 'STATIC_CODE_REFERENCE'
+  | 'NAVIGATION_GRAPH'
+  | 'COMPOSE_STATIC_METADATA'
   | 'INFERRED_RELATIONSHIP'
+  | 'USER_OVERRIDE'
+  | 'SYNTHETIC_PLACEHOLDER'
   | 'UNSUPPORTED_OR_UNKNOWN';
+
+export type PreviewScreenKind =
+  | 'ACTIVITY'
+  | 'FRAGMENT'
+  | 'COMPOSE_DESTINATION'
+  | 'DIALOG'
+  | 'LAYOUT_ONLY'
+  | 'UNKNOWN';
+
+export type PreviewConfidenceLevel = 'HIGH' | 'MEDIUM' | 'LOW';
+
+export type PreviewDiagnosticCode =
+  | 'PREVIEW_NO_LAYOUTS'
+  | 'PREVIEW_NO_MANIFEST'
+  | 'PREVIEW_MALFORMED_XML'
+  | 'PREVIEW_RESOURCE_MISSING'
+  | 'PREVIEW_RESOURCE_CYCLE'
+  | 'PREVIEW_UNSUPPORTED_WIDGET'
+  | 'PREVIEW_COMPOSE_RUNTIME_REQUIRED'
+  | 'PREVIEW_DYNAMIC_CONTENT_UNKNOWN'
+  | 'PREVIEW_RENDERER_ERROR'
+  | 'PREVIEW_PROFILE_UNSUPPORTED'
+  | 'PREVIEW_CACHE_INVALIDATED';
+
+export interface PreviewInteractionEvent {
+  id: string;
+  timestampIso: string;
+  screenId: string;
+  nodeId: string;
+  action: 'TAP' | 'TEXT_INPUT' | 'TOGGLE' | 'SELECT' | 'SEEK' | 'SCROLL' | 'TAB' | 'NAVIGATE' | 'RESET';
+  result: string;
+  evidenceOrigin: PreviewEvidenceSource;
+  isSimulated: true;
+}
 
 export type DeviceFormFactor = 'COMPACT' | 'MEDIUM' | 'EXPANDED';
 export type DensityBucket = 'mdpi' | 'hdpi' | 'xhdpi' | 'xxhdpi' | 'xxxhdpi';
@@ -609,10 +652,45 @@ export interface DiscoveredPreviewScreen {
   confidence: 'HIGH' | 'INFERRED';
   evidenceSource: PreviewEvidenceSource;
   qualifierLabel: string;
+  // Extended Dual Preview provenance fields (optional for backward compatibility)
+  kind?: PreviewScreenKind;
+  discoveryMethod?: string;
+  evidence?: string[];
+  confidenceLevel?: PreviewConfidenceLevel;
+  unsupportedFeatures?: string[];
+  parentScreenId?: string;
+  navigationTargetIds?: string[];
+  compilationStatus?: 'PENDING' | 'READY' | 'PARTIAL' | 'ERROR' | 'RUNTIME_REQUIRED';
+}
+
+export interface SafeDrawablePreview {
+  kind: 'SHAPE' | 'VECTOR' | 'LAYER_LIST' | 'SELECTOR' | 'ADAPTIVE_ICON' | 'RASTER' | 'NINE_PATCH_APPROX';
+  solidColor?: string;
+  gradientColors?: string[];
+  gradientAngle?: number;
+  strokeColor?: string;
+  strokeWidthDp?: number;
+  cornerRadiusDp?: number;
+  paddingDp?: number;
+  viewportWidth?: number;
+  viewportHeight?: number;
+  vectorPaths?: Array<{
+    d: string;
+    fillColor?: string;
+    strokeColor?: string;
+    strokeWidth?: number;
+  }>;
+  layerCount?: number;
+  stateCount?: number;
+  foregroundRef?: string;
+  backgroundRef?: string;
+  note?: string;
 }
 
 export interface PreviewIrNode {
   id: string;
+  parentId?: string | null;
+  resourceId?: string;
   tag: string;
   displayLabel: string;
   attributes: Record<string, string>;
@@ -621,22 +699,51 @@ export interface PreviewIrNode {
     hint?: string;
     background?: string;
     textColor?: string;
+    hintColor?: string;
+    tint?: string;
+    alpha?: number;
     textSizeDp?: number;
+    textStyle?: string;
+    fontFamily?: string;
+    maxLines?: number;
     widthMode?: string;
     heightMode?: string;
+    weight?: number;
     orientation?: 'horizontal' | 'vertical';
     paddingDp?: number;
+    paddingTopDp?: number;
+    paddingRightDp?: number;
+    paddingBottomDp?: number;
+    paddingLeftDp?: number;
     marginDp?: number;
+    marginTopDp?: number;
+    marginRightDp?: number;
+    marginBottomDp?: number;
+    marginLeftDp?: number;
+    cornerRadiusDp?: number;
+    elevationDp?: number;
     src?: string;
+    contentDescription?: string;
     gravity?: string;
     visibility?: string;
+    enabled?: boolean;
     checked?: boolean;
+    progress?: number;
+    maxProgress?: number;
+    entries?: string[];
+    themeStyleName?: string;
+    drawablePreview?: SafeDrawablePreview;
     layoutId?: string;
   };
   evidence: Record<string, PreviewEvidenceSource>;
   isUnsupported: boolean;
   unsupportedReason?: string;
   inferredNavigationTarget?: string;
+  interactionDescriptor?: {
+    kind: 'BUTTON' | 'INPUT' | 'TOGGLE' | 'SEEK' | 'SPINNER' | 'TAB' | 'LIST' | 'SCROLL' | 'NONE';
+    staticDestination?: string;
+  };
+  diagnosticIds?: string[];
   children: PreviewIrNode[];
 }
 
@@ -645,6 +752,7 @@ export interface PreviewDiagnostic {
   code: string;
   message: string;
   nodeId?: string;
+  recovery?: string;
 }
 
 export interface CompiledLayoutResult {
@@ -654,6 +762,9 @@ export interface CompiledLayoutResult {
   diagnostics: PreviewDiagnostic[];
   nodeCount: number;
   usedQualifiers: string[];
+  cacheKey?: string;
+  cacheHit?: boolean;
+  schemaVersion?: string;
 }
 
 // Actual Preview Models

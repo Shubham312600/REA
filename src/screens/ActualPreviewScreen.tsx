@@ -8,6 +8,7 @@ import {
   Info,
   Layers,
   Lock,
+  Play,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -20,12 +21,21 @@ import type { CompatibilityCheckItem, CompatibilityReport, RuntimeScreenshotReco
 import { formatByteSize, formatTimestamp } from '../core/format';
 import { installSessionStore } from '../core/installSessionStore';
 import { nativeStagingStore } from '../core/nativeStagingStore';
-import { getActiveNativeProvider, type InstallSessionStatusSnapshot, type PackageInstallVerification } from '../core/providers';
+import {
+  getActiveNativeProvider,
+  REA_NATIVE_PLUGIN_IDS,
+  summarizePluginHealth,
+  type InstallSessionStatusSnapshot,
+  type PackageInstallVerification,
+} from '../core/providers';
 import { localStore } from '../core/storage';
 import { readApkSigningInfo } from '../engines/binaryXmlDecoder';
 import { buildCompatibilityReport } from '../engines/previewEngine';
+import { createActualExecutionDiagnostic } from '../features/install/actualExecutionErrors';
 import {
   buildInstallConfirmationDetails,
+  canLaunchVerifiedPackage,
+  classifyStrategyAReadiness,
   evaluateInstallPreflight,
   evaluatePostInstallVerification,
   isPendingInstallState,
@@ -35,6 +45,7 @@ import {
   type InstallReceipt,
   type InstallSessionRecord,
 } from '../features/install/installLifecycle';
+import { classifyPackageFormat } from '../features/workspace/workspaceJournal';
 import { useAppState } from '../state/AppStateContext';
 import {
   EmptyState,
@@ -83,17 +94,28 @@ const STRATEGY_B_OPTIONS = [
 export function ActualPreviewScreen({ projectId }: { projectId: string }) {
   const {
     projects,
+    settings,
     navigate,
     goBack,
     showSnackbar,
     recordActivity,
     nativeHandshake,
+    refreshNativeHandshake,
     pluginHealth,
     refreshPluginHealth,
   } = useAppState();
   const project = projects.find((p) => p.id === projectId) ?? null;
+  const isNative = Boolean(
+    nativeHandshake?.nativeHostAvailable && nativeHandshake.activeEngine === 'NATIVE_ANDROID_HOST',
+  );
   const installerHealth = pluginHealth?.plugins.ReaPackageInstaller ?? null;
   const workspaceHealth = pluginHealth?.plugins.ReaWorkspace ?? null;
+  const healthSummary = summarizePluginHealth(pluginHealth);
+  const nonReadyPlugins = pluginHealth
+    ? REA_NATIVE_PLUGIN_IDS.filter((id) => pluginHealth.plugins[id]?.state !== 'READY').map(
+        (id) => `${id}: ${pluginHealth.plugins[id]?.state ?? 'UNAVAILABLE'}`,
+      )
+    : [];
 
   useEffect(() => {
     void refreshPluginHealth({ force: false });
@@ -109,6 +131,10 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
   const [lightboxShot, setLightboxShot] = useState<RuntimeScreenshotRecord | null>(null);
   const [confirmInstallOpen, setConfirmInstallOpen] = useState(false);
   const [installBusy, setInstallBusy] = useState(false);
+  const [stagingBusy, setStagingBusy] = useState(false);
+  const [launchingBusy, setLaunchingBusy] = useState(false);
+  const [lastLaunchFeedback, setLastLaunchFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [stagedRevision, setStagedRevision] = useState(0);
   const [existingPkg, setExistingPkg] = useState<PackageInstallVerification | null>(null);
   const [installSession, setInstallSession] = useState<InstallSessionRecord | null>(() =>
     installSessionStore.getSession(projectId),
@@ -117,7 +143,7 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
     installSessionStore.getLatestReceipt(projectId),
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const stagedArtifact = nativeStagingStore.getLatestReadyArtifact(projectId);
+  const stagedArtifact = stagedRevision >= 0 ? nativeStagingStore.getLatestReadyArtifact(projectId) : null;
 
   const preflight = project
     ? evaluateInstallPreflight({
@@ -138,6 +164,22 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
         existingInstalledPackage: existingPkg,
       })
     : null;
+
+  const requestedPackageName = report?.packageName ?? project?.packageNameHint ?? null;
+  const canLaunchVerified = canLaunchVerifiedPackage({
+    isNative,
+    verifiedPackageName: latestReceipt?.packageName,
+    requestedPackageName,
+    verificationState: latestReceipt?.verificationState,
+  });
+  const strategyAReadiness = classifyStrategyAReadiness({
+    isNative,
+    installerState: installerHealth?.state,
+    hasStagedArtifact: Boolean(stagedArtifact),
+    preflight,
+    installSessionState: installSession?.state,
+    canLaunchVerified,
+  });
 
   const confirmDetails =
     project && preflight
@@ -360,18 +402,28 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
     };
 
     void recheckPending();
+    const refreshAfterSettingsReturn = () => {
+      void refreshNativeHandshake();
+      void refreshPluginHealth({ force: true });
+      void recheckPending();
+    };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void recheckPending();
+        refreshAfterSettingsReturn();
       }
     };
+    const onFocus = () => {
+      refreshAfterSettingsReturn();
+    };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
     return () => {
       unsubscribe();
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nativeHandshake?.nativeHostAvailable, projectId]);
+  }, [nativeHandshake?.nativeHostAvailable, projectId, refreshNativeHandshake, refreshPluginHealth]);
 
   useEffect(() => {
     if (!feasibilityOpen && !lightboxShot && !confirmInstallOpen) return;
@@ -420,15 +472,20 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
         expectedSha256s: preflight.expectedSha256s,
       });
       if (!res.ok) {
+        const diag = createActualExecutionDiagnostic({
+          rawCode: res.error.code,
+          rawDetail: res.error.message,
+          projectId,
+        });
         persistSession({
           ...creating,
           state: 'FAILED',
-          reasonCode: res.error.code,
-          message: res.error.message,
-          retryable: res.error.code !== 'PERMISSION_DENIED',
+          reasonCode: diag.code,
+          message: `${diag.safeMessage} ${diag.suggestedRecovery}`,
+          retryable: diag.retryable,
           updatedAtMs: Date.now(),
         });
-        showSnackbar(res.error.message);
+        showSnackbar(diag.safeMessage);
         return;
       }
 
@@ -508,7 +565,112 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
   const handleOpenInstallPermission = async () => {
     const res = await getActiveNativeProvider().openUnknownSourcesSettings();
     if (!res.ok) showSnackbar(res.error.message);
-    else showSnackbar('Opened Android "Install unknown apps" settings. Return and refresh health checks.');
+    else showSnackbar('Opened Android "Install unknown apps" settings. Return here to refresh permission status.');
+  };
+
+  const handleStageApkInPlace = async () => {
+    const provider = getActiveNativeProvider();
+    if (provider.kind !== 'NATIVE_ANDROID_HOST') {
+      showSnackbar('Native SAF staging requires the Android APK host.');
+      return;
+    }
+    setStagingBusy(true);
+    try {
+      const picked = await provider.pickDocument({
+        mimeTypes: ['application/vnd.android.package-archive', 'application/zip', 'application/octet-stream'],
+        persistGrant: false,
+      });
+      if (!picked.ok) {
+        if (!picked.error.message.toUpperCase().includes('CANCEL')) {
+          showSnackbar(picked.error.message);
+        }
+        return;
+      }
+      const formatInfo = classifyPackageFormat(picked.data.displayName);
+      const artifactId = `art_${Date.now().toString(36)}`;
+      const operationId = `op_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 6)}`;
+      const staged = await provider.stageDocument({
+        uri: picked.data.uri,
+        projectId,
+        artifactId,
+        displayName: picked.data.displayName,
+        operationId,
+        expectedMaxBytes: settings.securityLimits.maxApkSizeBytes,
+      });
+      if (!staged.ok) {
+        if (!staged.error.message.toUpperCase().includes('CANCEL')) {
+          const diag = createActualExecutionDiagnostic({
+            rawCode: staged.error.code === 'BRIDGE_UNAVAILABLE' ? 'STAGING_FAILED' : staged.error.code,
+            rawDetail: staged.error.message,
+            projectId,
+          });
+          showSnackbar(`${diag.safeMessage} ${diag.suggestedRecovery}`);
+        }
+        return;
+      }
+      nativeStagingStore.saveArtifact({
+        projectId,
+        artifactId,
+        displayName: picked.data.displayName,
+        relativePath: staged.data.relativePath,
+        sizeBytes: staged.data.sizeBytes,
+        sha256: staged.data.sha256,
+        importedAt: new Date(staged.data.verifiedAtMs).toISOString(),
+        stagingState: 'READY',
+        integrity: 'VERIFIED',
+        verifiedAt: new Date(staged.data.verifiedAtMs).toISOString(),
+        sourceContainerType: formatInfo.format,
+        installable: formatInfo.directlyInstallable,
+      });
+      setStagedRevision((n) => n + 1);
+      recordActivity('APK Staged', `Staged "${picked.data.displayName}" into native workspace for project "${project?.name ?? projectId}".`);
+      showSnackbar(`Staged "${picked.data.displayName}" (${formatByteSize(staged.data.sizeBytes)}).`);
+      void refreshPluginHealth({ force: true });
+    } finally {
+      setStagingBusy(false);
+    }
+  };
+
+  const handleLaunchVerifiedApp = async () => {
+    if (!canLaunchVerified || !latestReceipt?.packageName) return;
+    setLaunchingBusy(true);
+    setLastLaunchFeedback(null);
+    try {
+      const res = await getActiveNativeProvider().launchInstalledPackage(latestReceipt.packageName);
+      if (!res.ok) {
+        const diag = createActualExecutionDiagnostic({
+          rawCode: res.error.code,
+          rawDetail: res.error.message,
+          projectId,
+          sessionId: installSession?.sessionId ?? null,
+        });
+        setLastLaunchFeedback({ ok: false, text: `[${diag.code}] ${diag.safeMessage} ${diag.suggestedRecovery}` });
+        showSnackbar(diag.safeMessage);
+        return;
+      }
+      if (!res.data.launched) {
+        const diag = createActualExecutionDiagnostic({
+          rawCode: res.data.reasonCode ?? 'LAUNCH_FAILED',
+          rawDetail: res.data.note,
+          projectId,
+          sessionId: installSession?.sessionId ?? null,
+        });
+        setLastLaunchFeedback({ ok: false, text: `[${diag.code}] ${diag.safeMessage}` });
+        showSnackbar(diag.safeMessage);
+        return;
+      }
+      setLastLaunchFeedback({
+        ok: true,
+        text: res.data.note,
+      });
+      recordActivity(
+        'Verified App Launch Requested',
+        `Requested PackageManager launcher for ${res.data.packageName}${res.data.componentName ? ` (${res.data.componentName})` : ''}.`,
+      );
+      showSnackbar(res.data.note);
+    } finally {
+      setLaunchingBusy(false);
+    }
   };
 
   const handleAttachScreenshot = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -594,14 +756,43 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
               />
             </div>
             {nativeHandshake?.nativeHostAvailable && nativeHandshake.deviceInfo ? (
-              <span>
-                Connected to {nativeHandshake.deviceInfo.manufacturer}{' '}
-                {nativeHandshake.deviceInfo.model} (Android{' '}
-                {nativeHandshake.deviceInfo.release}, API {nativeHandshake.deviceInfo.sdkInt},{' '}
-                {nativeHandshake.deviceInfo.supportedAbis.join(', ')}). Registered plugins:{' '}
-                {nativeHandshake.registeredPlugins.length}. Unknown-sources permission:{' '}
-                {nativeHandshake.deviceInfo.canRequestPackageInstalls ? 'Granted' : 'Not granted'}.
-              </span>
+              <div className="flex flex-col gap-2">
+                <span>
+                  Connected to {nativeHandshake.deviceInfo.manufacturer}{' '}
+                  {nativeHandshake.deviceInfo.model} (Android{' '}
+                  {nativeHandshake.deviceInfo.release}, API {nativeHandshake.deviceInfo.sdkInt},{' '}
+                  {nativeHandshake.deviceInfo.supportedAbis.join(', ')}). Verified plugins:{' '}
+                  <span className="font-semibold text-ink-primary">
+                    {healthSummary.ready}/{healthSummary.total} READY
+                  </span>
+                  {nonReadyPlugins.length > 0 ? ` (${nonReadyPlugins.join(', ')})` : ''}. Unknown-sources permission:{' '}
+                  <span className="font-semibold text-ink-primary">
+                    {nativeHandshake.deviceInfo.canRequestPackageInstalls ? 'Granted' : 'Not granted'}
+                  </span>
+                  .
+                </span>
+                {!nativeHandshake.deviceInfo.canRequestPackageInstalls && (
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenInstallPermission()}
+                      className="h-8 px-3 rounded-lg border border-caution/50 bg-surface-low text-xs font-semibold text-caution hover:opacity-90 flex items-center gap-1.5"
+                    >
+                      <ShieldAlert className="h-3.5 w-3.5" /> Grant Install Permission
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void refreshNativeHandshake();
+                        void refreshPluginHealth({ force: true });
+                      }}
+                      className="h-8 px-3 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" /> Refresh Status
+                    </button>
+                  </div>
+                )}
+              </div>
             ) : (
               <span>
                 {nativeHandshake?.fallbackReason ??
@@ -618,71 +809,104 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
           <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <span className="font-display text-sm font-semibold text-ink-primary">Strategy A: OS Install</span>
-              <StatusChip
-                label={
-                  installSession && isPendingInstallState(installSession.state)
-                    ? installSession.state.replace(/_/g, ' ')
-                    : installerHealth?.state ?? 'CHECKING'
-                }
-                tone={
-                  installSession && isPendingInstallState(installSession.state)
-                    ? 'caution'
-                    : preflight?.canInstall
-                      ? 'ready'
-                      : installerHealth?.state === 'PERMISSION_REQUIRED' ||
-                          installerHealth?.state === 'DEGRADED'
-                        ? 'caution'
-                        : 'error'
-                }
-              />
+              <StatusChip label={strategyAReadiness.label} tone={strategyAReadiness.tone} />
             </div>
             <p className="text-xs text-ink-secondary flex-1">
               User-confirmed native <code className="font-mono-code">PackageInstaller</code> session
               via <code className="font-mono-code">ReaPackageInstallerPlugin</code>.{' '}
-              {preflight?.disabledReason ??
-                'Verified staged APK is ready for user-confirmed Android installation.'}
+              {canLaunchVerified
+                ? 'Package verified on device via PackageManager. Launch dispatches the launcher intent only and does not prove rendering succeeded.'
+                : preflight?.disabledReason ??
+                  'Verified staged APK is ready for user-confirmed Android installation.'}
             </p>
             {stagedArtifact && (
               <div className="text-[11px] font-mono-code text-ink-secondary bg-surface-container rounded-lg px-2 py-1 truncate">
                 Staged: {stagedArtifact.sha256.slice(0, 16)}… ({formatByteSize(stagedArtifact.sizeBytes)})
               </div>
             )}
-            {preflight?.requiresPermissionGrant ? (
-              <button
-                type="button"
-                onClick={() => void handleOpenInstallPermission()}
-                className="mt-1 h-9 rounded-lg border border-caution/50 bg-surface-container text-xs font-semibold text-caution hover:opacity-90 flex items-center justify-center gap-1.5"
+            <div className="flex flex-col gap-1.5 mt-1">
+              {isNative && (preflight?.requiresPermissionGrant || nativeHandshake?.deviceInfo?.canRequestPackageInstalls === false) && (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenInstallPermission()}
+                  className="h-9 rounded-lg border border-caution/50 bg-surface-container text-xs font-semibold text-caution hover:opacity-90 flex items-center justify-center gap-1.5"
+                >
+                  <ShieldAlert className="h-3.5 w-3.5" /> Grant Install Permission
+                </button>
+              )}
+              {isNative && !stagedArtifact && (
+                <button
+                  type="button"
+                  disabled={stagingBusy}
+                  onClick={() => void handleStageApkInPlace()}
+                  className="h-9 rounded-lg border border-primary/40 bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 disabled:opacity-50 flex items-center justify-center gap-1.5"
+                >
+                  <Upload className="h-3.5 w-3.5" /> {stagingBusy ? 'Staging APK…' : 'Stage APK via Android Picker'}
+                </button>
+              )}
+              {canLaunchVerified && (
+                <button
+                  type="button"
+                  disabled={launchingBusy}
+                  onClick={() => void handleLaunchVerifiedApp()}
+                  className="h-9 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 disabled:opacity-50 flex items-center justify-center gap-1.5"
+                >
+                  <Play className="h-3.5 w-3.5" /> {launchingBusy ? 'Launching…' : 'Launch Verified App'}
+                </button>
+              )}
+              {preflight?.canInstall && !canLaunchVerified && (
+                <button
+                  type="button"
+                  disabled={installBusy || (installSession !== null && isPendingInstallState(installSession.state))}
+                  onClick={() => setConfirmInstallOpen(true)}
+                  className="h-9 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 disabled:opacity-50 flex items-center justify-center gap-1.5"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />{' '}
+                  {installSession && isPendingInstallState(installSession.state)
+                    ? 'Install Session Pending'
+                    : preflight.isUpdate
+                      ? 'Update via PackageInstaller'
+                      : 'Install via PackageInstaller'}
+                </button>
+              )}
+              {!isNative && (
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  className="h-9 rounded-lg border border-outline-variant text-xs font-medium text-ink-secondary opacity-60 flex items-center justify-center gap-1.5 cursor-not-allowed"
+                >
+                  <Lock className="h-3.5 w-3.5" /> Unavailable in Browser
+                </button>
+              )}
+              {isNative &&
+                stagedArtifact &&
+                !preflight?.canInstall &&
+                !preflight?.requiresPermissionGrant &&
+                !canLaunchVerified && (
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    className="h-9 rounded-lg border border-outline-variant text-xs font-medium text-ink-secondary opacity-60 flex items-center justify-center gap-1.5 cursor-not-allowed"
+                  >
+                    <Lock className="h-3.5 w-3.5" />{' '}
+                    {installerHealth?.state === 'UNAVAILABLE' || installerHealth?.state === 'ERROR'
+                      ? 'Installer Unavailable'
+                      : 'Preflight Blocked'}
+                  </button>
+                )}
+            </div>
+            {lastLaunchFeedback && (
+              <div
+                className={`text-[11px] rounded-lg px-2 py-1 ${
+                  lastLaunchFeedback.ok
+                    ? 'bg-surface-container text-ink-secondary'
+                    : 'bg-error-container/30 text-error'
+                }`}
               >
-                <ShieldAlert className="h-3.5 w-3.5" /> Grant Install Permission
-              </button>
-            ) : preflight?.canInstall ? (
-              <button
-                type="button"
-                disabled={installBusy || (installSession !== null && isPendingInstallState(installSession.state))}
-                onClick={() => setConfirmInstallOpen(true)}
-                className="mt-1 h-9 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 disabled:opacity-50 flex items-center justify-center gap-1.5"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />{' '}
-                {installSession && isPendingInstallState(installSession.state)
-                  ? 'Install Session Pending'
-                  : preflight.isUpdate
-                    ? 'Update via PackageInstaller'
-                    : 'Install via PackageInstaller'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled
-                aria-disabled="true"
-                className="mt-1 h-9 rounded-lg border border-outline-variant text-xs font-medium text-ink-secondary opacity-60 flex items-center justify-center gap-1.5 cursor-not-allowed"
-              >
-                <Lock className="h-3.5 w-3.5" />{' '}
-                {installerHealth?.state === 'UNSUPPORTED_PLATFORM'
-                  ? 'Unavailable in Browser'
-                  : installerHealth?.state === 'READY'
-                    ? 'Staged APK Required'
-                    : 'Installer Unavailable'}
-              </button>
+                {lastLaunchFeedback.text}
+              </div>
             )}
           </div>
 
@@ -811,6 +1035,21 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
                 {latestReceipt.mismatches.length > 0 && (
                   <div className="text-caution">{latestReceipt.mismatches.join(' ')}</div>
                 )}
+                {canLaunchVerified && (
+                  <div className="pt-1.5 flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      disabled={launchingBusy}
+                      onClick={() => void handleLaunchVerifiedApp()}
+                      className="h-8 px-3 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 disabled:opacity-50 flex items-center gap-1.5"
+                    >
+                      <Play className="h-3.5 w-3.5" /> {launchingBusy ? 'Launching…' : 'Launch Verified App'}
+                    </button>
+                    <span className="text-[11px] text-ink-secondary">
+                      Dispatches launcher intent only; does not prove app rendered correctly.
+                    </span>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -821,7 +1060,7 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-display text-sm font-semibold text-ink-primary">Live Update Engine (Part 13)</span>
-              <StatusChip label="IMPORTED PACKAGE • REBUILD REQ" tone="info" />
+              <StatusChip label="REBUILD REQUIRED" tone="info" />
             </div>
             <p className="text-xs text-ink-secondary mt-0.5">
               This imported APK is not a paired debuggable self-test target. Hot-patching is disabled; working-copy edits

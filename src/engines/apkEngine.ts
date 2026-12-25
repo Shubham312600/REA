@@ -78,6 +78,29 @@ export function classifyArchiveEntry(path: string): ExtractedArtifactCategory {
   return 'OTHER';
 }
 
+function extractionPriorityTier(path: string): number {
+  const lower = path.toLowerCase();
+  if (lower === 'androidmanifest.xml') return 0;
+  if (lower === 'resources.arsc') return 1;
+  if (lower.endsWith('.dex')) return 2;
+  if (lower.startsWith('res/layout') && lower.endsWith('.xml')) return 3;
+  if (lower.startsWith('res/') && lower.endsWith('.xml')) return 4;
+  return 5;
+}
+
+/**
+ * Orders archive entry paths deterministically so critical metadata entries
+ * (AndroidManifest.xml, resources.arsc, DEX, layout XML, other res XML)
+ * are always processed before generic assets/drawables, preserving relative
+ * archive order within each priority tier.
+ */
+export function prioritizeExtractionPaths(paths: string[]): string[] {
+  return paths
+    .map((path, index) => ({ path, index, tier: extractionPriorityTier(path) }))
+    .sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : a.index - b.index))
+    .map((item) => item.path);
+}
+
 function isProbablyTextEntry(path: string): boolean {
   const lower = path.toLowerCase();
   return (
@@ -757,9 +780,13 @@ export async function runArtifactExtraction(
 
     // Limit stored full binary entries in IndexedDB to keep browser fast while indexing all metadata
     const maxBinaryStoreSize = 8 * 1024 * 1024;
+    const maxCriticalArscSize = 24 * 1024 * 1024;
     let storedCount = 0;
 
-    for (let i = 0; i < paths.length; i++) {
+    // Prioritize critical analysis entries (Manifest, resources.arsc, DEX, layouts) before generic assets/drawables
+    const orderedPaths = prioritizeExtractionPaths(paths);
+
+    for (let i = 0; i < orderedPaths.length; i++) {
       if (signal?.aborted) {
         return {
           ok: false,
@@ -767,7 +794,7 @@ export async function runArtifactExtraction(
           error: makeAppError('CANCELLED', 'Extraction cancelled by user.'),
         };
       }
-      const p = paths[i];
+      const p = orderedPaths[i];
       const safe = validateSafeArchivePath(p, limits);
       if (!safe.ok) {
         warnings.push({
@@ -783,20 +810,37 @@ export async function runArtifactExtraction(
       categoryCounts[cat] += 1;
       totalBytes += data.byteLength;
 
-      const shouldStorePayload =
+      const isCriticalMetadata =
         cat === 'MANIFEST' ||
-        cat === 'DEX' ||
-        cat === 'LAYOUTS' ||
         safe.normalizedPath === 'resources.arsc' ||
+        cat === 'DEX';
+
+      const shouldStorePayload =
+        isCriticalMetadata ||
+        cat === 'LAYOUTS' ||
         (cat === 'RESOURCES' && (safe.normalizedPath.endsWith('.xml') || data.byteLength <= 256 * 1024)) ||
         (cat === 'ASSETS' && data.byteLength <= 256 * 1024) ||
         (cat === 'NATIVE_LIBS' && data.byteLength <= 2 * 1024 * 1024);
 
+      const entrySizeLimit =
+        safe.normalizedPath === 'resources.arsc' ? maxCriticalArscSize : maxBinaryStoreSize;
+
       let storedContent = false;
-      if (shouldStorePayload && data.byteLength <= maxBinaryStoreSize && storedCount < 600) {
+      if (
+        shouldStorePayload &&
+        data.byteLength <= entrySizeLimit &&
+        (isCriticalMetadata || storedCount < 600)
+      ) {
         await localStore.saveExtractedEntry(project.id, safe.normalizedPath, data);
         storedContent = true;
-        storedCount++;
+        if (!isCriticalMetadata) storedCount++;
+      } else if (safe.normalizedPath === 'resources.arsc' && data.byteLength > entrySizeLimit) {
+        warnings.push({
+          code: 'RESOURCE_TABLE_TOO_LARGE',
+          title: 'resources.arsc exceeded browser storage limit',
+          detail: `resources.arsc (${data.byteLength} bytes) exceeds the ${maxCriticalArscSize} byte browser cache limit, so resource decoding may be empty.`,
+          entryPath: p,
+        });
       }
 
       const hash = data.byteLength <= 16 * 1024 * 1024 ? await sha256Hex(data) : 'skipped_large_entry';

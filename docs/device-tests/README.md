@@ -36,3 +36,7 @@ A release is **`NO-GO`** if any of the following is true:
 - An ordinary push to `main` can publish a public release.
 - A critical dependency vulnerability is unresolved without a documented exception.
 - Physical-device acceptance is missing for claimed native functionality.
+
+## Dual Preview & Android Execution Matrix (Batch 7)
+When verifying Dual Preview (`v1.48.0`, `versionCode: 58`) on physical Android hardware, also execute the **12-fixture verification matrix** and acceptance checklist in `docs/implementation/REA_DUAL_PREVIEW_DELIVERY_REPORT.md` (covering Bugs A–E on `vivo V2545` / Android 16 or equivalent, `FLAG_OFFSET16`/`FLAG_SPARSE` ARSC decoding, `X/6 READY` plugin health, unknown-sources grant & auto-resume refresh, in-place SAF staging, `ReaPackageInstallerReceiver`, and verification-gated `launchInstalledPackage`).
+

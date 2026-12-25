@@ -334,25 +334,28 @@ export function evaluateInstallPreflight(input: InstallPreflightInput): InstallP
       message: 'Android PackageInstaller is unavailable inside a web browser sandbox.',
     });
   } else {
-    if (!input.installerHealth || input.installerHealth.state !== 'READY') {
-      if (input.installerHealth?.state === 'PERMISSION_REQUIRED') {
-        requiresPermissionGrant = true;
-        issues.push({
-          code: 'INSTALLER_PERMISSION_REQUIRED',
-          severity: 'BLOCKING',
-          message:
-            input.installerHealth.safeMessage ??
-            'Grant "Install unknown apps" permission in Android settings before installing.',
-        });
-      } else {
-        issues.push({
-          code: 'INSTALLER_UNAVAILABLE',
-          severity: 'BLOCKING',
-          message:
-            input.installerHealth?.safeMessage ??
-            'ReaPackageInstaller plugin is not healthy or not registered.',
-        });
-      }
+    const permissionDenied =
+      input.installerHealth?.state === 'PERMISSION_REQUIRED' ||
+      input.handshake?.deviceInfo?.canRequestPackageInstalls === false;
+
+    if (permissionDenied) {
+      requiresPermissionGrant = true;
+      issues.push({
+        code: 'INSTALLER_PERMISSION_REQUIRED',
+        severity: 'BLOCKING',
+        message:
+          input.installerHealth?.state === 'PERMISSION_REQUIRED' && input.installerHealth.safeMessage
+            ? input.installerHealth.safeMessage
+            : 'Grant "Install unknown apps" permission in Android settings before installing.',
+      });
+    } else if (!input.installerHealth || input.installerHealth.state !== 'READY') {
+      issues.push({
+        code: 'INSTALLER_UNAVAILABLE',
+        severity: 'BLOCKING',
+        message:
+          input.installerHealth?.safeMessage ??
+          'ReaPackageInstaller plugin is not healthy or not registered.',
+      });
     }
 
     if (input.workspaceHealth && input.workspaceHealth.state !== 'READY') {
@@ -705,3 +708,82 @@ export function evaluatePostInstallVerification(
     note: 'Verified installed package via Android PackageManager.',
   };
 }
+
+export type StrategyAReadinessLabel =
+  | 'UNAVAILABLE'
+  | 'NEEDS STAGED APK'
+  | 'PERMISSION REQUIRED'
+  | 'PREFLIGHT BLOCKED'
+  | 'SESSION PENDING'
+  | 'VERIFYING'
+  | 'VERIFIED · LAUNCH READY'
+  | 'READY TO INSTALL';
+
+export type StrategyAReadinessAction =
+  | 'UNAVAILABLE'
+  | 'STAGE_APK'
+  | 'GRANT_PERMISSION'
+  | 'BLOCKED'
+  | 'PENDING'
+  | 'LAUNCH_VERIFIED'
+  | 'INSTALL';
+
+export interface StrategyAReadiness {
+  label: StrategyAReadinessLabel;
+  tone: 'ready' | 'caution' | 'error' | 'info';
+  action: StrategyAReadinessAction;
+}
+
+const STRICT_ANDROID_PACKAGE_REGEX = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+
+export function canLaunchVerifiedPackage(input: {
+  isNative: boolean;
+  verifiedPackageName: string | null | undefined;
+  requestedPackageName: string | null | undefined;
+  verificationState: string | null | undefined;
+}): boolean {
+  if (!input.isNative) return false;
+  if (input.verificationState !== 'INSTALLED_VERIFIED') return false;
+  const verified = (input.verifiedPackageName ?? '').trim();
+  const requested = (input.requestedPackageName ?? '').trim();
+  if (!verified || !requested) return false;
+  if (!STRICT_ANDROID_PACKAGE_REGEX.test(verified)) return false;
+  return verified === requested;
+}
+
+export function classifyStrategyAReadiness(input: {
+  isNative: boolean;
+  installerState: CapabilityHealth['state'] | null | undefined;
+  hasStagedArtifact: boolean;
+  preflight: InstallPreflightResult | null;
+  installSessionState: InstallState | null | undefined;
+  canLaunchVerified: boolean;
+}): StrategyAReadiness {
+  if (!input.isNative || input.installerState === 'UNSUPPORTED_PLATFORM') {
+    return { label: 'UNAVAILABLE', tone: 'error', action: 'UNAVAILABLE' };
+  }
+  if (input.installSessionState && isPendingInstallState(input.installSessionState)) {
+    return {
+      label: input.installSessionState === 'VERIFYING' ? 'VERIFYING' : 'SESSION PENDING',
+      tone: 'caution',
+      action: 'PENDING',
+    };
+  }
+  if (input.canLaunchVerified) {
+    return { label: 'VERIFIED · LAUNCH READY', tone: 'ready', action: 'LAUNCH_VERIFIED' };
+  }
+  if (input.preflight?.requiresPermissionGrant || input.installerState === 'PERMISSION_REQUIRED') {
+    return { label: 'PERMISSION REQUIRED', tone: 'caution', action: 'GRANT_PERMISSION' };
+  }
+  if (!input.hasStagedArtifact) {
+    return { label: 'NEEDS STAGED APK', tone: 'caution', action: 'STAGE_APK' };
+  }
+  if (input.preflight?.canInstall) {
+    return { label: 'READY TO INSTALL', tone: 'ready', action: 'INSTALL' };
+  }
+  if (input.installerState === 'UNAVAILABLE' || input.installerState === 'ERROR') {
+    return { label: 'UNAVAILABLE', tone: 'error', action: 'UNAVAILABLE' };
+  }
+  return { label: 'PREFLIGHT BLOCKED', tone: 'error', action: 'BLOCKED' };
+}
+

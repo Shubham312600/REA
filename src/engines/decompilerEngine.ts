@@ -993,7 +993,7 @@ export function parseResourceTable(bytes: Uint8Array): {
       }
 
       let innerPos = pos + headerSize;
-      while (innerPos + 8 <= pkgEnd && entries.length < 2000) {
+      while (innerPos + 8 <= pkgEnd && entries.length < 5000) {
         const iType = view.getUint16(innerPos, true);
         const iHeaderSize = view.getUint16(innerPos + 2, true);
         const iChunkSize = view.getUint32(innerPos + 4, true);
@@ -1003,11 +1003,16 @@ export function parseResourceTable(bytes: Uint8Array): {
         }
 
         if (iType === 0x0201 && innerPos + 20 <= pkgEnd) {
-          // RES_TABLE_TYPE_TYPE
+          // RES_TABLE_TYPE_TYPE (supports standard 32-bit offsets, FLAG_SPARSE 0x01, and FLAG_OFFSET16 0x02)
           const typeId = bytes[innerPos + 8];
-          const entryCount = Math.min(view.getUint32(innerPos + 12, true), 500);
+          const typeFlags = bytes[innerPos + 9];
+          const rawEntryCount = view.getUint32(innerPos + 12, true);
+          const entryCount = Math.min(rawEntryCount, 2000);
           const entriesStart = view.getUint32(innerPos + 16, true);
           const typeName = typeStrings[typeId - 1] ?? `type_${typeId}`;
+
+          const isSparse = (typeFlags & 0x01) !== 0;
+          const isOffset16 = (typeFlags & 0x02) !== 0;
 
           // Read locale, density, and SDK qualifiers from ResTable_config when available
           const qualParts: string[] = [];
@@ -1038,10 +1043,27 @@ export function parseResourceTable(bytes: Uint8Array): {
           const qualifier = qualParts.length > 0 ? qualParts.join('-') : 'default';
 
           const offsetsStart = innerPos + iHeaderSize;
-          for (let eIdx = 0; eIdx < entryCount && entries.length < 2000; eIdx++) {
-            const offPos = offsetsStart + eIdx * 4;
-            if (offPos + 4 > pkgEnd) break;
-            const entryRel = view.getUint32(offPos, true);
+          for (let slot = 0; slot < entryCount && entries.length < 5000; slot++) {
+            let eIdx = slot;
+            let entryRel = 0xffffffff;
+
+            if (isSparse) {
+              const pairPos = offsetsStart + slot * 4;
+              if (pairPos + 4 > pkgEnd) break;
+              eIdx = view.getUint16(pairPos, true);
+              const off16 = view.getUint16(pairPos + 2, true);
+              entryRel = off16 === 0xffff ? 0xffffffff : off16 * 4;
+            } else if (isOffset16) {
+              const offPos = offsetsStart + slot * 2;
+              if (offPos + 2 > pkgEnd) break;
+              const off16 = view.getUint16(offPos, true);
+              entryRel = off16 === 0xffff ? 0xffffffff : off16 * 4;
+            } else {
+              const offPos = offsetsStart + slot * 4;
+              if (offPos + 4 > pkgEnd) break;
+              entryRel = view.getUint32(offPos, true);
+            }
+
             if (entryRel === 0xffffffff) continue;
             const ePos = innerPos + entriesStart + entryRel;
             if (ePos + 8 > pkgEnd) continue;
@@ -1154,7 +1176,13 @@ export async function runDecompilation(
   const arscBytes = await localStore.getExtractedEntry(project.id, 'resources.arsc');
   const resResult = arscBytes
     ? parseResourceTable(arscBytes)
-    : { entries: [], idLookup: new Map<number, string>(), warnings: [] };
+    : {
+        entries: [],
+        idLookup: new Map<number, string>(),
+        warnings: [
+          'ARSC_NOT_STORED: resources.arsc was not found in extracted browser storage. Re-extract the APK to prioritize resources.arsc ahead of generic assets.',
+        ],
+      };
 
   const mapping = activeMapping ? parseProguardMapping(activeMapping.rawText) : null;
 

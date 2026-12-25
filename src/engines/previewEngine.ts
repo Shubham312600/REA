@@ -11,8 +11,19 @@ import type {
   PreviewDiagnostic,
   PreviewEvidenceSource,
   PreviewIrNode,
+  PreviewScreenKind,
+  SafeDrawablePreview,
 } from '../core/models';
 import { formatVersionDisplay } from '../core/format';
+import {
+  createPreviewDiagnostic,
+  mapEvidenceToConfidence,
+  PREVIEW_IR_SCHEMA_VERSION,
+} from '../features/preview/previewContracts';
+import { createResourceResolver, type ResourceResolverIndex } from '../features/preview/resourceResolver';
+import { parseSafeDrawableXml } from '../features/preview/drawablePreview';
+import { parseXmlDocumentSafe, type SafeXmlElement } from '../features/preview/xmlLiteParser';
+import { defaultPreviewIrCache, fastContentHash, type PreviewIrCache } from '../features/preview/previewCache';
 
 export const DEFAULT_DEVICE_PROFILE: DevicePreviewProfile = {
   formFactor: 'COMPACT',
@@ -31,17 +42,174 @@ export const FORM_FACTOR_PRESETS: Record<DevicePreviewProfile['formFactor'], { w
   EXPANDED: { w: 1024, h: 768, label: 'Expanded Tablet (1024×768dp)' },
 };
 
-const UNSUPPORTED_WIDGET_TAGS = new Set([
+const COMPOSE_WIDGET_TAGS = new Set(['ComposeView']);
+
+const UNSUPPORTED_RUNTIME_TAGS = new Set([
   'WebView',
-  'ComposeView',
   'SurfaceView',
   'TextureView',
   'MapView',
+  'VideoView',
+  'CameraView',
+  'PreviewView',
   'fragment',
   'FragmentContainerView',
   'ViewStub',
 ]);
 
+const KNOWN_FRAMEWORK_PREFIXES = [
+  'android.',
+  'androidx.',
+  'com.google.android.material.',
+  'com.google.android.flexbox.',
+];
+
+function extractQualifierFromPath(path: string): string {
+  const match = /res\/layout-([^/]+)\//i.exec(path);
+  return match ? match[1] : 'default';
+}
+
+function layoutStemFromPath(path: string): string {
+  return (path.split('/').pop() ?? '').replace(/\.xml$/i, '').toLowerCase();
+}
+
+function classNameMatchesComponent(classFqnOrDescriptor: string, componentName: string): boolean {
+  const cleanCls = classFqnOrDescriptor
+    .replace(/^L/, '')
+    .replace(/;$/, '')
+    .replace(/\//g, '.')
+    .toLowerCase();
+  const cleanComp = componentName.replace(/^\./, '').toLowerCase();
+  return cleanCls === cleanComp || cleanCls.endsWith(`.${cleanComp}`);
+}
+
+function extractSimpleName(name: string): string {
+  const noInner = name.includes('/') ? name.slice(name.lastIndexOf('/') + 1) : name;
+  return noInner.includes('.') ? noInner.slice(noInner.lastIndexOf('.') + 1) : noInner;
+}
+
+function pascalToSnake(name: string): string {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/[$]/g, '_')
+    .toLowerCase();
+}
+
+function bindingClassToLayoutStem(bindingName: string): string | null {
+  if (!bindingName.endsWith('Binding')) return null;
+  const stem = bindingName.slice(0, -'Binding'.length);
+  if (!stem) return null;
+  return pascalToSnake(stem);
+}
+
+interface NavGraphDestination {
+  id: string;
+  tag: 'fragment' | 'activity' | 'dialog';
+  componentName?: string;
+  layoutName?: string;
+  label?: string;
+  actionTargets: string[];
+  graphPath: string;
+}
+
+function parseNavigationGraphs(
+  xmlDocs: Array<{ path: string; content: string; type: string }>,
+): NavGraphDestination[] {
+  const results: NavGraphDestination[] = [];
+  const navDocs = xmlDocs.filter((d) => d.path.includes('res/navigation/') && d.path.endsWith('.xml'));
+
+  for (const doc of navDocs) {
+    const parsed = parseXmlDocumentSafe(doc.content);
+    if (!parsed.ok) continue;
+
+    const visit = (el: SafeXmlElement) => {
+      if (el.tagName === 'fragment' || el.tagName === 'activity' || el.tagName === 'dialog') {
+        const id = (el.attributes['android:id'] ?? '').replace(/^@\+?id\//, '');
+        const layoutAttr = el.attributes['tools:layout'] ?? el.attributes['app:layout'] ?? '';
+        const layoutName = layoutAttr ? layoutAttr.replace(/^@layout\//, '').toLowerCase() : undefined;
+        const actionTargets = el.children
+          .filter((c) => c.tagName === 'action')
+          .map((c) => (c.attributes['app:destination'] ?? '').replace(/^@\+?id\//, ''))
+          .filter(Boolean);
+
+        results.push({
+          id: id || `${doc.path}:${el.tagName}`,
+          tag: el.tagName,
+          componentName: el.attributes['android:name'],
+          layoutName,
+          label: el.attributes['android:label'],
+          actionTargets,
+          graphPath: doc.path,
+        });
+      }
+      for (const child of el.children) visit(child);
+    };
+
+    visit(parsed.root);
+  }
+  return results;
+}
+
+function collectExplicitLayoutRefs(
+  codeText: string,
+  layoutByStem: Map<string, Array<{ path: string; content: string }>>,
+  layoutByHex: Map<string, Array<{ path: string; content: string }>>,
+): {
+  explicitStems: Set<string>;
+  bindingStems: Set<string>;
+  hasComposeSignal: boolean;
+} {
+  const explicitStems = new Set<string>();
+  const bindingStems = new Set<string>();
+
+  // 1) setContentView(R.layout.foo) / inflate(R.layout.foo)
+  const rLayoutRe = /(?:setContentView|inflate)\s*\([^)]*?R\.layout\.([A-Za-z0-9_]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = rLayoutRe.exec(codeText)) !== null) {
+    const stem = m[1].toLowerCase();
+    if (layoutByStem.has(stem)) explicitStems.add(stem);
+  }
+
+  // 2) setContentView(0x7f......) hex references
+  const hexRe = /setContentView\s*\(\s*(0x[0-9a-fA-F]{8})\s*\)/g;
+  while ((m = hexRe.exec(codeText)) !== null) {
+    const hex = m[1].toLowerCase();
+    if (layoutByHex.has(hex)) {
+      for (const l of layoutByHex.get(hex)!) {
+        explicitStems.add(layoutStemFromPath(l.path));
+      }
+    }
+  }
+
+  // 3) View Binding / Data Binding references (e.g., ActivityMainBinding.inflate / DataBindingUtil.setContentView)
+  const bindingRe = /\b([A-Z][A-Za-z0-9_]*Binding)\.(?:inflate|bind)\b/g;
+  while ((m = bindingRe.exec(codeText)) !== null) {
+    const stem = bindingClassToLayoutStem(m[1]);
+    if (stem && layoutByStem.has(stem)) bindingStems.add(stem);
+  }
+
+  // 4) Compose static metadata candidates
+  const hasComposeSignal =
+    /androidx\/compose|androidx\.compose|setContent\s*\(|ComposeView|@Composable|Composer;/.test(codeText);
+
+  return { explicitStems, bindingStems, hasComposeSignal };
+}
+
+function makeScreenEvidenceConfidence(source: PreviewEvidenceSource): 'HIGH' | 'INFERRED' {
+  return source === 'INFERRED_RELATIONSHIP' || source === 'SYNTHETIC_PLACEHOLDER' ? 'INFERRED' : 'HIGH';
+}
+
+/**
+ * Deterministic single-pass screen discovery ordered by spec §5.2 confidence:
+ * 1) Manifest launcher/declared Activities
+ * 2) Explicit setContentView / inflate R.layout or hex references
+ * 3) Static Fragment references
+ * 4) Navigation graph destinations (res/navigation/*.xml)
+ * 5) View Binding / Data Binding generated references
+ * 6) Compose entry-point candidates (static metadata only)
+ * 7) Unlinked layout XML (LAYOUT_ONLY)
+ * 8) Naming heuristics (explicitly marked LOW confidence / INFERRED_RELATIONSHIP)
+ */
 export function discoverPreviewScreens(
   extraction: ExtractionReport | null,
   decompilerData: DecompilerProjectData | null,
@@ -49,76 +217,301 @@ export function discoverPreviewScreens(
   const screens: DiscoveredPreviewScreen[] = [];
   if (!extraction) return screens;
 
-  const layouts =
-    decompilerData?.xmlDocuments.filter((d) => d.type === 'layout' || d.path.startsWith('res/layout')) ?? [];
+  const xmlDocs = decompilerData?.xmlDocuments ?? [];
+  const layouts = xmlDocs.filter((d) => d.type === 'layout' || d.path.startsWith('res/layout'));
+  const resources = decompilerData?.resources ?? [];
+  const classes = decompilerData?.classes ?? [];
   const manifestComponents = extraction.manifestOverview?.components.filter((c) => c.kind === 'activity') ?? [];
+
+  // Single-pass indices for large APKs
+  const layoutByStem = new Map<string, Array<{ path: string; content: string }>>();
+  for (const l of layouts) {
+    const stem = layoutStemFromPath(l.path);
+    const list = layoutByStem.get(stem);
+    if (list) list.push(l);
+    else layoutByStem.set(stem, [l]);
+  }
+
+  const layoutByHex = new Map<string, Array<{ path: string; content: string }>>();
+  for (const r of resources) {
+    if (r.type === 'layout') {
+      const stem = r.name.toLowerCase();
+      const matched = layoutByStem.get(stem);
+      if (matched && matched.length > 0) {
+        layoutByHex.set(r.resourceIdHex.toLowerCase(), matched);
+      }
+    }
+  }
+
+  const navDestinations = parseNavigationGraphs(xmlDocs);
   const linkedLayoutPaths = new Set<string>();
+  const addedScreenIds = new Set<string>();
 
-  for (const act of manifestComponents) {
-    const simpleAct = act.name.includes('.') ? act.name.slice(act.name.lastIndexOf('.') + 1) : act.name;
-    const stem = simpleAct.replace(/Activity$/i, '').toLowerCase();
+  const pushUnique = (screen: DiscoveredPreviewScreen) => {
+    if (addedScreenIds.has(screen.id)) return;
+    addedScreenIds.add(screen.id);
+    screens.push(screen);
+  };
 
-    // Check decompiled code for explicit layout references
-    const cls = decompilerData?.classes.find((c) => c.descriptor.includes(simpleAct));
-    let matchedLayout = layouts.find((l) => {
-      const lStem = (l.path.split('/').pop() ?? '').replace(/\.xml$/i, '').toLowerCase();
-      return (
-        cls &&
-        (cls.smaliCode.includes(lStem) || cls.javaLikeCode.includes(`layout.${lStem}`))
+  // Pre-scan classes once for explicit layout refs, bindings, fragments & Compose signals
+  const classSignals = classes.map((cls) => {
+    const combined = `${cls.javaLikeCode}\n${cls.smaliCode}`;
+    const refs = collectExplicitLayoutRefs(combined, layoutByStem, layoutByHex);
+    const isFragment =
+      /Fragment;|androidx\.fragment|android\.app\.Fragment/.test(
+        `${cls.superClassDescriptor ?? ''} ${combined}`,
       );
-    });
-    let confidence: 'HIGH' | 'INFERRED' = 'HIGH';
-    let evidenceSource: PreviewEvidenceSource = 'STATIC_CODE_REFERENCE';
+    return { cls, ...refs, isFragment };
+  });
 
-    if (!matchedLayout) {
-      matchedLayout = layouts.find((l) => {
-        const lStem = (l.path.split('/').pop() ?? '').replace(/\.xml$/i, '').toLowerCase();
-        return (
-          lStem === `activity_${stem}` ||
-          lStem === `screen_${stem}` ||
-          lStem === stem ||
-          lStem.includes(stem)
-        );
-      });
-      confidence = 'INFERRED';
-      evidenceSource = 'INFERRED_RELATIONSHIP';
+  // 1 & 2 & 5 & 6 & 8: Declared Manifest Activities
+  for (const act of manifestComponents) {
+    const simpleAct = extractSimpleName(act.name);
+    const snakeAct = pascalToSnake(simpleAct.replace(/Activity$/i, ''));
+    const matchingSignals = classSignals.filter(
+      (s) => classNameMatchesComponent(s.cls.descriptor, act.name) ||
+             classNameMatchesComponent(s.cls.effectiveDisplayName, act.name),
+    );
+
+    let linkedAny = false;
+
+    for (const sig of matchingSignals) {
+      // Tier 2: Explicit setContentView / hex ID
+      for (const stem of sig.explicitStems) {
+        const matches = layoutByStem.get(stem) ?? [];
+        for (const l of matches) {
+          linkedAny = true;
+          linkedLayoutPaths.add(l.path);
+          pushUnique({
+            id: `scr_act_${act.name}::${l.path}`,
+            title: simpleAct,
+            subtitle: l.path,
+            layoutPath: l.path,
+            activityName: act.name,
+            isLauncher: act.isLauncher,
+            sourceKind: 'MANIFEST_LINKED',
+            confidence: 'HIGH',
+            confidenceLevel: mapEvidenceToConfidence('STATIC_CODE_REFERENCE'),
+            evidenceSource: 'STATIC_CODE_REFERENCE',
+            qualifierLabel: extractQualifierFromPath(l.path),
+            kind: 'ACTIVITY',
+            discoveryMethod: 'Manifest Activity + explicit setContentView/inflate reference',
+            evidence: [
+              `AndroidManifest.xml declares activity ${act.name}`,
+              `Class ${sig.cls.effectiveDisplayName} references layout "${stem}"`,
+            ],
+            compilationStatus: 'PENDING',
+          });
+        }
+      }
+
+      // Tier 5: View Binding / Data Binding
+      for (const stem of sig.bindingStems) {
+        const matches = layoutByStem.get(stem) ?? [];
+        for (const l of matches) {
+          linkedAny = true;
+          linkedLayoutPaths.add(l.path);
+          pushUnique({
+            id: `scr_act_${act.name}::${l.path}`,
+            title: simpleAct,
+            subtitle: l.path,
+            layoutPath: l.path,
+            activityName: act.name,
+            isLauncher: act.isLauncher,
+            sourceKind: 'MANIFEST_LINKED',
+            confidence: 'HIGH',
+            confidenceLevel: mapEvidenceToConfidence('STATIC_CODE_REFERENCE'),
+            evidenceSource: 'STATIC_CODE_REFERENCE',
+            qualifierLabel: extractQualifierFromPath(l.path),
+            kind: 'ACTIVITY',
+            discoveryMethod: 'Manifest Activity + ViewBinding/DataBinding reference',
+            evidence: [
+              `AndroidManifest.xml declares activity ${act.name}`,
+              `Binding class maps deterministically to ${l.path}`,
+            ],
+            compilationStatus: 'PENDING',
+          });
+        }
+      }
+
+      // Tier 6: Compose entry-point candidate (static metadata only)
+      if (!linkedAny && sig.hasComposeSignal) {
+        linkedAny = true;
+        pushUnique({
+          id: `scr_compose_${act.name}`,
+          title: `${simpleAct} (Compose)`,
+          subtitle: `${act.name} — runtime rendering required`,
+          layoutPath: '',
+          activityName: act.name,
+          isLauncher: act.isLauncher,
+          sourceKind: 'MANIFEST_LINKED',
+          confidence: 'INFERRED',
+          confidenceLevel: mapEvidenceToConfidence('COMPOSE_STATIC_METADATA'),
+          evidenceSource: 'COMPOSE_STATIC_METADATA',
+          qualifierLabel: 'default',
+          kind: 'COMPOSE_DESTINATION',
+          discoveryMethod: 'Compose static metadata detected in Activity class',
+          evidence: [
+            `AndroidManifest.xml declares activity ${act.name}`,
+            `Static Compose reference detected in ${sig.cls.effectiveDisplayName}`,
+          ],
+          unsupportedFeatures: ['Jetpack Compose UI is generated at runtime and cannot be executed statically.'],
+          compilationStatus: 'RUNTIME_REQUIRED',
+        });
+      }
     }
 
-    if (matchedLayout) {
-      linkedLayoutPaths.add(matchedLayout.path);
-      screens.push({
-        id: `scr_act_${act.name}`,
+    // Tier 8: Low-confidence naming heuristic fallback (explicitly marked INFERRED_RELATIONSHIP / LOW)
+    if (!linkedAny) {
+      const heuristicMatches = layouts.filter((l) => {
+        const lStem = layoutStemFromPath(l.path);
+        return (
+          lStem === `activity_${snakeAct}` ||
+          lStem === `screen_${snakeAct}` ||
+          lStem === snakeAct
+        );
+      });
+      for (const l of heuristicMatches) {
+        linkedAny = true;
+        linkedLayoutPaths.add(l.path);
+        pushUnique({
+          id: `scr_heur_${act.name}::${l.path}`,
+          title: simpleAct,
+          subtitle: `${l.path} (heuristic match)`,
+          layoutPath: l.path,
+          activityName: act.name,
+          isLauncher: act.isLauncher,
+          sourceKind: 'MANIFEST_LINKED',
+          confidence: 'INFERRED',
+          confidenceLevel: mapEvidenceToConfidence('INFERRED_RELATIONSHIP'),
+          evidenceSource: 'INFERRED_RELATIONSHIP',
+          qualifierLabel: extractQualifierFromPath(l.path),
+          kind: 'ACTIVITY',
+          discoveryMethod: 'Filename naming heuristic (NOT proof of code linkage)',
+          evidence: [
+            `AndroidManifest.xml declares activity ${act.name}`,
+            `Heuristic matched layout filename "${layoutStemFromPath(l.path)}"`,
+          ],
+          compilationStatus: 'PENDING',
+        });
+      }
+    }
+
+    // Ensure launcher / declared Activity with no matching layout still appears honestly
+    if (!linkedAny && act.isLauncher) {
+      pushUnique({
+        id: `scr_manifest_${act.name}`,
         title: simpleAct,
-        subtitle: matchedLayout.path,
-        layoutPath: matchedLayout.path,
+        subtitle: `${act.name} (no decoded layout linked)`,
+        layoutPath: '',
         activityName: act.name,
-        isLauncher: act.isLauncher,
+        isLauncher: true,
         sourceKind: 'MANIFEST_LINKED',
-        confidence,
-        evidenceSource,
-        qualifierLabel: extractQualifierFromPath(matchedLayout.path),
+        confidence: 'HIGH',
+        confidenceLevel: mapEvidenceToConfidence('MANIFEST'),
+        evidenceSource: 'MANIFEST',
+        qualifierLabel: 'default',
+        kind: 'ACTIVITY',
+        discoveryMethod: 'Manifest launcher Activity declaration',
+        evidence: [`AndroidManifest.xml marks ${act.name} as MAIN/LAUNCHER`],
+        unsupportedFeatures: ['No decoded XML layout could be linked to this launcher Activity.'],
+        compilationStatus: 'PARTIAL',
       });
     }
   }
 
+  // Tier 3: Statically identifiable Fragments
+  for (const sig of classSignals) {
+    if (!sig.isFragment) continue;
+    const stems = new Set([...sig.explicitStems, ...sig.bindingStems]);
+    for (const stem of stems) {
+      const matches = layoutByStem.get(stem) ?? [];
+      for (const l of matches) {
+        linkedLayoutPaths.add(l.path);
+        const fTitle = extractSimpleName(sig.cls.effectiveDisplayName);
+        pushUnique({
+          id: `scr_frag_${sig.cls.classId}::${l.path}`,
+          title: fTitle,
+          subtitle: l.path,
+          layoutPath: l.path,
+          activityName: sig.cls.effectiveDisplayName,
+          isLauncher: false,
+          sourceKind: 'MANIFEST_LINKED',
+          confidence: makeScreenEvidenceConfidence('STATIC_CODE_REFERENCE'),
+          confidenceLevel: mapEvidenceToConfidence('STATIC_CODE_REFERENCE'),
+          evidenceSource: 'STATIC_CODE_REFERENCE',
+          qualifierLabel: extractQualifierFromPath(l.path),
+          kind: 'FRAGMENT',
+          discoveryMethod: 'Static Fragment class layout/binding reference',
+          evidence: [`Fragment class ${sig.cls.effectiveDisplayName} references ${l.path}`],
+          compilationStatus: 'PENDING',
+        });
+      }
+    }
+  }
+
+  // Tier 4: Navigation Graph Destinations
+  for (const dest of navDestinations) {
+    const matchedLayouts = dest.layoutName ? (layoutByStem.get(dest.layoutName) ?? []) : [];
+    const kind: PreviewScreenKind =
+      dest.tag === 'dialog' ? 'DIALOG' : dest.tag === 'fragment' ? 'FRAGMENT' : 'ACTIVITY';
+    if (matchedLayouts.length > 0) {
+      for (const l of matchedLayouts) {
+        linkedLayoutPaths.add(l.path);
+        pushUnique({
+          id: `scr_nav_${dest.id}::${l.path}`,
+          title: dest.label || extractSimpleName(dest.componentName || dest.id),
+          subtitle: `${l.path} (${dest.graphPath})`,
+          layoutPath: l.path,
+          activityName: dest.componentName,
+          isLauncher: false,
+          sourceKind: 'MANIFEST_LINKED',
+          confidence: 'HIGH',
+          confidenceLevel: mapEvidenceToConfidence('NAVIGATION_GRAPH'),
+          evidenceSource: 'NAVIGATION_GRAPH',
+          qualifierLabel: extractQualifierFromPath(l.path),
+          kind,
+          discoveryMethod: `Navigation graph destination in ${dest.graphPath}`,
+          evidence: [
+            `${dest.graphPath} declares <${dest.tag} android:id="@+id/${dest.id}">`,
+            `Layout hint points to ${l.path}`,
+          ],
+          navigationTargetIds: dest.actionTargets.length > 0 ? dest.actionTargets : undefined,
+          compilationStatus: 'PENDING',
+        });
+      }
+    }
+  }
+
+  // Tier 7: Remaining unlinked layout XML files (LAYOUT_ONLY)
   for (const layout of layouts) {
     if (linkedLayoutPaths.has(layout.path)) continue;
     const fileName = layout.path.split('/').pop() ?? layout.path;
-    screens.push({
+    const stem = fileName.replace(/\.xml$/i, '');
+    const kind: PreviewScreenKind = stem.toLowerCase().includes('dialog') ? 'DIALOG' : 'LAYOUT_ONLY';
+    pushUnique({
       id: `scr_xml_${layout.path}`,
-      title: fileName.replace(/\.xml$/i, ''),
+      title: stem,
       subtitle: layout.path,
       layoutPath: layout.path,
       isLauncher: false,
       sourceKind: 'LAYOUT_XML_ONLY',
       confidence: 'HIGH',
+      confidenceLevel: mapEvidenceToConfidence('DECODED_XML_LAYOUT'),
       evidenceSource: 'DECODED_XML_LAYOUT',
       qualifierLabel: extractQualifierFromPath(layout.path),
+      kind,
+      discoveryMethod: 'Standalone decoded layout XML',
+      evidence: [`Decoded XML artifact ${layout.path}`],
+      compilationStatus: 'PENDING',
     });
   }
 
   screens.sort((a, b) => {
     if (a.isLauncher !== b.isLauncher) return a.isLauncher ? -1 : 1;
+    const confRank = (c?: string) => (c === 'HIGH' ? 0 : c === 'MEDIUM' ? 1 : 2);
+    const rankDiff = confRank(a.confidenceLevel) - confRank(b.confidenceLevel);
+    if (rankDiff !== 0) return rankDiff;
     if (a.sourceKind !== b.sourceKind) return a.sourceKind === 'MANIFEST_LINKED' ? -1 : 1;
     return a.title.localeCompare(b.title);
   });
@@ -126,61 +519,54 @@ export function discoverPreviewScreens(
   return screens;
 }
 
-function extractQualifierFromPath(path: string): string {
-  const match = /res\/layout-([^/]+)\//i.exec(path);
-  return match ? match[1] : 'default';
-}
-
-function resolveResourceValue(
-  raw: string,
-  resources: DecodedResourceEntry[],
-  profile: DevicePreviewProfile,
-  visited = new Set<string>(),
-): { value: string; source: PreviewEvidenceSource; missing?: boolean } {
-  if (!raw) return { value: '', source: 'DECODED_XML_LAYOUT' };
-  if (!raw.startsWith('@') && !raw.startsWith('?')) {
-    return { value: raw, source: 'DECODED_XML_LAYOUT' };
-  }
-  if (raw.startsWith('@android:')) {
-    return { value: raw.replace('@android:', ''), source: 'RESOURCE_TABLE_VALUE' };
-  }
-  if (visited.has(raw) || visited.size > 8) {
-    return { value: `[cycle: ${raw}]`, source: 'UNSUPPORTED_OR_UNKNOWN', missing: true };
-  }
-  visited.add(raw);
-
-  // Match @type/name or @0x7f......
-  const hexMatch = /^@(0x[0-9a-fA-F]{8})$/.exec(raw);
-  const nameMatch = /^@([a-z]+)\/([A-Za-z0-9_.-]+)$/.exec(raw);
-
-  const candidates = resources.filter((r) => {
-    if (hexMatch) return r.resourceIdHex.toLowerCase() === hexMatch[1].toLowerCase();
-    if (nameMatch) return r.type === nameMatch[1] && r.name === nameMatch[2];
-    return false;
-  });
-
-  if (candidates.length === 0) {
-    return { value: raw, source: 'UNSUPPORTED_OR_UNKNOWN', missing: true };
-  }
-
-  // Prefer matching locale qualifier
-  const targetLocale = profile.localeTag === 'default' ? 'default' : profile.localeTag;
-  const pick =
-    candidates.find((c) => c.qualifier === targetLocale) ??
-    candidates.find((c) => c.qualifier === 'default') ??
-    candidates[0];
-
-  if (pick.value.startsWith('@')) {
-    return resolveResourceValue(pick.value, resources, profile, visited);
-  }
-  return { value: pick.value, source: 'RESOURCE_TABLE_VALUE' };
-}
-
 function parseDpNumber(raw?: string): number | undefined {
   if (!raw) return undefined;
-  const m = /^(-?\d+(?:\.\d+)?)\s*(dp|sp|px)?$/i.exec(raw.trim());
+  const m = /^(-?\d+(?:\.\d+)?)\s*(?:dp|dip|sp|px)?$/i.exec(raw.trim());
   if (!m) return undefined;
   return Number(m[1]);
+}
+
+function parseFloatNum(raw?: string): number | undefined {
+  if (!raw) return undefined;
+  const n = Number(raw.trim());
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function classifyInteractionDescriptor(
+  simpleTag: string,
+  staticDestination?: string,
+): PreviewIrNode['interactionDescriptor'] {
+  if (simpleTag === 'Button' || simpleTag === 'ImageButton' || simpleTag === 'FloatingActionButton' || simpleTag === 'Chip') {
+    return { kind: 'BUTTON', staticDestination };
+  }
+  if (simpleTag === 'EditText' || simpleTag === 'TextInputEditText' || simpleTag === 'AutoCompleteTextView') {
+    return { kind: 'INPUT' };
+  }
+  if (simpleTag === 'CheckBox' || simpleTag === 'RadioButton' || simpleTag === 'Switch' || simpleTag === 'SwitchCompat' || simpleTag === 'SwitchMaterial') {
+    return { kind: 'TOGGLE' };
+  }
+  if (simpleTag === 'SeekBar' || simpleTag === 'Slider') {
+    return { kind: 'SEEK' };
+  }
+  if (simpleTag === 'Spinner') {
+    return { kind: 'SPINNER' };
+  }
+  if (simpleTag === 'TabLayout' || simpleTag === 'ViewPager' || simpleTag === 'ViewPager2') {
+    return { kind: 'TAB' };
+  }
+  if (simpleTag === 'RecyclerView' || simpleTag === 'ListView') {
+    return { kind: 'LIST' };
+  }
+  if (simpleTag === 'ScrollView' || simpleTag === 'NestedScrollView' || simpleTag === 'HorizontalScrollView') {
+    return { kind: 'SCROLL' };
+  }
+  return { kind: 'NONE' };
+}
+
+export interface CompileLayoutOptions {
+  resolver?: ResourceResolverIndex;
+  drawableXmlByPath?: Map<string, string>;
+  staticNavByNodeId?: Map<string, string>;
 }
 
 export function compileLayoutToIr(
@@ -188,84 +574,185 @@ export function compileLayoutToIr(
   rawXml: string,
   resources: DecodedResourceEntry[],
   profile: DevicePreviewProfile,
+  options?: CompileLayoutOptions,
 ): CompiledLayoutResult {
   const diagnostics: PreviewDiagnostic[] = [];
   const usedQualifiers = new Set<string>([screen.qualifierLabel]);
+  const resolver = options?.resolver ?? createResourceResolver(resources);
   let nodeCounter = 0;
 
+  if (!rawXml || !rawXml.trim()) {
+    diagnostics.push(
+      createPreviewDiagnostic(
+        screen.kind === 'COMPOSE_DESTINATION' ? 'PREVIEW_COMPOSE_RUNTIME_REQUIRED' : 'PREVIEW_NO_LAYOUTS',
+        screen.kind === 'COMPOSE_DESTINATION'
+          ? 'Compose destination requires Android runtime rendering.'
+          : 'No decoded XML payload available for this screen.',
+      ),
+    );
+    return {
+      screen: {
+        ...screen,
+        compilationStatus: screen.kind === 'COMPOSE_DESTINATION' ? 'RUNTIME_REQUIRED' : 'PARTIAL',
+      },
+      root: null,
+      rawXml,
+      diagnostics,
+      nodeCount: 0,
+      usedQualifiers: Array.from(usedQualifiers),
+      schemaVersion: PREVIEW_IR_SCHEMA_VERSION,
+    };
+  }
+
   try {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(rawXml, 'text/xml');
-    if (doc.querySelector('parsererror')) {
-      diagnostics.push({
-        severity: 'ERROR',
-        code: 'MALFORMED_LAYOUT_XML',
-        message: 'Decoded XML contains syntax errors; showing raw XML pane for manual inspection.',
-      });
-      return { screen, root: null, rawXml, diagnostics, nodeCount: 0, usedQualifiers: Array.from(usedQualifiers) };
+    const parsed = parseXmlDocumentSafe(rawXml);
+    if (!parsed.ok) {
+      diagnostics.push(
+        createPreviewDiagnostic(
+          'PREVIEW_MALFORMED_XML',
+          `Decoded XML could not be parsed safely: ${parsed.reason}`,
+        ),
+      );
+      return {
+        screen: { ...screen, compilationStatus: 'ERROR' },
+        root: null,
+        rawXml,
+        diagnostics,
+        nodeCount: 0,
+        usedQualifiers: Array.from(usedQualifiers),
+        schemaVersion: PREVIEW_IR_SCHEMA_VERSION,
+      };
     }
 
-    const walk = (el: Element): PreviewIrNode => {
+    const resolveAttr = (
+      val: string | undefined,
+      nodeId: string,
+      label: string,
+      diagIds: string[],
+    ) => {
+      if (!val) return null;
+      const res = resolver.resolve(val, profile);
+      if (res.selectedQualifier) usedQualifiers.add(res.selectedQualifier);
+      if (res.unsupportedQualifiers && res.unsupportedQualifiers.length > 0) {
+        const d = createPreviewDiagnostic(
+          'PREVIEW_PROFILE_UNSUPPORTED',
+          `Fallback qualifier/theme used for ${label} (${val}): ${res.unsupportedQualifiers.join(', ')}.`,
+          nodeId,
+        );
+        diagIds.push(d.code);
+        diagnostics.push(d);
+      }
+      if (res.cycleDetected) {
+        const d = createPreviewDiagnostic(
+          'PREVIEW_RESOURCE_CYCLE',
+          `Resource alias cycle stopped while resolving ${val} on ${label}.`,
+          nodeId,
+        );
+        diagIds.push(d.code);
+        diagnostics.push(d);
+      } else if (res.missing) {
+        const d = createPreviewDiagnostic(
+          'PREVIEW_RESOURCE_MISSING',
+          `Unresolved resource ${val} for ${label}.`,
+          nodeId,
+        );
+        diagIds.push(d.code);
+        diagnostics.push(d);
+      }
+      return res;
+    };
+
+    const walk = (el: SafeXmlElement, parentId: string | null): PreviewIrNode => {
       const id = `node_${nodeCounter++}`;
       const tag = el.tagName;
       const simpleTag = tag.includes('.') ? tag.slice(tag.lastIndexOf('.') + 1) : tag;
-      const attrs: Record<string, string> = {};
-      for (let i = 0; i < el.attributes.length; i++) {
-        const a = el.attributes[i];
-        attrs[a.name] = a.value;
-      }
+      const attrs = el.attributes;
+      const diagIds: string[] = [];
 
       const evidence: Record<string, PreviewEvidenceSource> = {
         tag: 'DECODED_XML_LAYOUT',
       };
 
-      const rawText = attrs['android:text'] ?? attrs['tools:text'];
-      const resText = rawText ? resolveResourceValue(rawText, resources, profile) : null;
-      if (resText?.missing) {
-        diagnostics.push({
-          severity: 'WARN',
-          code: 'MISSING_RESOURCE',
-          message: `Unresolved text resource ${rawText} on ${simpleTag}`,
-          nodeId: id,
-        });
-      }
+      const resText = resolveAttr(attrs['android:text'] ?? attrs['tools:text'], id, `${simpleTag}.text`, diagIds);
       if (resText) evidence.text = resText.source;
 
-      const rawHint = attrs['android:hint'];
-      const resHint = rawHint ? resolveResourceValue(rawHint, resources, profile) : null;
+      const resHint = resolveAttr(attrs['android:hint'], id, `${simpleTag}.hint`, diagIds);
       if (resHint) evidence.hint = resHint.source;
 
-      const rawBg = attrs['android:background'] ?? attrs['app:cardBackgroundColor'];
-      const resBg = rawBg ? resolveResourceValue(rawBg, resources, profile) : null;
+      const resBg = resolveAttr(
+        attrs['android:background'] ?? attrs['app:cardBackgroundColor'],
+        id,
+        `${simpleTag}.background`,
+        diagIds,
+      );
       if (resBg) evidence.background = resBg.source;
 
-      const rawColor = attrs['android:textColor'];
-      const resColor = rawColor ? resolveResourceValue(rawColor, resources, profile) : null;
+      const resColor = resolveAttr(attrs['android:textColor'], id, `${simpleTag}.textColor`, diagIds);
       if (resColor) evidence.textColor = resColor.source;
 
-      const isUnsupported = UNSUPPORTED_WIDGET_TAGS.has(simpleTag) || (tag.includes('.') && !tag.startsWith('androidx.') && !tag.startsWith('com.google.android.material.'));
-      if (isUnsupported) {
-        diagnostics.push({
-          severity: 'INFO',
-          code: 'UNSUPPORTED_WIDGET',
-          message: `${tag} cannot be executed statically; rendered as isolated blueprint placeholder.`,
-          nodeId: id,
-        });
+      const resHintColor = resolveAttr(attrs['android:textColorHint'], id, `${simpleTag}.hintColor`, diagIds);
+      if (resHintColor) evidence.hintColor = resHintColor.source;
+
+      const resTint = resolveAttr(attrs['app:tint'] ?? attrs['android:tint'], id, `${simpleTag}.tint`, diagIds);
+      if (resTint) evidence.tint = resTint.source;
+
+      const resSrc = resolveAttr(attrs['android:src'] ?? attrs['app:srcCompat'], id, `${simpleTag}.src`, diagIds);
+      if (resSrc) evidence.src = resSrc.source;
+
+      const resContentDesc = resolveAttr(attrs['android:contentDescription'], id, `${simpleTag}.contentDescription`, diagIds);
+      if (resContentDesc) evidence.contentDescription = resContentDesc.source;
+
+      const resEntries = resolveAttr(attrs['android:entries'], id, `${simpleTag}.entries`, diagIds);
+      const parsedEntries = resEntries?.value
+        ? resEntries.value.split(/[|,]/).map((s) => s.trim()).filter(Boolean)
+        : undefined;
+
+      // Safe drawable preview metadata for background/src when XML drawable is stored
+      let drawablePreview: SafeDrawablePreview | undefined;
+      const candidatePath =
+        (resBg?.value?.startsWith('res/') ? resBg.value : undefined) ??
+        (resSrc?.value?.startsWith('res/') ? resSrc.value : undefined);
+      if (candidatePath && options?.drawableXmlByPath?.has(candidatePath)) {
+        drawablePreview = parseSafeDrawableXml(options.drawableXmlByPath.get(candidatePath)!) ?? undefined;
+      }
+
+      const isComposeTag = COMPOSE_WIDGET_TAGS.has(simpleTag);
+      const isCustomView =
+        tag.includes('.') && !KNOWN_FRAMEWORK_PREFIXES.some((p) => tag.startsWith(p));
+      const isUnsupported = isComposeTag || UNSUPPORTED_RUNTIME_TAGS.has(simpleTag) || isCustomView;
+
+      if (isComposeTag) {
+        const d = createPreviewDiagnostic(
+          'PREVIEW_COMPOSE_RUNTIME_REQUIRED',
+          `${tag} renders Jetpack Compose UI at runtime; static preview shows an inert placeholder.`,
+          id,
+        );
+        diagIds.push(d.code);
+        diagnostics.push(d);
+      } else if (isUnsupported) {
+        const d = createPreviewDiagnostic(
+          'PREVIEW_UNSUPPORTED_WIDGET',
+          `${tag} requires Android runtime rendering; shown as an inert placeholder.`,
+          id,
+        );
+        diagIds.push(d.code);
+        diagnostics.push(d);
       }
 
       const rawId = attrs['android:id']?.replace(/^@\+?id\//, '');
-      const inferredNav =
-        simpleTag.includes('Button') && rawId
-          ? `Static ID "${rawId}" (check Explorer for click listener)`
-          : undefined;
+      const staticDestination = rawId ? options?.staticNavByNodeId?.get(rawId) : undefined;
+      const inferredNav = staticDestination
+        ? `Static destination: ${staticDestination}`
+        : undefined;
 
-      const children: PreviewIrNode[] = [];
-      for (let i = 0; i < el.children.length; i++) {
-        children.push(walk(el.children[i]));
-      }
+      const basePadding = parseDpNumber(attrs['android:padding']);
+      const baseMargin = parseDpNumber(attrs['android:layout_margin']);
+      const children = el.children.map((child) => walk(child, id));
 
       return {
         id,
+        parentId,
+        resourceId: attrs['android:id'],
         tag,
         displayLabel: rawId ? `${simpleTag} (${rawId})` : simpleTag,
         attributes: attrs,
@@ -274,45 +761,136 @@ export function compileLayoutToIr(
           hint: resHint?.value,
           background: resBg?.value,
           textColor: resColor?.value,
+          hintColor: resHintColor?.value,
+          tint: resTint?.value,
+          alpha: parseFloatNum(attrs['android:alpha']),
           textSizeDp: parseDpNumber(attrs['android:textSize']),
+          textStyle: attrs['android:textStyle'],
+          fontFamily: attrs['android:fontFamily'],
+          maxLines: parseFloatNum(attrs['android:maxLines']),
           widthMode: attrs['android:layout_width'],
           heightMode: attrs['android:layout_height'],
+          weight: parseFloatNum(attrs['android:layout_weight']),
           orientation: attrs['android:orientation'] === 'horizontal' ? 'horizontal' : 'vertical',
-          paddingDp: parseDpNumber(attrs['android:padding']),
-          marginDp: parseDpNumber(attrs['android:layout_margin']),
-          src: attrs['android:src'] ?? attrs['app:srcCompat'],
+          paddingDp: basePadding,
+          paddingTopDp: parseDpNumber(attrs['android:paddingTop'] ?? attrs['android:paddingVertical']) ?? basePadding,
+          paddingRightDp: parseDpNumber(attrs['android:paddingRight'] ?? attrs['android:paddingEnd'] ?? attrs['android:paddingHorizontal']) ?? basePadding,
+          paddingBottomDp: parseDpNumber(attrs['android:paddingBottom'] ?? attrs['android:paddingVertical']) ?? basePadding,
+          paddingLeftDp: parseDpNumber(attrs['android:paddingLeft'] ?? attrs['android:paddingStart'] ?? attrs['android:paddingHorizontal']) ?? basePadding,
+          marginDp: baseMargin,
+          marginTopDp: parseDpNumber(attrs['android:layout_marginTop'] ?? attrs['android:layout_marginVertical']) ?? baseMargin,
+          marginRightDp: parseDpNumber(attrs['android:layout_marginRight'] ?? attrs['android:layout_marginEnd'] ?? attrs['android:layout_marginHorizontal']) ?? baseMargin,
+          marginBottomDp: parseDpNumber(attrs['android:layout_marginBottom'] ?? attrs['android:layout_marginVertical']) ?? baseMargin,
+          marginLeftDp: parseDpNumber(attrs['android:layout_marginLeft'] ?? attrs['android:layout_marginStart'] ?? attrs['android:layout_marginHorizontal']) ?? baseMargin,
+          cornerRadiusDp: parseDpNumber(attrs['app:cardCornerRadius'] ?? attrs['app:cornerRadius']),
+          elevationDp: parseDpNumber(attrs['android:elevation'] ?? attrs['app:cardElevation']),
+          src: resSrc?.value ?? attrs['android:src'] ?? attrs['app:srcCompat'],
+          contentDescription: resContentDesc?.value,
           gravity: attrs['android:gravity'],
           visibility: attrs['android:visibility'],
+          enabled: attrs['android:enabled'] === 'false' ? false : true,
           checked: attrs['android:checked'] === 'true',
+          progress: parseFloatNum(attrs['android:progress']),
+          maxProgress: parseFloatNum(attrs['android:max']),
+          entries: parsedEntries,
+          themeStyleName: attrs['style'] ?? attrs['android:theme'],
+          drawablePreview,
           layoutId: rawId,
         },
         evidence,
         isUnsupported,
-        unsupportedReason: isUnsupported
+        unsupportedReason: isComposeTag
+          ? 'Jetpack Compose UI requires Android runtime rendering.'
+          : isUnsupported
           ? 'Custom or runtime-backed view isolated from static execution.'
           : undefined,
         inferredNavigationTarget: inferredNav,
+        interactionDescriptor: classifyInteractionDescriptor(simpleTag, staticDestination),
+        diagnosticIds: diagIds.length > 0 ? diagIds : undefined,
         children,
       };
     };
 
-    const root = doc.documentElement ? walk(doc.documentElement) : null;
+    const root = walk(parsed.root, null);
+    const hasError = diagnostics.some((d) => d.severity === 'ERROR');
+    const hasWarn = diagnostics.some((d) => d.severity === 'WARN');
+
     return {
-      screen,
+      screen: {
+        ...screen,
+        compilationStatus: hasError ? 'ERROR' : hasWarn ? 'PARTIAL' : 'READY',
+      },
       root,
       rawXml,
       diagnostics,
       nodeCount: nodeCounter,
       usedQualifiers: Array.from(usedQualifiers),
+      schemaVersion: PREVIEW_IR_SCHEMA_VERSION,
     };
-  } catch {
-    diagnostics.push({
-      severity: 'ERROR',
-      code: 'XML_COMPILE_FAILED',
-      message: 'Unexpected error while compiling layout IR.',
-    });
-    return { screen, root: null, rawXml, diagnostics, nodeCount: 0, usedQualifiers: Array.from(usedQualifiers) };
+  } catch (err) {
+    diagnostics.push(
+      createPreviewDiagnostic(
+        'PREVIEW_RENDERER_ERROR',
+        `Unexpected error while compiling layout IR: ${err instanceof Error ? err.message : 'unknown error'}`,
+      ),
+    );
+    return {
+      screen: { ...screen, compilationStatus: 'ERROR' },
+      root: null,
+      rawXml,
+      diagnostics,
+      nodeCount: 0,
+      usedQualifiers: Array.from(usedQualifiers),
+      schemaVersion: PREVIEW_IR_SCHEMA_VERSION,
+    };
   }
+}
+
+/**
+ * Compiles a layout XML with bounded LRU caching keyed by project ID, APK hash,
+ * layout content hash, resource signature, device profile, and schema version.
+ */
+export function compileLayoutToIrCached(params: {
+  projectId: string;
+  apkSha256: string;
+  screen: DiscoveredPreviewScreen;
+  rawXml: string;
+  resources: DecodedResourceEntry[];
+  profile: DevicePreviewProfile;
+  options?: CompileLayoutOptions;
+  cache?: PreviewIrCache;
+}): CompiledLayoutResult {
+  const cache = params.cache ?? defaultPreviewIrCache;
+  const resourceSignature = fastContentHash(
+    params.resources.map((r) => `${r.resourceIdHex}:${r.qualifier}:${r.value}`).join('|'),
+  );
+  const key = cache.buildKey({
+    projectId: params.projectId,
+    apkSha256: params.apkSha256,
+    layoutXml: params.rawXml,
+    resourceSignature,
+    profile: params.profile,
+    schemaVersion: PREVIEW_IR_SCHEMA_VERSION,
+  });
+
+  const cached = cache.get(key);
+  if (cached) return cached;
+
+  const compiled = compileLayoutToIr(
+    params.screen,
+    params.rawXml,
+    params.resources,
+    params.profile,
+    params.options,
+  );
+  const stamped: CompiledLayoutResult = {
+    ...compiled,
+    cacheKey: key,
+    cacheHit: false,
+    schemaVersion: PREVIEW_IR_SCHEMA_VERSION,
+  };
+  cache.set(key, stamped);
+  return stamped;
 }
 
 export function buildCompatibilityReport(

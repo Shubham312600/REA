@@ -44,6 +44,7 @@ export type AppRoute =
   | { name: 'installed_apps' }
   | { name: 'decompiler'; projectId: string }
   | { name: 'explorer'; projectId: string; documentId?: string; methodId?: string }
+  | { name: 'preview_lab'; projectId: string }
   | { name: 'preview'; projectId: string; documentId?: string }
   | { name: 'actual_preview'; projectId: string }
   | { name: 'runtime_monitor'; projectId: string }
@@ -114,6 +115,7 @@ interface AppStateContextValue {
   clearDerivedCaches: () => Promise<void>;
   clearAllLocalData: () => Promise<void>;
   nativeHandshake: NativeCapabilityHandshake | null;
+  refreshNativeHandshake: () => Promise<NativeCapabilityHandshake | null>;
   pluginHealth: PluginHealthRegistrySnapshot | null;
   pluginHealthChecking: boolean;
   refreshPluginHealth: (options?: { force?: boolean }) => Promise<PluginHealthRegistrySnapshot | null>;
@@ -199,6 +201,16 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     );
     const updated = await performSinglePluginHealthCheck(pluginId);
     setPluginHealth((prev) => (prev ? mergeSinglePluginHealth(prev, updated) : prev));
+  }, []);
+
+  const refreshNativeHandshake = useCallback(async (): Promise<NativeCapabilityHandshake | null> => {
+    try {
+      const result = await performNativeCapabilityHandshake();
+      setNativeHandshake(result);
+      return result;
+    } catch {
+      return null;
+    }
   }, []);
 
   useEffect(() => {
@@ -628,6 +640,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       clearDerivedCaches,
       clearAllLocalData,
       nativeHandshake,
+      refreshNativeHandshake,
       pluginHealth,
       pluginHealthChecking,
       refreshPluginHealth,
@@ -673,6 +686,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       clearDerivedCaches,
       clearAllLocalData,
       nativeHandshake,
+      refreshNativeHandshake,
       pluginHealth,
       pluginHealthChecking,
       refreshPluginHealth,

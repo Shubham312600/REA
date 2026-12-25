@@ -29,6 +29,9 @@ const DecompilerScreen = lazy(() =>
 const CodeExplorerScreen = lazy(() =>
   import('./screens/CodeExplorerScreen').then((m) => ({ default: m.CodeExplorerScreen })),
 );
+const PreviewLabScreen = lazy(() =>
+  import('./screens/PreviewLabScreen').then((m) => ({ default: m.PreviewLabScreen })),
+);
 const ReconstructedPreviewScreen = lazy(() =>
   import('./screens/ReconstructedPreviewScreen').then((m) => ({
     default: m.ReconstructedPreviewScreen,
@@ -106,6 +109,8 @@ function renderRoute(route: AppRoute) {
           initialMethodId={route.methodId}
         />
       );
+    case 'preview_lab':
+      return <PreviewLabScreen projectId={route.projectId} />;
     case 'preview':
       return <ReconstructedPreviewScreen projectId={route.projectId} initialDocumentId={route.documentId} />;
     case 'actual_preview':
