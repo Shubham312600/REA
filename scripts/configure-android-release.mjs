@@ -47,8 +47,8 @@ const properties = [
 writeFileSync(join(androidDir, 'keystore.properties'), properties, { mode: 0o600 });
 
 let gradle = readFileSync(gradleFile, 'utf8');
-const versionCodePattern = /versionCode\\s*(?:=\\s*)?\\d+/;
-const versionNamePattern = /versionName\\s*(?:=\\s*)?['"][^'"]+['"]/;
+const versionCodePattern = /versionCode\s*(?:=\s*)?\d+/;
+const versionNamePattern = /versionName\s*(?:=\s*)?['"][^'"]+['"]/;
 
 if (!versionCodePattern.test(gradle) || !versionNamePattern.test(gradle)) {
   throw new Error('Could not safely locate versionCode/versionName in generated app/build.gradle.');
