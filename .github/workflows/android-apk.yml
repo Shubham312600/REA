@@ -93,7 +93,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [[ -n "$KEYSTORE_B64" && -n "$STORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" ]]; then
+          if [[ -n "${KEYSTORE_B64//[[:space:]]/}" && -n "${STORE_PASSWORD//$'\r'/}" && -n "${KEY_ALIAS//$'\r'/}" && -n "${KEY_PASSWORD//$'\r'/}" ]]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -112,6 +112,10 @@ jobs:
       - name: Build signed release APK
         if: steps.signing.outputs.enabled == 'true'
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew --no-daemon assembleRelease
 
       - name: Verify signed release APK
@@ -132,3 +136,8 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Remove temporary signing material
+        if: always()
+        shell: bash
+        run: rm -f android/app/release-key.jks android/keystore.properties

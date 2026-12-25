@@ -5,8 +5,8 @@
 REA is currently a React 19 + TypeScript + Vite application. This branch adds a Capacitor 9.1.1 Android shell around the existing built web application.
 
 - Android application ID: `com.aistudio.apkinspector.vkmqtr`
-- Web application version: `1.21.0`
-- Android version code: `24`
+- Web application version: `1.22.1`
+- Android version code: `26`
 - Minimum Android version from the Capacitor 9 platform line: Android 8 / API 26
 - Build output: APK (not an Android App Bundle)
 - Web assets are bundled locally in the APK; the app does not require a hosted web server to open its main UI.
@@ -110,7 +110,16 @@ Download the signed release artifact from the successful workflow run. Verify th
 
 ## Release versioning
 
-The initial Android package uses version name `1.21.0` and version code `24`, matching the current app build metadata. Every subsequent distributed Android update must increase versionCode. Keep the application ID unchanged.
+The Android package dynamically reads `versionName` from `package.json` and `versionCode` from `src/core/security.ts` (currently `1.22.1` / `versionCode 26`). Every subsequent distributed Android update must increase `versionCode`. Keep the application ID unchanged.
+
+## Troubleshooting release signing
+
+If Gradle fails with `com.android.ide.common.signing.KeytoolException: Failed to read key *** from store ".../release-key.jks": null`:
+
+1. **PKCS12 password mismatch:** Keystores created with JDK 9+ default to `PKCS12`, where `ANDROID_KEY_PASSWORD` normally must match `ANDROID_KEYSTORE_PASSWORD`.
+2. **Wrong alias or casing:** Verify the exact alias locally with `keytool -list -v -keystore rea-release-key.jks`.
+3. **Special characters / trailing newlines:** `scripts/configure-android-release.mjs` now passes credentials directly to Gradle via environment variables (no `keystore.properties` escaping bugs), strips accidental trailing newlines, auto-detects `JKS` vs `PKCS12`, and runs a pre-flight JDK `KeyStore.getKey()` check before Gradle starts (never printing secret values).
+4. **Always clean temporary keystores:** The workflow removes `android/app/release-key.jks` and any legacy `android/keystore.properties` with `if: always()`.
 
 ## Important functional limits
 
