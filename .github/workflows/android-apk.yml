@@ -2,13 +2,15 @@ name: Public Android Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
       - '!v*-*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag matching v<package.json version> (e.g., v1.38.0)'
+        description: 'Release tag matching v<package.json version> (e.g., v1.42.2)'
         type: string
         required: true
       confirm_public_release:
@@ -27,6 +29,7 @@ jobs:
   build-signed:
     name: Build & Verify Signed Release APK
     if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')) ||
       (github.event_name == 'workflow_dispatch' && inputs.confirm_public_release == true)
     runs-on: ubuntu-latest
@@ -59,14 +62,17 @@ jobs:
         id: policy
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
           if [[ "$REF" == refs/tags/v* ]]; then
             TAG="$REF_NAME"
-          else
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" && -n "$INPUT_TAG" ]]; then
             TAG="$INPUT_TAG"
+          else
+            TAG="v$(node -p "require('./package.json').version")"
           fi
           node scripts/verify-release-policy.mjs --scan-secrets --tag "$TAG" --github-output
 
@@ -202,11 +208,18 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           TAG: ${{ needs.build-signed.outputs.tag }}
           PRERELEASE: ${{ needs.build-signed.outputs.prerelease }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
+            if [[ "$EVENT_NAME" == "push" && "$REF" == "refs/heads/main" ]]; then
+              echo "NOTICE: GitHub Release $TAG already exists. Skipping duplicate publish (bump package.json version to publish a new release)."
+              echo "Skipped duplicate release publish for \`$TAG\` because it already exists. Bump version and \`versionCode\` to publish a new APK." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
             echo "ERROR: GitHub Release $TAG already exists. Overwriting existing releases is disabled by policy; bump the version and push a new tag."
             exit 1
           fi

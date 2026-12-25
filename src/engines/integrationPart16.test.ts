@@ -30,8 +30,8 @@ describe('Part 16 Final Integration, Security & Performance', () => {
     assert.equal(SECURITY_POLICY.BROAD_STORAGE_PERMISSION_REQUIRED, false);
     assert.equal(SECURITY_POLICY.ACCESSIBILITY_WORKAROUND_ALLOWED, false);
     assert.equal(SECURITY_POLICY.ROOT_REQUIRED_FOR_STANDARD_MODE, false);
-    assert.equal(APP_BUILD_INFO.versionName, '1.42.1');
-    assert.equal(APP_BUILD_INFO.versionCode, 50);
+    assert.equal(APP_BUILD_INFO.versionName, '1.42.2');
+    assert.equal(APP_BUILD_INFO.versionCode, 51);
 
     const limits = createSecurityLimitsFromPreset('STANDARD');
     const badPaths = [

@@ -1,11 +1,11 @@
-# Production Release Checklist — APK Inspector Studio / REA (`1.42.1`, `versionCode: 50`)
+# Production Release Checklist — APK Inspector Studio / REA (`1.42.2`, `versionCode: 51`)
 
 **Decision Rule:** Public production promotion decision remains **`NO-GO`** until every unchecked external/device gate below has verified evidence.
 
 ## Gate A — Repository Integrity
 - [ ] Release branch created from intended `main` commit *(BLOCKED in container: no `.git` repository present; commit/tag from owner workstation)*
 - [ ] Working tree and commit SHA recorded *(BLOCKED in container: no `.git` repository present)*
-- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`1.42.1` / `versionCode: 50`)
+- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`1.42.2` / `versionCode: 51`)
 - [x] Authoritative frozen lockfile enforced (`bun.lock` across `ci.yml`, `android-candidate.yml`, and `android-apk.yml`)
 - [x] No secrets, private keys, or test credentials in source (`src/`, `native/android/plugins/`, and `index.html` scanned)
 
@@ -53,4 +53,4 @@
 3. IndexedDB schemas remain backward-compatible so existing browser-local project data remains readable without destructive migration.
 
 ## Current Release Decision: **`NO-GO`** (Browser Workstation Complete & Verified; External CI / Device Gates Pending)
-All in-container deliverables through Master Plan Phase 10 (`P1-05`) and the `android-apk.yml` workflow trigger fix pass for **`1.42.1` (`versionCode: 50`)**. Public production promotion remains **`NO-GO`** until remaining external gates (git commit/tag, remote CI Kotlin compilation, dependency audit, multi-browser matrix, optional host rebuild worker deployment, live Companion agent, and physical Android device testing using `docs/device-tests/PHYSICAL_DEVICE_ACCEPTANCE_TEMPLATE.md`) are completed.
+All in-container deliverables through Master Plan Phase 10 (`P1-05`) pass for **`1.42.2` (`versionCode: 51`)** (with owner-confirmed `main`-push immutable release publishing enabled in `.github/workflows/android-apk.yml`). Public production promotion remains **`NO-GO`** until remaining external gates (git commit/tag, remote CI Kotlin compilation, dependency audit, multi-browser matrix, optional host rebuild worker deployment, live Companion agent, and physical Android device testing using `docs/device-tests/PHYSICAL_DEVICE_ACCEPTANCE_TEMPLATE.md`) are completed.

@@ -116,11 +116,12 @@ describe('Phase 6 (P0-08): CI, Candidate & Public Release Safety', () => {
       );
     }
 
-    // Public release: NO main-push publish, NO --clobber overwrite, explicit manual confirmation default false, sha256sum -c
-    assert.equal(/refs\/heads\/main/.test(release), false);
+    // Public release (owner-confirmed auto-publish on main + stable tags): NO --clobber overwrite, sha256sum -c, cleanup always
     assert.equal(/--clobber/.test(release), false);
+    assert.match(release, /branches:\s*\n\s*-\s*main/);
     assert.match(release, /tags:\s*\n\s*-\s*'v\[0-9\]\*\.\[0-9\]\*\.\[0-9\]\*'\s*\n\s*-\s*'!v\*-\*'/);
     assert.match(release, /!contains\(github\.ref_name,\s*'-'\)/);
+    assert.match(release, /TAG="v\$\(node -p "require\('\.\/package\.json'\)\.version"\)"/);
     assert.match(release, /confirm_public_release:[\s\S]*?default:\s*false/);
     assert.match(release, /environment:\s*production-release/);
     assert.match(release, /sha256sum -c app-release\.apk\.sha256/);
