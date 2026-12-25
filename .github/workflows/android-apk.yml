@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag matching v<package.json version> (e.g., v1.42.2)'
+        description: 'Release tag matching v<package.json version> (e.g., v1.42.3)'
         type: string
         required: true
       confirm_public_release:
@@ -143,7 +143,11 @@ jobs:
           test -x "$APKSIGNER"
           VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK")"
           echo "$VERIFY_OUT"
-          CERT_SHA="$(echo "$VERIFY_OUT" | grep -m1 'Signer #1 certificate SHA-256 digest:' | awk '{print $NF}')"
+          CERT_SHA="$(printf '%s\n' "$VERIFY_OUT" | grep -Eim1 '^[[:space:]]*(Signer #[0-9]+|V[0-9]+(\.[0-9]+)? Signer( #[0-9]+)?):? certificate SHA-256 digest:[[:space:]]*[0-9a-f]{64}' | awk '{print $NF}' || true)"
+          if [[ -z "$CERT_SHA" ]]; then
+            echo "ERROR: Could not extract signer certificate SHA-256 digest from apksigner output."
+            exit 1
+          fi
           node scripts/verify-release-policy.mjs --actual-cert-sha256 "$CERT_SHA" --expected-cert-sha256 "${EXPECTED_CERT_SHA256:-}"
           mkdir -p release-assets
           cp "$APK" release-assets/app-release.apk

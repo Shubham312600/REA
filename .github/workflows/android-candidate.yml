@@ -111,7 +111,11 @@ jobs:
           test -x "$APKSIGNER"
           VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK")"
           echo "$VERIFY_OUT"
-          CERT_SHA="$(echo "$VERIFY_OUT" | grep -m1 'Signer #1 certificate SHA-256 digest:' | awk '{print $NF}')"
+          CERT_SHA="$(printf '%s\n' "$VERIFY_OUT" | grep -Eim1 '^[[:space:]]*(Signer #[0-9]+|V[0-9]+(\.[0-9]+)? Signer( #[0-9]+)?):? certificate SHA-256 digest:[[:space:]]*[0-9a-f]{64}' | awk '{print $NF}' || true)"
+          if [[ -z "$CERT_SHA" ]]; then
+            echo "ERROR: Could not extract signer certificate SHA-256 digest from apksigner output."
+            exit 1
+          fi
           node scripts/verify-release-policy.mjs --actual-cert-sha256 "$CERT_SHA" --expected-cert-sha256 "${EXPECTED_CERT_SHA256:-}"
           mkdir -p candidate-assets
           cp "$APK" candidate-assets/app-release.apk

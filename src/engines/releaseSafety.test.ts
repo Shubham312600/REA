@@ -127,5 +127,25 @@ describe('Phase 6 (P0-08): CI, Candidate & Public Release Safety', () => {
     assert.match(release, /sha256sum -c app-release\.apk\.sha256/);
     assert.match(release, /if:\s*always\(\)/);
     assert.match(release, /rm -f android\/app\/release-key\.jks android\/keystore\.properties/);
+
+    // Both signed workflows must parse both legacy "Signer #1" and modern "V2 Signer:" apksigner outputs
+    const apksignerCertRe = /^\s*(Signer #[0-9]+|V[0-9]+(\.[0-9]+)? Signer( #[0-9]+)?):? certificate SHA-256 digest:\s*([0-9a-f]{64})/im;
+    for (const [name, content] of [['android-candidate.yml', candidate], ['android-apk.yml', release]]) {
+      assert.equal(content.includes("grep -m1 'Signer #1 certificate SHA-256 digest:'"), false, `${name} must not hardcode legacy Signer #1 grep`);
+      assert.match(content, /V\[0-9\]\+\(\\\.\[0-9\]\+\)\? Signer/, `${name} must match modern V1/V2/V3 apksigner output`);
+    }
+    const sampleModern = [
+      'V2 Signer: certificate DN: CN=Shubham',
+      'V2 Signer: certificate SHA-256 digest: 3993fd7de0e9a1a5fa137557b1e3b7a6d56686c84c6802434ac8230f078f9e8f',
+      'V2 Signer: public key SHA-256 digest: cb7643cbcff2733561b3546f5b9434b38bfa9025172dcbb67758b9e08936ce6',
+    ].join('\n');
+    const sampleLegacy = [
+      'Signer #1 certificate DN: CN=Shubham',
+      'Signer #1 certificate SHA-256 digest: 3993fd7de0e9a1a5fa137557b1e3b7a6d56686c84c6802434ac8230f078f9e8f',
+      'Signer #1 public key SHA-256 digest: cb7643cbcff2733561b3546f5b9434b38bfa9025172dcbb67758b9e08936ce6',
+    ].join('\n');
+    assert.equal(apksignerCertRe.exec(sampleModern)?.[4], '3993fd7de0e9a1a5fa137557b1e3b7a6d56686c84c6802434ac8230f078f9e8f');
+    assert.equal(apksignerCertRe.exec(sampleLegacy)?.[4], '3993fd7de0e9a1a5fa137557b1e3b7a6d56686c84c6802434ac8230f078f9e8f');
+    assert.equal(apksignerCertRe.exec('V2 Signer: public key SHA-256 digest: cb7643cbcff2733561b3546f5b9434b38bfa9025172dcbb67758b9e08936ce6'), null);
   });
 });
