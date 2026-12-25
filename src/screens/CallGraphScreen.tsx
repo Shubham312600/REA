@@ -214,10 +214,20 @@ export function CallGraphScreen({
       }
       if (workerRef.current) {
         const w = workerRef.current;
-        w.onmessage = (event: MessageEvent<{ requestId: number; layout: CallGraphLayoutResult }>) => {
-          if (event.data.requestId === reqIdRef.current) {
+        w.onmessage = (
+          event: MessageEvent<{ requestId?: number; layout?: CallGraphLayoutResult; error?: string }>,
+        ) => {
+          if (event.data?.requestId !== reqIdRef.current) return;
+          if (event.data.layout) {
             setLayoutResult(event.data.layout);
+          } else {
+            setLayoutResult(computeDeterministicLayout(filteredGraph.nodes, filteredGraph.edges));
           }
+        };
+        w.onerror = () => {
+          w.terminate();
+          if (workerRef.current === w) workerRef.current = null;
+          setLayoutResult(computeDeterministicLayout(filteredGraph.nodes, filteredGraph.edges));
         };
         w.postMessage({ requestId, nodes: filteredGraph.nodes, edges: filteredGraph.edges });
         return;

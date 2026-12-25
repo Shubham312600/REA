@@ -30,8 +30,8 @@ describe('Part 16 Final Integration, Security & Performance', () => {
     assert.equal(SECURITY_POLICY.BROAD_STORAGE_PERMISSION_REQUIRED, false);
     assert.equal(SECURITY_POLICY.ACCESSIBILITY_WORKAROUND_ALLOWED, false);
     assert.equal(SECURITY_POLICY.ROOT_REQUIRED_FOR_STANDARD_MODE, false);
-    assert.equal(APP_BUILD_INFO.versionName, '1.21.0');
-    assert.equal(APP_BUILD_INFO.versionCode, 24);
+    assert.equal(APP_BUILD_INFO.versionName, '1.22.0');
+    assert.equal(APP_BUILD_INFO.versionCode, 25);
 
     const limits = createSecurityLimitsFromPreset('STANDARD');
     const badPaths = [
@@ -163,10 +163,21 @@ describe('Part 16 Final Integration, Security & Performance', () => {
 
   it('reports capabilities and permission audits truthfully', () => {
     const caps = inspectCapabilities();
+    assert.ok(caps.length >= 16);
+    for (const c of caps) {
+      assert.ok(c.readinessStatus, `Missing readinessStatus for ${c.id}`);
+      assert.ok(c.platform && c.platform.length > 0, `Missing platform for ${c.id}`);
+      assert.ok(c.limitations && c.limitations.length > 0, `Missing limitations for ${c.id}`);
+      assert.ok(c.evidence && c.evidence.length > 0, `Missing evidence for ${c.id}`);
+    }
     assert.equal(caps.find((c) => c.id === 'cap_rebuild_sign_pipeline')?.status, 'UNAVAILABLE');
+    assert.equal(caps.find((c) => c.id === 'cap_rebuild_sign_pipeline')?.readinessStatus, 'BLOCKED_BY_PLATFORM');
     assert.equal(caps.find((c) => c.id === 'cap_actual_preview')?.status, 'UNAVAILABLE');
+    assert.equal(caps.find((c) => c.id === 'cap_actual_preview')?.readinessStatus, 'BLOCKED_BY_PLATFORM');
     assert.equal(caps.find((c) => c.id === 'cap_optional_root')?.status, 'NOT_REQUIRED');
+    assert.equal(caps.find((c) => c.id === 'cap_optional_root')?.readinessStatus, 'DISABLED_SECURITY');
     assert.equal(caps.find((c) => c.id === 'cap_advanced_inspection')?.status, 'READY');
+    assert.equal(caps.find((c) => c.id === 'cap_runtime_instrumentation')?.readinessStatus, 'IMPLEMENTED_LIMITED');
 
     const perms = inspectPermissionAudit();
     assert.ok(perms.length >= 6);

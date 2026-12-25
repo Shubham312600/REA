@@ -217,12 +217,25 @@ export type CapabilityStatus =
   | 'ISOLATED'
   | 'UNAVAILABLE';
 
+export type CapabilityReadinessStatus =
+  | 'READY_TESTED'
+  | 'IMPLEMENTED_LIMITED'
+  | 'PARTIAL'
+  | 'UI_ONLY'
+  | 'BLOCKED_BY_PLATFORM'
+  | 'DISABLED_SECURITY'
+  | 'NOT_IMPLEMENTED';
+
 export interface CapabilityItem {
   id: string;
   title: string;
   summary: string;
   category: CapabilityCategory;
   status: CapabilityStatus;
+  readinessStatus?: CapabilityReadinessStatus;
+  platform?: string;
+  limitations?: string;
+  evidence?: string;
 }
 
 export interface PermissionAuditRecord {
