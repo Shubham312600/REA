@@ -1,6 +1,6 @@
-# Batch 8 — Final Implementation & Delivery Report (`v1.32.0`, `versionCode: 38`)
+# Batch 8 — Final Implementation & Delivery Report (`v1.32.1`, `versionCode: 39`)
 
-> **Truthfulness Notice:** This report reflects verified repository state and container test evidence as of `v1.32.0` (`versionCode: 38`). No local `.git` repository, JDK, Android SDK, `adb`, Gradle, physical Android device, or deployed rebuild server exists in this container.
+> **Truthfulness Notice:** This report reflects verified repository state and container test evidence as of `v1.32.1` (`versionCode: 39`). No local `.git` repository, JDK, Android SDK, `adb`, Gradle, physical Android device, or deployed rebuild server exists in this container.
 
 ## 1. Feature-by-Feature Delivery Matrix
 
@@ -32,7 +32,7 @@
 | Batch 0–5 | `1.24.0` → `1.29.0` (`30` → `35`) | Foundation, intake/integrity, compare, security/SARIF, reliability, Testing Lab & crash diagnostics |
 | Batch 6 | `1.30.0` (`36`) | Route code-splitting, accessibility polish, documentation & release readiness tests |
 | Batch 7 | `1.31.0` (`37`) | 6 Kotlin Capacitor plugins, idempotent CI injector, expanded bridge allowlist & provider handshake |
-| **Batch 8** | **`1.32.0` (`38`)** | **Host rebuild client contract + spec, Settings privacy & help, release checklist & final delivery report** |
+| **Batch 8** | **`1.32.0` → `1.32.1` (`38` → `39`)** | **Host rebuild client contract + spec, Settings privacy & help, release checklist, final delivery report & AGP 9 built-in Kotlin/`compileSdk` CI fix** |
 
 ## 3. Owner-Side Next Steps Outside This Container
 

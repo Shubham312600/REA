@@ -1,6 +1,6 @@
 # Architecture — REA / APK Inspector Studio
 
-> **Truthfulness Notice:** This document reflects the live repository architecture (`1.32.0`, `versionCode: 38`). Batches 0–6 and Batch 8 polish run statically in-browser; Batch 7 stages reproducible Kotlin Capacitor plugins under `native/android/plugins/` with CI injection (`scripts/inject-android-plugins.mjs`) and a TypeScript provider handshake (`src/core/providers/*`). Physical Android device testing, Kotlin CI compilation, and optional external host rebuild service deployment remain pending.
+> **Truthfulness Notice:** This document reflects the live repository architecture (`1.32.1`, `versionCode: 39`). Batches 0–6 and Batch 8 polish run statically in-browser; Batch 7 stages reproducible Kotlin Capacitor plugins under `native/android/plugins/` with CI injection (`scripts/inject-android-plugins.mjs`, AGP 9 built-in Kotlin compatible) and a TypeScript provider handshake (`src/core/providers/*`). Physical Android device testing, Kotlin CI compilation, and optional external host rebuild service deployment remain pending.
 
 ## 1. Current Architecture Summary
 

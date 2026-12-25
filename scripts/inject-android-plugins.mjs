@@ -35,9 +35,34 @@ export function detectJavaVersion(appGradleText, capacitorBuildGradleText = '') 
   return '17';
 }
 
+export function detectAgpMajorVersion(rootGradleText = '') {
+  const match = /com\.android\.tools\.build:gradle:(\d+)/.exec(rootGradleText);
+  if (match) {
+    return Number(match[1]);
+  }
+  return 8;
+}
+
+export function detectCompileSdkVersion(variablesGradleText = '', appGradleText = '') {
+  const varMatch = /compileSdkVersion\s*=\s*(\d+)/.exec(variablesGradleText);
+  if (varMatch) {
+    return varMatch[1];
+  }
+  const appMatch = /compileSdk(?:Version)?\s*(?:=\s*)?(\d+)/.exec(appGradleText);
+  if (appMatch) {
+    return appMatch[1];
+  }
+  return null;
+}
+
 export function patchRootBuildGradle(content) {
   if (content.includes(GRADLE_MARKER) || content.includes('kotlin-gradle-plugin')) {
     return content;
+  }
+  const agpMajor = detectAgpMajorVersion(content);
+  if (agpMajor >= 9) {
+    // AGP 9+ bundles Kotlin support natively; adding kotlin-gradle-plugin conflicts with it.
+    return `${content.trimEnd()}\n\n${GRADLE_MARKER}: AGP ${agpMajor} provides built-in Kotlin support\n`;
   }
   const depsPattern = /(buildscript\s*\{[\s\S]*?dependencies\s*\{)/;
   if (!depsPattern.test(content)) {
@@ -49,8 +74,43 @@ export function patchRootBuildGradle(content) {
   );
 }
 
-export function patchAppBuildGradle(content, javaVersion = '17') {
+export function patchAppBuildGradle(content, javaVersion = '17', options = {}) {
+  const agpMajor = typeof options.agpMajor === 'number' ? options.agpMajor : 8;
+  const compileSdkVersion = options.compileSdkVersion ?? null;
   let updated = content;
+
+  if (agpMajor >= 9) {
+    // AGP 9+ includes built-in Kotlin; legacy kotlin-android plugin breaks the build.
+    updated = updated.replace(/^\s*apply\s+plugin:\s*['"](?:kotlin-android|org\.jetbrains\.kotlin\.android)['"]\s*\r?\n/gm, '');
+
+    if (compileSdkVersion) {
+      const extCompileSdkPattern = /(compileSdk\s*=\s*|compileSdk\s+)rootProject\.ext\.compileSdkVersion/;
+      if (extCompileSdkPattern.test(updated)) {
+        updated = updated.replace(extCompileSdkPattern, `compileSdk = ${compileSdkVersion}`);
+      } else if (!/compileSdk(?:Version)?\s*(?:=\s*)?\d+/.test(updated)) {
+        const androidBlockPattern = /(android\s*\{)/;
+        if (!androidBlockPattern.test(updated)) {
+          throw new Error('Could not locate android block in android/app/build.gradle.');
+        }
+        updated = updated.replace(androidBlockPattern, `$1\n    compileSdk = ${compileSdkVersion}`);
+      }
+    }
+
+    if (!updated.includes(GRADLE_MARKER)) {
+      updated += `
+
+${GRADLE_MARKER}
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_${javaVersion})
+    }
+}
+`;
+    }
+    return updated;
+  }
+
+  // Legacy AGP 8.x path
   if (!updated.includes('kotlin-android') && !updated.includes('org.jetbrains.kotlin.android')) {
     const appPluginPattern = /(apply\s+plugin:\s*['"]com\.android\.application['"])/;
     if (!appPluginPattern.test(updated)) {
@@ -208,15 +268,24 @@ export function injectAndroidPlugins(repoRoot = process.cwd()) {
   const rootGradlePath = join(androidDir, 'build.gradle');
   const appGradlePath = join(appDir, 'build.gradle');
   const capBuildGradlePath = join(appDir, 'capacitor.build.gradle');
+  const variablesGradlePath = join(androidDir, 'variables.gradle');
   const rootGradle = readFileSync(rootGradlePath, 'utf8');
+  const agpMajor = detectAgpMajorVersion(rootGradle);
   writeFileSync(rootGradlePath, patchRootBuildGradle(rootGradle));
 
   const appGradle = readFileSync(appGradlePath, 'utf8');
   const capGradle = existsSync(capBuildGradlePath)
     ? readFileSync(capBuildGradlePath, 'utf8')
     : '';
+  const variablesGradle = existsSync(variablesGradlePath)
+    ? readFileSync(variablesGradlePath, 'utf8')
+    : '';
   const javaVersion = detectJavaVersion(appGradle, capGradle);
-  writeFileSync(appGradlePath, patchAppBuildGradle(appGradle, javaVersion));
+  const compileSdkVersion = detectCompileSdkVersion(variablesGradle, appGradle);
+  writeFileSync(
+    appGradlePath,
+    patchAppBuildGradle(appGradle, javaVersion, { agpMajor, compileSdkVersion }),
+  );
 
   // Register plugins inside MainActivity
   const mainJavaPath = join(appDir, 'src', 'main', 'java', packagePath, 'MainActivity.java');

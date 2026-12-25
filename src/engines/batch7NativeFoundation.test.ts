@@ -179,6 +179,86 @@ describe('Batch 7: Native Android Capacitor Foundation & CI Injection', () => {
     }
   });
 
+  it('inject-android-plugins.mjs uses built-in Kotlin and explicit compileSdk on AGP 9+ (Capacitor 9.1.1)', async () => {
+    const mod = (await import('../../scripts/inject-android-plugins.mjs')) as {
+      injectAndroidPlugins: (repoRoot: string) => {
+        copiedFiles: string[];
+        javaVersion: string;
+        destPluginsDir: string;
+      };
+    };
+
+    const tempRoot = mkdtempSync(join(tmpdir(), 'rea-cap9-inject-'));
+    try {
+      const realPluginsDir = join(process.cwd(), 'native', 'android', 'plugins');
+      const tempPluginsSrc = join(tempRoot, 'native', 'android', 'plugins');
+      mkdirSync(tempPluginsSrc, { recursive: true });
+      for (const file of readdirSync(realPluginsDir)) {
+        writeFileSync(join(tempPluginsSrc, file), readFileSync(join(realPluginsDir, file), 'utf8'));
+      }
+
+      const pkgDir = join(
+        tempRoot,
+        'android',
+        'app',
+        'src',
+        'main',
+        'java',
+        'com',
+        'aistudio',
+        'apkinspector',
+        'vkmqtr',
+      );
+      mkdirSync(pkgDir, { recursive: true });
+      writeFileSync(
+        join(tempRoot, 'android', 'build.gradle'),
+        `buildscript {\n    dependencies {\n        classpath 'com.android.tools.build:gradle:9.4.1'\n    }\n}\napply from: "variables.gradle"\n`,
+      );
+      writeFileSync(
+        join(tempRoot, 'android', 'variables.gradle'),
+        `ext {\n    minSdkVersion = 26\n    compileSdkVersion = 37\n    targetSdkVersion = 37\n}\n`,
+      );
+      writeFileSync(
+        join(tempRoot, 'android', 'app', 'capacitor.build.gradle'),
+        `android {\n  compileOptions {\n      sourceCompatibility JavaVersion.VERSION_21\n      targetCompatibility JavaVersion.VERSION_21\n  }\n}\n`,
+      );
+      writeFileSync(
+        join(tempRoot, 'android', 'app', 'build.gradle'),
+        `apply plugin: 'com.android.application'\nandroid {\n    namespace = "com.aistudio.apkinspector.vkmqtr"\n    compileSdk = rootProject.ext.compileSdkVersion\n    defaultConfig {\n        applicationId "com.aistudio.apkinspector.vkmqtr"\n    }\n}\napply from: 'capacitor.build.gradle'\n`,
+      );
+      writeFileSync(
+        join(pkgDir, 'MainActivity.java'),
+        `package com.aistudio.apkinspector.vkmqtr;\n\nimport android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;\n\npublic class MainActivity extends BridgeActivity {\n    @Override\n    protected void onCreate(Bundle savedInstanceState) {\n        super.onCreate(savedInstanceState);\n    }\n}\n`,
+      );
+      writeFileSync(
+        join(tempRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
+        `<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <application android:label="APK Inspector Studio">\n    </application>\n</manifest>\n`,
+      );
+
+      const first = mod.injectAndroidPlugins(tempRoot);
+      const snapRoot = readFileSync(join(tempRoot, 'android', 'build.gradle'), 'utf8');
+      const snapApp = readFileSync(join(tempRoot, 'android', 'app', 'build.gradle'), 'utf8');
+
+      // Re-run to verify idempotency
+      mod.injectAndroidPlugins(tempRoot);
+      assert.equal(readFileSync(join(tempRoot, 'android', 'build.gradle'), 'utf8'), snapRoot);
+      assert.equal(readFileSync(join(tempRoot, 'android', 'app', 'build.gradle'), 'utf8'), snapApp);
+
+      assert.equal(first.copiedFiles.length, 6);
+      assert.equal(first.javaVersion, '21');
+      assert.equal(snapRoot.includes('kotlin-gradle-plugin'), false);
+      assert.equal(snapApp.includes('kotlin-android'), false);
+      assert.equal(snapApp.includes('kotlinOptions'), false);
+      assert.match(snapApp, /compileSdk\s*=\s*37/);
+      assert.match(snapApp, /compilerOptions\s*\{/);
+      assert.match(snapApp, /JvmTarget\.JVM_21/);
+      // Must not append a duplicate android { } block
+      assert.equal((snapApp.match(/\bandroid\s*\{/g) ?? []).length, 1);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it('enforces strict security hygiene across all Kotlin Capacitor plugin sources', () => {
     const dir = join(process.cwd(), 'native', 'android', 'plugins');
     const files = readdirSync(dir).filter((f) => f.endsWith('.kt'));

@@ -1,21 +1,20 @@
-# REA v1.32.0 — Final Polish, Host Rebuild Contract & Delivery Report (Batch 8)
+# REA v1.32.1 — Android AGP 9 Build Fix & Final Release
 
-Completes the final planned batch (`Batches 0–8`) by adding the optional isolated host rebuild client contract and specification, user-facing Privacy & Data Handling and Help & Troubleshooting sections in Settings, an updated production release checklist, and the final honest Master Plan delivery report.
+Fixes the Android CI debug APK build failure on Capacitor 9.1.1 (AGP 9.4.1 / Gradle 9.8.2) by updating `scripts/inject-android-plugins.mjs` for built-in Kotlin support and explicit `compileSdk` resolution.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.32.0`
-- **Version code:** `38`
-- **Release tag:** `v1.32.0`
+- **App version:** `1.32.1`
+- **Version code:** `39`
+- **Release tag:** `v1.32.1`
 - **APK:** Signed release build (`app-release.apk`, produced by CI when signing secrets are configured)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or run the web workstation locally.
 
-## What's New in Batch 8 (Final Batch)
-- **Isolated Host Rebuild Client Contract (`src/engines/hostRebuildClient.ts` & `docs/HOST_REBUILD_SERVICE_SPEC.md`):** Fail-closed HTTP client adapter implementing `RebuildToolchainAdapter` for an optional user-hosted build service (HTTPS or loopback-only HTTP, no embedded credentials, strict payload caps, explicit timeouts, signing-profile secret hygiene, ephemeral token redaction, and zero silent fallback).
-- **Settings Privacy & Help (`src/screens/SettingsScreen.tsx`):** Added concise **Privacy & Data Handling** summary (local-only storage, zero background telemetry, automatic redaction, immutable originals) and collapsible **Help & Troubleshooting** guidance.
-- **Updated Release Checklist & Final Delivery Report:** Updated `docs/RELEASE_CHECKLIST.md` to `1.32.0` (`versionCode: 38`) and added `docs/implementation/BATCH_8_FINAL_DELIVERY_REPORT.md` documenting exact verified status vs remaining owner-side hardware/CI tasks.
+## What's Fixed in v1.32.1
+- **AGP 9.4.1 / Capacitor 9.1.1 Compatibility (`scripts/inject-android-plugins.mjs`):** Uses AGP 9's built-in Kotlin instead of injecting legacy `kotlin-gradle-plugin` / `kotlin-android` / removed `android.kotlinOptions`, uses the top-level `kotlin { compilerOptions { jvmTarget.set(...) } }` DSL, and explicitly writes `compileSdk` from `android/variables.gradle` into `android/app/build.gradle`.
+- **Previously Included (Batch 8, `1.32.0`):** Isolated host rebuild client contract and spec (`src/engines/hostRebuildClient.ts`, `docs/HOST_REBUILD_SERVICE_SPEC.md`), Privacy & Data Handling and Help & Troubleshooting in Settings, updated release checklist, and final delivery report.
 
 ## Previously Included (Batches 0–7)
 - Offline-first static inspection (`.apk`/`.apks`/`.xapk`), ZIP integrity audit, binary XML/ARSC/DEX/Smali decoding, Code Explorer, Call Graph, Code Editor, Live Update planning, APK Compare & duplicate detection, ELF/Network/SQLite/SARIF 2.1.0 security tooling, Testing Lab (14 `TEST_FIXTURE` checks), crash diagnostics, code-split lazy loading, keyboard accessibility, and 6 staged native Kotlin Capacitor plugins with idempotent CI injection and TypeScript startup handshake.

@@ -1,18 +1,18 @@
-# Production Release Checklist — APK Inspector Studio / REA (`1.32.0`, `versionCode: 38`)
+# Production Release Checklist — APK Inspector Studio / REA (`1.32.1`, `versionCode: 39`)
 
 **Decision Rule:** Public production promotion decision remains **`NO-GO`** until every unchecked external/device gate below has verified evidence.
 
 ## Gate A — Repository Integrity
 - [ ] Release branch created from intended `main` commit *(BLOCKED in container: no `.git` repository present; commit/tag from owner workstation)*
 - [ ] Working tree and commit SHA recorded *(BLOCKED in container: no `.git` repository present)*
-- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`1.32.0` / `versionCode: 38`)
+- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`1.32.1` / `versionCode: 39`)
 - [x] Lockfile present (`package-lock.json` / `bun.lock`)
 - [x] No secrets, private keys, or test credentials in source (`src/`, `native/android/plugins/`, and `index.html` scanned)
 
 ## Gate B — Engineering Quality
 - [x] `npm run typecheck` passes (`tsc --noEmit`, 0 errors)
 - [x] `npm run lint` passes (`tsc --noEmit`, 0 errors)
-- [x] Unit & integration tests pass (`npm run test` — **104/104** across **21 suites**)
+- [x] Unit & integration tests pass (`npm run test` — **105/105** across **21 suites**)
 - [x] Browser smoke tests pass in headless Chromium (`1440×900` & `390×844`, 0 console errors/warnings)
 - [x] Production build passes (`npm run build` / `vite build`, code-split lazy routes, `sourcemap: false`)
 - [x] Idempotent Android plugin injection script (`scripts/inject-android-plugins.mjs`) verified via temp-dir test
@@ -53,4 +53,4 @@
 3. IndexedDB schemas remain backward-compatible so existing browser-local project data remains readable without destructive migration.
 
 ## Current Release Decision: **`NO-GO`** (Browser Workstation Complete & Verified; External CI / Device Gates Pending)
-All in-container Batches 0–8 deliverables, tests, build checks, security scans, and Chromium smoke checks pass for **`1.32.0` (`versionCode: 38`)**. Public production promotion remains **`NO-GO`** until the unchecked external gates above (git commit/tag, remote CI Kotlin compilation, dependency audit, multi-browser matrix, and physical Android device testing) are completed.
+All in-container Batches 0–8 deliverables, tests, build checks, security scans, and Chromium smoke checks pass for **`1.32.1` (`versionCode: 39`)**. Public production promotion remains **`NO-GO`** until the unchecked external gates above (git commit/tag, remote CI Kotlin compilation, dependency audit, multi-browser matrix, and physical Android device testing) are completed.
