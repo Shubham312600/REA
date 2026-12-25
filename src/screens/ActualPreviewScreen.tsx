@@ -1,0 +1,521 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Code2,
+  Eye,
+  FileImage,
+  Info,
+  Layers,
+  Lock,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type { CompatibilityCheckItem, CompatibilityReport, RuntimeScreenshotRecord } from '../core/models';
+import { formatByteSize, formatTimestamp } from '../core/format';
+import { localStore } from '../core/storage';
+import { readApkSigningInfo } from '../engines/binaryXmlDecoder';
+import { buildCompatibilityReport } from '../engines/previewEngine';
+import { useAppState } from '../state/AppStateContext';
+import {
+  EmptyState,
+  SectionHeader,
+  StatusChip,
+  SubScreenTopBar,
+} from '../components/WorkstationUI';
+
+function checkTone(status: CompatibilityCheckItem['status']): 'ready' | 'caution' | 'error' | 'info' {
+  switch (status) {
+    case 'PASS':
+      return 'ready';
+    case 'WARN':
+      return 'caution';
+    case 'BLOCKING':
+      return 'error';
+    case 'INFO':
+      return 'info';
+  }
+}
+
+const STRATEGY_B_OPTIONS = [
+  {
+    name: 'VirtualApp',
+    verdict: 'Not Embedded',
+    tone: 'error' as const,
+    detail:
+      'Relies on private binder/process virtualization hooks with strict Android 14–16 compatibility and license/play-policy risks.',
+  },
+  {
+    name: 'BlackBox / SandVXposed',
+    verdict: 'Not Embedded',
+    tone: 'error' as const,
+    detail:
+      'Hook-based user-space containers are unsupported on unprivileged Android hosts and unavailable inside web browsers.',
+  },
+  {
+    name: 'AVF / pKVM Microdroid',
+    verdict: 'OS-Restricted',
+    tone: 'caution' as const,
+    detail:
+      'Android Virtualization Framework requires hardware-backed pKVM and privileged OS permissions unavailable to standard apps or browsers.',
+  },
+];
+
+export function ActualPreviewScreen({ projectId }: { projectId: string }) {
+  const { projects, navigate, goBack, showSnackbar, recordActivity } = useAppState();
+  const project = projects.find((p) => p.id === projectId) ?? null;
+
+  const [report, setReport] = useState<CompatibilityReport | null>(null);
+  const [signingInfo, setSigningInfo] = useState<{ schemeLabel: string | null; certSha256: string | null }>({
+    schemeLabel: null,
+    certSha256: null,
+  });
+  const [screenshots, setScreenshots] = useState<RuntimeScreenshotRecord[]>([]);
+  const [feasibilityOpen, setFeasibilityOpen] = useState(false);
+  const [lightboxShot, setLightboxShot] = useState<RuntimeScreenshotRecord | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!project) return;
+    let active = true;
+    Promise.all([
+      localStore.getExtractionReport(projectId),
+      localStore.getProjectArchive(projectId),
+      localStore.getScreenshots(projectId),
+    ]).then(async ([extraction, archive, shots]) => {
+      if (!active) return;
+      const baseReport = buildCompatibilityReport(project, extraction ?? null);
+      let sig = { schemeLabel: null as string | null, certSha256: null as string | null };
+      if (archive) {
+        sig = await readApkSigningInfo(archive);
+      }
+      if (!active) return;
+      setSigningInfo(sig);
+      setReport({
+        ...baseReport,
+        signingSchemeLabel: sig.schemeLabel,
+        signingCertSha256: sig.certSha256,
+      });
+      setScreenshots(shots);
+    });
+    return () => {
+      active = false;
+    };
+  }, [project, projectId]);
+
+  const handleAttachScreenshot = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showSnackbar('Please select a valid image file (PNG, JPEG, WebP).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      const record: RuntimeScreenshotRecord = {
+        id: `shot_${Date.now().toString(36)}`,
+        projectId,
+        fileName: file.name,
+        mimeType: file.type,
+        byteSize: file.size,
+        capturedAtEpochMs: Date.now(),
+        sourceLabel: 'User Attached',
+        dataUrl,
+      };
+      const next = [record, ...screenshots];
+      setScreenshots(next);
+      await localStore.saveScreenshots(projectId, next);
+      recordActivity('Screenshot Attached', `Attached runtime screenshot "${file.name}" to "${project?.name ?? projectId}".`);
+      showSnackbar(`Attached "${file.name}".`);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleDeleteScreenshot = async (shotId: string) => {
+    const next = screenshots.filter((s) => s.id !== shotId);
+    setScreenshots(next);
+    await localStore.saveScreenshots(projectId, next);
+    if (lightboxShot?.id === shotId) setLightboxShot(null);
+    showSnackbar('Screenshot removed.');
+  };
+
+  if (!project) {
+    return (
+      <div className="min-h-full bg-canvas">
+        <SubScreenTopBar title="Actual App Preview" onBack={goBack} />
+        <div className="p-4">
+          <EmptyState
+            icon={<Smartphone className="h-7 w-7" />}
+            title="Project not found"
+            body="Return to Projects and select an imported APK."
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-full bg-canvas flex flex-col">
+      <SubScreenTopBar
+        title="Actual App Preview"
+        subtitle={project.packageNameHint ?? project.name}
+        onBack={goBack}
+      />
+
+      <div className="flex-1 overflow-y-auto p-4 pb-24 max-w-5xl w-full mx-auto flex flex-col gap-4">
+        {/* Truthfulness Notice */}
+        <div className="rounded-xl border border-caution/35 bg-surface-container p-3.5 flex items-start gap-2.5">
+          <ShieldAlert className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
+          <div className="text-xs text-ink-secondary leading-relaxed">
+            <span className="font-semibold text-ink-primary">Browser Sandbox Boundary:</span>{' '}
+            This web edition cannot invoke Android <code className="font-mono-code text-ink-primary">PackageInstaller</code>{' '}
+            or execute APK bytecode natively. Pre-launch compatibility checks, signing digest verification, and
+            user-attached runtime screenshots work offline directly in your browser.
+          </div>
+        </div>
+
+        {/* Execution Strategy Cards */}
+        <SectionHeader title="Execution Strategies" icon={<Layers className="h-4.5 w-4.5" />} />
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* Strategy A */}
+          <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-display text-sm font-semibold text-ink-primary">Strategy A: OS Install</span>
+              <StatusChip label="UNAVAILABLE" tone="error" />
+            </div>
+            <p className="text-xs text-ink-secondary flex-1">
+              User-confirmed native <code className="font-mono-code">PackageInstaller</code> session. Requires
+              Android OS hardware runtime; unavailable in web browsers.
+            </p>
+            <button
+              type="button"
+              disabled
+              className="mt-1 h-9 rounded-lg border border-outline-variant text-xs font-medium text-ink-secondary opacity-50 flex items-center justify-center gap-1.5 cursor-not-allowed"
+            >
+              <Lock className="h-3.5 w-3.5" /> Unavailable in Browser
+            </button>
+          </div>
+
+          {/* Strategy B */}
+          <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-display text-sm font-semibold text-ink-primary">Strategy B: Virtual Env</span>
+              <StatusChip label="GATED" tone="caution" />
+            </div>
+            <p className="text-xs text-ink-secondary flex-1">
+              In-app virtualization/container engines are not embedded due to security, binder hook fragility, and
+              Android sandbox restrictions.
+            </p>
+            <button
+              type="button"
+              onClick={() => setFeasibilityOpen(true)}
+              className="mt-1 h-9 rounded-lg bg-surface-container border border-outline-variant text-xs font-medium text-ink-primary hover:border-primary/40 flex items-center justify-center gap-1.5"
+            >
+              <Info className="h-3.5 w-3.5" /> View Feasibility Gate
+            </button>
+          </div>
+
+          {/* Strategy C */}
+          <div className="rounded-xl border border-primary/40 bg-surface-low p-4 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-display text-sm font-semibold text-ink-primary">Strategy C: Static Fallback</span>
+              <StatusChip label="READY" tone="ready" />
+            </div>
+            <p className="text-xs text-ink-secondary flex-1">
+              Recommended safe path: inspect reconstructed UI layouts, decoded XML, DEX Smali/Java-like code, and
+              self-test runtime probes without executing untrusted code.
+            </p>
+            <button
+              type="button"
+              onClick={() => navigate({ name: 'preview', projectId })}
+              className="mt-1 h-9 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 flex items-center justify-center gap-1.5"
+            >
+              <Eye className="h-3.5 w-3.5" /> Open Reconstructed Preview
+            </button>
+          </div>
+        </div>
+
+        {/* Live Update Readiness (Part 13) */}
+        <div className="rounded-xl border border-info/35 bg-surface-low p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-display text-sm font-semibold text-ink-primary">Live Update Engine (Part 13)</span>
+              <StatusChip label="IMPORTED PACKAGE • REBUILD REQ" tone="info" />
+            </div>
+            <p className="text-xs text-ink-secondary mt-0.5">
+              This imported APK is not a paired debuggable self-test target. Hot-patching is disabled; working-copy edits
+              can refresh Reconstructed Preview only or be prepared for Part 14 rebuild/reinstall.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate({ name: 'live_update', projectId, initialTarget: 'IMPORTED_RELEASE_APK' })}
+            className="h-9 px-3 rounded-lg border border-info/45 bg-info-container text-xs font-semibold text-info hover:opacity-90 flex items-center justify-center gap-1.5 shrink-0"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Open Live Update Plan
+          </button>
+        </div>
+
+        {/* Pre-Launch Compatibility Checks */}
+        <SectionHeader
+          title="Pre-Launch Compatibility Checks"
+          icon={<ShieldCheck className="h-4.5 w-4.5" />}
+        />
+        {report && (
+          <div className="rounded-xl border border-outline-variant bg-surface-low divide-y divide-outline-variant/60">
+            {report.checks.map((chk) => (
+              <div key={chk.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-medium text-ink-primary">{chk.label}</span>
+                    <StatusChip label={chk.status} tone={checkTone(chk.status)} />
+                  </div>
+                  <p className="text-xs text-ink-secondary mt-0.5">{chk.detail}</p>
+                </div>
+                <div className="text-xs font-mono-code text-ink-primary shrink-0">{chk.value}</div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Signing Certificate & Permissions */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
+            <div className="flex items-center gap-2 text-sm font-display font-semibold text-ink-primary">
+              <CheckCircle2 className="h-4 w-4 text-primary" />
+              <span>APK Signing Certificate</span>
+            </div>
+            {signingInfo.schemeLabel ? (
+              <>
+                <div className="text-xs text-ink-secondary">
+                  Scheme: <span className="font-mono-code text-ink-primary">{signingInfo.schemeLabel}</span>
+                </div>
+                <div className="text-[11px] font-mono-code text-ink-primary bg-surface-container rounded-lg p-2 break-all">
+                  {signingInfo.certSha256 ?? 'Signature block found; certificate digest unavailable.'}
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-ink-secondary">
+                No APK Signature Block v2/v3 detected in the stored archive bytes (may use v1 JAR signing or split container).
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-display font-semibold text-ink-primary">
+                <AlertTriangle className="h-4 w-4 text-caution" />
+                <span>Declared Permissions</span>
+              </div>
+              <StatusChip label={`${report?.requestedPermissions.length ?? 0}`} tone="secondary" />
+            </div>
+            {!report || report.requestedPermissions.length === 0 ? (
+              <p className="text-xs text-ink-secondary">
+                No manifest permissions parsed yet. Run artifact extraction in Project Details to decode AndroidManifest.xml.
+              </p>
+            ) : (
+              <div className="max-h-36 overflow-y-auto flex flex-col gap-1">
+                {report.requestedPermissions.map((perm) => (
+                  <div
+                    key={perm}
+                    className="text-[11px] font-mono-code text-ink-secondary bg-surface-container rounded px-2 py-1 truncate"
+                  >
+                    {perm}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Runtime Screenshots */}
+        <SectionHeader
+          title={`Attached Runtime Screenshots (${screenshots.length})`}
+          icon={<FileImage className="h-4.5 w-4.5" />}
+          trailing={
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="h-8 px-3 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 flex items-center gap-1.5"
+            >
+              <Upload className="h-3.5 w-3.5" /> Attach Screenshot
+            </button>
+          }
+        />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleAttachScreenshot}
+          className="hidden"
+        />
+
+        {screenshots.length === 0 ? (
+          <EmptyState
+            icon={<FileImage className="h-6 w-6" />}
+            title="No runtime screenshots attached"
+            body="Attach device screenshots captured externally to keep visual evidence alongside this project's static inspection."
+            action={
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full h-10 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 flex items-center justify-center gap-1.5"
+              >
+                <Upload className="h-4 w-4" /> Select Image File
+              </button>
+            }
+          />
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+            {screenshots.map((shot) => (
+              <div
+                key={shot.id}
+                className="rounded-xl border border-outline-variant bg-surface-low overflow-hidden flex flex-col"
+              >
+                <button
+                  type="button"
+                  onClick={() => setLightboxShot(shot)}
+                  className="aspect-[9/16] bg-surface-container overflow-hidden"
+                >
+                  <img
+                    src={shot.dataUrl}
+                    alt={shot.fileName}
+                    className="w-full h-full object-cover hover:scale-105 transition-transform"
+                  />
+                </button>
+                <div className="p-2 flex items-center justify-between gap-1.5">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-medium text-ink-primary truncate">{shot.fileName}</div>
+                    <div className="text-[10px] font-mono-code text-ink-secondary">
+                      {formatByteSize(shot.byteSize)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteScreenshot(shot.id)}
+                    aria-label="Delete screenshot"
+                    className="p-1.5 rounded-lg text-ink-secondary hover:text-error hover:bg-error-container/30 shrink-0"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Quick Links */}
+        <div className="flex flex-wrap gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => navigate({ name: 'preview', projectId })}
+            className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5"
+          >
+            <Eye className="h-3.5 w-3.5 text-primary" /> Reconstructed Preview
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate({ name: 'explorer', projectId })}
+            className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5"
+          >
+            <Code2 className="h-3.5 w-3.5 text-primary" /> Code Explorer
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate({ name: 'runtime_monitor', projectId })}
+            className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5"
+          >
+            <Activity className="h-3.5 w-3.5 text-primary" /> Runtime Monitor
+          </button>
+        </div>
+      </div>
+
+      {/* Strategy B Feasibility Gate Modal */}
+      {feasibilityOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-lg font-semibold text-ink-primary">
+                Strategy B Feasibility Gate
+              </h3>
+              <button
+                type="button"
+                onClick={() => setFeasibilityOpen(false)}
+                className="p-1.5 rounded-lg text-ink-secondary hover:text-ink-primary"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-ink-secondary">
+              APK Inspector Studio explicitly blocks unverified in-app virtualization engines. Below is the engineering
+              assessment for each evaluated runtime isolation option:
+            </p>
+            <div className="flex flex-col gap-2">
+              {STRATEGY_B_OPTIONS.map((opt) => (
+                <div
+                  key={opt.name}
+                  className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-ink-primary">{opt.name}</span>
+                    <StatusChip label={opt.verdict} tone={opt.tone} />
+                  </div>
+                  <p className="text-xs text-ink-secondary">{opt.detail}</p>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setFeasibilityOpen(false)}
+                className="px-4 py-2 rounded-lg bg-primary text-on-primary text-xs font-semibold"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Screenshot Lightbox */}
+      {lightboxShot && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setLightboxShot(null)}
+        >
+          <div
+            className="max-w-2xl max-h-[90vh] flex flex-col gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 text-white">
+              <div className="text-xs font-mono-code truncate">
+                {lightboxShot.fileName} • {formatTimestamp(lightboxShot.capturedAtEpochMs)}
+              </div>
+              <button
+                type="button"
+                onClick={() => setLightboxShot(null)}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <img
+              src={lightboxShot.dataUrl}
+              alt={lightboxShot.fileName}
+              className="max-h-[82vh] w-auto rounded-xl border border-white/15 object-contain mx-auto"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,232 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("/fonts/space_grotesk.ttf") format("truetype");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/inter.ttf") format("truetype");
+  font-weight: 400 600;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains_mono.ttf") format("truetype");
+  font-weight: 400 500;
+  font-display: swap;
+}
+
+:root {
+  /* Crisp Technical Light Palette (Color.kt) */
+  --canvas: #f4f6fb;
+  --surface: #ffffff;
+  --surface-low: #f8fafe;
+  --surface-container: #edf1fa;
+  --surface-high: #e3e9f6;
+  --surface-variant: #dce3f2;
+  --outline: #94a3b8;
+  --outline-variant: #d5ddea;
+
+  --primary: #5b3fd9;
+  --on-primary: #ffffff;
+  --primary-container: #e9e2ff;
+  --on-primary-container: #1f0f5c;
+
+  --secondary: #475569;
+  --on-secondary: #ffffff;
+  --secondary-container: #e2e8f0;
+  --on-secondary-container: #1e293b;
+
+  --tertiary: #0e7490;
+  --on-tertiary: #ffffff;
+  --tertiary-container: #cffafe;
+  --on-tertiary-container: #083344;
+
+  --ink-primary: #0f172a;
+  --ink-secondary: #475569;
+
+  --error: #dc2626;
+  --on-error: #ffffff;
+  --error-container: #fee2e2;
+  --on-error-container: #7f1d1d;
+
+  --ready: #059669;
+  --ready-container: #d1fae5;
+  --caution: #b45309;
+  --caution-container: #fef3c7;
+  --info: #2563eb;
+  --info-container: #dbeafe;
+
+  --hero-glow-start: #e9e2ff;
+  --hero-glow-end: #f8fafe;
+
+  --syntax-keyword: #7c3aed;
+  --syntax-type: #0369a1;
+  --syntax-string: #15803d;
+  --syntax-number: #b45309;
+  --syntax-comment: #64748b;
+  --syntax-annotation: #be185d;
+  --syntax-opcode: #0e7490;
+  --syntax-register: #be123c;
+  --syntax-search-bg: #fde68a;
+}
+
+.dark {
+  /* Dark Navy / Charcoal Workstation Palette (Default, Color.kt) */
+  --canvas: #0b1020;
+  --surface: #101729;
+  --surface-low: #131c31;
+  --surface-container: #18223b;
+  --surface-high: #202d4c;
+  --surface-variant: #253354;
+  --outline: #33436b;
+  --outline-variant: #222f4f;
+
+  --primary: #9d7bff;
+  --on-primary: #190c3d;
+  --primary-container: #2d2159;
+  --on-primary-container: #e6ddff;
+
+  --secondary: #a6b4d0;
+  --on-secondary: #162033;
+  --secondary-container: #22304c;
+  --on-secondary-container: #dce6fa;
+
+  --tertiary: #67e8f9;
+  --on-tertiary: #072930;
+  --tertiary-container: #113945;
+  --on-tertiary-container: #cffafe;
+
+  --ink-primary: #edf2fc;
+  --ink-secondary: #a4b0c8;
+
+  --error: #f87171;
+  --on-error: #450a0a;
+  --error-container: #4c151b;
+  --on-error-container: #fee2e2;
+
+  --ready: #34d399;
+  --ready-container: #10332b;
+  --caution: #fbbf24;
+  --caution-container: #3a2b10;
+  --info: #60a5fa;
+  --info-container: #142b4f;
+
+  --hero-glow-start: #2d2159;
+  --hero-glow-end: #131c31;
+
+  --syntax-keyword: #c084fc;
+  --syntax-type: #38bdf8;
+  --syntax-string: #86efac;
+  --syntax-number: #fbbf24;
+  --syntax-comment: #7b8ca8;
+  --syntax-annotation: #f472b6;
+  --syntax-opcode: #67e8f9;
+  --syntax-register: #fda4af;
+  --syntax-search-bg: #6b4f08;
+}
+
+@theme inline {
+  --font-display: "Space Grotesk", sans-serif;
+  --font-sans: "Inter", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-low: var(--surface-low);
+  --color-surface-container: var(--surface-container);
+  --color-surface-high: var(--surface-high);
+  --color-surface-variant: var(--surface-variant);
+  --color-outline: var(--outline);
+  --color-outline-variant: var(--outline-variant);
+
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+  --color-primary-container: var(--primary-container);
+  --color-on-primary-container: var(--on-primary-container);
+
+  --color-secondary: var(--secondary);
+  --color-on-secondary: var(--on-secondary);
+  --color-secondary-container: var(--secondary-container);
+  --color-on-secondary-container: var(--on-secondary-container);
+
+  --color-tertiary: var(--tertiary);
+  --color-on-tertiary: var(--on-tertiary);
+  --color-tertiary-container: var(--tertiary-container);
+  --color-on-tertiary-container: var(--on-tertiary-container);
+
+  --color-ink-primary: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+
+  --color-error: var(--error);
+  --color-on-error: var(--on-error);
+  --color-error-container: var(--error-container);
+  --color-on-error-container: var(--on-error-container);
+
+  --color-ready: var(--ready);
+  --color-ready-container: var(--ready-container);
+  --color-caution: var(--caution);
+  --color-caution-container: var(--caution-container);
+  --color-info: var(--info);
+  --color-info-container: var(--info-container);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--canvas);
+  color: var(--ink-primary);
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: "Space Grotesk", system-ui, sans-serif;
+}
+
+.font-mono-code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars for code panes */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--outline);
+  border-radius: 4px;
+  opacity: 0.4;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

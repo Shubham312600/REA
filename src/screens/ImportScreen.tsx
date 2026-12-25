@@ -1,0 +1,465 @@
+import React, { useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  FileArchive,
+  HardDrive,
+  Info,
+  RefreshCw,
+  Shield,
+  Upload,
+  XCircle,
+} from 'lucide-react';
+import type { ApkImportResult, AppError } from '../core/models';
+import { formatByteSize, formatSdkRange, formatVersionDisplay } from '../core/format';
+import { formatMegabytes } from '../core/security';
+import { IMPORT_STAGE_LABELS, runApkImport, type ImportProgress } from '../engines/apkEngine';
+import { useAppState } from '../state/AppStateContext';
+import {
+  SectionHeader,
+  StatusChip,
+  SubScreenTopBar,
+  validationStatusTone,
+} from '../components/WorkstationUI';
+
+type ImportPhase =
+  | { kind: 'ready' }
+  | { kind: 'in_progress'; progress: ImportProgress }
+  | { kind: 'succeeded'; result: ApkImportResult }
+  | { kind: 'cancelled' }
+  | { kind: 'failed'; error: AppError };
+
+const ORDERED_STAGES = Object.keys(IMPORT_STAGE_LABELS) as (keyof typeof IMPORT_STAGE_LABELS)[];
+
+export function ImportScreen() {
+  const {
+    settings,
+    goBack,
+    navigate,
+    upsertProject,
+    selectProject,
+    recordJob,
+    recordActivity,
+    appendLog,
+    showSnackbar,
+  } = useAppState();
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const [phase, setPhase] = useState<ImportPhase>({ kind: 'ready' });
+  const [lastFile, setLastFile] = useState<File | null>(null);
+
+  const openFilePicker = () => {
+    fileInputRef.current?.click();
+  };
+
+  const handleFile = async (file: File) => {
+    setLastFile(file);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    appendLog('INFO', 'ApkImport', `Starting read-only intake for ${file.name} (${formatByteSize(file.size)})`);
+
+    const outcome = await runApkImport(
+      file,
+      settings.securityLimits,
+      (progress) => setPhase({ kind: 'in_progress', progress }),
+      controller.signal,
+    );
+
+    if (outcome.ok) {
+      const { project, validationSummary } = outcome.result;
+      upsertProject(project);
+      recordJob({
+        jobId: `job_${Date.now().toString(36)}`,
+        projectId: project.id,
+        projectName: project.name,
+        sessionType: 'STATIC_ANALYSIS',
+        jobType: 'APK_IMPORT_VALIDATE',
+        stateKind: 'SUCCEEDED',
+        completedAtEpochMs: Date.now(),
+        createdAtEpochMs: project.createdAtEpochMs,
+        updatedAtEpochMs: Date.now(),
+      });
+      recordActivity(
+        'APK Imported',
+        `${project.name} (${validationSummary.containerType}, ${formatByteSize(project.fileMetadata.byteSize)}) validated.`,
+      );
+      appendLog(
+        'INFO',
+        'ApkImport',
+        `Imported ${project.name} pkg=${validationSummary.packageName ?? 'unknown'} status=${validationSummary.validationStatus}`,
+      );
+      setPhase({ kind: 'succeeded', result: outcome.result });
+    } else if (outcome.cancelled) {
+      appendLog('INFO', 'ApkImport', `Import cancelled for ${file.name}`);
+      setPhase({ kind: 'cancelled' });
+    } else {
+      appendLog('ERROR', 'ApkImport', `Import failed: ${outcome.error.userMessage}`, outcome.error.diagnosticId);
+      setPhase({ kind: 'failed', error: outcome.error });
+    }
+  };
+
+  const handleCopySha = async (sha: string) => {
+    try {
+      await navigator.clipboard.writeText(sha);
+      showSnackbar('SHA-256 copied to clipboard.');
+    } catch {
+      showSnackbar('Clipboard unavailable.');
+    }
+  };
+
+  return (
+    <div className="min-h-full flex flex-col">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".apk,.apks,.xapk,.zip"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) handleFile(file);
+        }}
+      />
+
+      <SubScreenTopBar
+        title="Import APK Package"
+        subtitle="Read-only intake • Never installed or executed"
+        onBack={() => {
+          abortRef.current?.abort();
+          goBack();
+        }}
+      />
+
+      <div className="w-full max-w-[820px] mx-auto px-4 py-4 flex flex-col gap-4 pb-10">
+        {phase.kind === 'ready' && (
+          <>
+            <div className="rounded-2xl border border-outline-variant bg-surface-low p-5 flex flex-col gap-4">
+              <div className="flex items-start gap-3">
+                <div className="rounded-xl bg-primary-container text-on-primary-container p-2.5 shrink-0">
+                  <FileArchive className="h-6 w-6" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h2 className="font-display text-base font-semibold text-ink-primary">
+                    Select an Android Package
+                  </h2>
+                  <p className="text-xs text-ink-secondary mt-1">
+                    Choose a local .apk, .apks split archive, or .xapk container. Files are validated in-browser for SHA-256 digest, container safety, binary manifest metadata, and APK signature block.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <StatusChip label=".apk" tone="ready" dot />
+                <StatusChip label=".apks (Split Bundle)" tone="ready" dot />
+                <StatusChip label=".xapk (Container)" tone="ready" dot />
+              </div>
+              <button
+                type="button"
+                onClick={openFilePicker}
+                className="w-full h-12 rounded-xl bg-primary text-on-primary text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-90"
+              >
+                <Upload className="h-4.5 w-4.5" /> Select APK / APKS / XAPK
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-outline-variant bg-surface-container p-4 flex flex-col gap-1.5">
+              <SectionHeader title="Storage Strategy" icon={<HardDrive className="h-4 w-4" />} />
+              <p className="text-xs text-ink-secondary">
+                Validated packages are stored inside an isolated IndexedDB origin sandbox. Your original file on disk is never modified.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
+              <SectionHeader title="Active Safety Limits" icon={<Shield className="h-4 w-4" />} />
+              <MetaRow label="Max APK File Size" value={formatMegabytes(settings.securityLimits.maxApkSizeBytes)} />
+              <MetaRow label="Max Archive Entries" value={`${settings.securityLimits.maxExtractedEntries} entries`} />
+              <MetaRow label="Max Extracted Size" value={formatMegabytes(settings.securityLimits.maxTotalExtractedBytes)} />
+              <MetaRow label="Max Compression Ratio" value={`${Math.floor(settings.securityLimits.maxCompressionRatio)}:1`} />
+            </div>
+          </>
+        )}
+
+        {phase.kind === 'in_progress' && (
+          <div className="rounded-2xl border border-outline-variant bg-surface-low p-5 flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-base font-semibold text-ink-primary">{phase.progress.label}</span>
+              <span className="font-mono-code text-sm font-bold text-primary">
+                {phase.progress.progressPercent}%
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-surface-container overflow-hidden">
+              <div
+                className="h-full bg-primary transition-all duration-150"
+                style={{ width: `${phase.progress.progressPercent}%` }}
+              />
+            </div>
+            <div className="text-xs font-mono-code text-ink-primary truncate">{phase.progress.fileName}</div>
+            <div className="text-xs text-ink-secondary">{phase.progress.detail}</div>
+            <div className="border-t border-outline-variant pt-3 flex flex-col gap-2">
+              {ORDERED_STAGES.map((stage, idx) => {
+                const curIdx = ORDERED_STAGES.indexOf(phase.progress.stage);
+                const done = idx < curIdx;
+                const active = idx === curIdx;
+                return (
+                  <div key={stage} className="flex items-center gap-2 text-xs">
+                    {done ? (
+                      <CheckCircle2 className="h-4 w-4 text-ready shrink-0" />
+                    ) : (
+                      <Info className={`h-4 w-4 shrink-0 ${active ? 'text-primary' : 'text-ink-secondary/40'}`} />
+                    )}
+                    <span
+                      className={
+                        done || active ? 'text-ink-primary font-medium' : 'text-ink-secondary/60'
+                      }
+                    >
+                      {IMPORT_STAGE_LABELS[stage]}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => abortRef.current?.abort()}
+              className="w-full h-11 rounded-xl border border-outline-variant text-sm font-medium text-ink-primary hover:bg-surface-container"
+            >
+              Cancel Import
+            </button>
+          </div>
+        )}
+
+        {phase.kind === 'succeeded' && (
+          <>
+            <div className="rounded-2xl border border-ready/45 bg-surface-low p-5 flex flex-col gap-3">
+              <div className="flex items-center gap-3">
+                {phase.result.validationSummary.validationStatus === 'VALID' ? (
+                  <CheckCircle2 className="h-6 w-6 text-ready shrink-0" />
+                ) : (
+                  <AlertTriangle className="h-6 w-6 text-caution shrink-0" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="font-display text-lg font-semibold text-ink-primary truncate">
+                    {phase.result.project.name}
+                  </div>
+                  <div className="text-xs font-mono-code text-primary truncate">
+                    {phase.result.validationSummary.packageName ?? phase.result.project.fileMetadata.displayName}
+                  </div>
+                </div>
+                <StatusChip
+                  label={phase.result.validationSummary.validationStatus.replace(/_/g, ' ')}
+                  tone={validationStatusTone(phase.result.validationSummary.validationStatus)}
+                  dot
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    selectProject(phase.result.project.id);
+                    navigate({ name: 'workspace' });
+                  }}
+                  className="h-11 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-1.5 hover:opacity-90"
+                >
+                  <ExternalLink className="h-4 w-4" /> Open in Workspace
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigate({ name: 'project_detail', projectId: phase.result.project.id }, { replace: true })
+                  }
+                  className="h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-1.5 hover:opacity-90"
+                >
+                  Details &amp; Extract
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPhase({ kind: 'ready' });
+                  openFilePicker();
+                }}
+                className="w-full h-10 rounded-xl border border-outline-variant text-xs font-medium text-ink-primary hover:bg-surface-container"
+              >
+                Import Another
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
+              <SectionHeader title="Extracted Metadata" icon={<Info className="h-4 w-4" />} />
+              <MetaRow label="File Name" value={phase.result.project.fileMetadata.displayName} />
+              <MetaRow label="Container Type" value={phase.result.validationSummary.containerType} />
+              <MetaRow label="File Size" value={formatByteSize(phase.result.project.fileMetadata.byteSize)} />
+              <MetaRow
+                label="Package Name"
+                value={phase.result.validationSummary.packageName ?? 'Package unknown'}
+              />
+              <MetaRow
+                label="Version"
+                value={formatVersionDisplay(
+                  phase.result.validationSummary.versionName,
+                  phase.result.validationSummary.versionCode,
+                )}
+              />
+              <MetaRow
+                label="SDK Targets"
+                value={formatSdkRange(
+                  phase.result.validationSummary.minSdkVersion,
+                  phase.result.validationSummary.targetSdkVersion,
+                )}
+              />
+              <MetaRow label="DEX Files" value={String(phase.result.validationSummary.dexCount)} />
+              <MetaRow
+                label="Archive Entries"
+                value={`${phase.result.validationSummary.totalArchiveEntries} (${formatByteSize(phase.result.validationSummary.totalUncompressedBytes)} unpacked)`}
+              />
+              {phase.result.validationSummary.signingSchemeLabel && (
+                <MetaRow label="Signing Scheme" value={phase.result.validationSummary.signingSchemeLabel} />
+              )}
+              {phase.result.validationSummary.nativeAbis.length > 0 && (
+                <div className="pt-2 border-t border-outline-variant flex items-center gap-1.5 flex-wrap">
+                  <span className="text-xs text-ink-secondary mr-1">Native ABIs:</span>
+                  {phase.result.validationSummary.nativeAbis.map((abi) => (
+                    <StatusChip key={abi} label={abi} tone="secondary" />
+                  ))}
+                </div>
+              )}
+              <div className="pt-2 border-t border-outline-variant flex items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] text-ink-secondary">SHA-256 Digest</div>
+                  <div className="text-[11px] font-mono-code text-ink-primary break-all">
+                    {phase.result.project.fileMetadata.sha256Hex}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopySha(phase.result.project.fileMetadata.sha256Hex ?? '')}
+                  className="h-9 w-9 rounded-lg flex items-center justify-center hover:bg-surface-container shrink-0"
+                  aria-label="Copy SHA-256 digest"
+                >
+                  <Copy className="h-4 w-4 text-ink-secondary" />
+                </button>
+              </div>
+            </div>
+
+            {phase.result.validationSummary.splits.length > 0 && (
+              <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
+                <SectionHeader
+                  title={`Validated Splits (${phase.result.validationSummary.splits.length})`}
+                  icon={<FileArchive className="h-4 w-4" />}
+                />
+                {phase.result.validationSummary.splits.map((s) => (
+                  <div
+                    key={s.archiveEntryName}
+                    className="rounded-lg bg-surface-container p-2.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-mono-code text-ink-primary truncate">{s.splitIdentifier}</div>
+                      <div className="text-[11px] text-ink-secondary">
+                        {formatByteSize(s.byteSize)} • {s.dexCount} DEX
+                        {s.nativeAbis.length > 0 ? ` • ${s.nativeAbis.join(', ')}` : ''}
+                      </div>
+                    </div>
+                    <StatusChip label={s.artifactType.replace(/_/g, ' ')} tone="primary" />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {phase.result.validationSummary.warnings.length > 0 && (
+              <div className="rounded-xl border border-caution/50 bg-surface-low p-4 flex flex-col gap-2">
+                <SectionHeader
+                  title={`Validation Warnings (${phase.result.validationSummary.warnings.length})`}
+                  icon={<AlertTriangle className="h-4 w-4 text-caution" />}
+                />
+                {phase.result.validationSummary.warnings.map((w, idx) => (
+                  <div key={idx} className="rounded-lg bg-caution-container/40 p-2.5 flex flex-col gap-0.5">
+                    <span className="text-xs font-semibold text-ink-primary">{w.title}</span>
+                    <span className="text-xs text-ink-secondary">{w.detail}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {phase.kind === 'cancelled' && (
+          <div className="rounded-2xl border border-outline-variant bg-surface-low p-5 flex flex-col gap-3">
+            <div className="flex items-center gap-2">
+              <XCircle className="h-6 w-6 text-ink-secondary" />
+              <h2 className="font-display text-lg font-semibold text-ink-primary">Import Cancelled</h2>
+            </div>
+            <p className="text-sm text-ink-secondary">
+              The import was cancelled before completion and all temporary staging buffers were cleared.
+            </p>
+            <div className="flex gap-2">
+              {lastFile && (
+                <button
+                  type="button"
+                  onClick={() => handleFile(lastFile)}
+                  className="flex-1 h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw className="h-4 w-4" /> Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openFilePicker}
+                className="flex-1 h-11 rounded-xl bg-primary text-on-primary text-xs font-semibold"
+              >
+                Choose Another File
+              </button>
+            </div>
+          </div>
+        )}
+
+        {phase.kind === 'failed' && (
+          <div className="rounded-2xl border border-error/50 bg-surface-low p-5 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <XCircle className="h-6 w-6 text-error shrink-0" />
+                <h2 className="font-display text-lg font-semibold text-ink-primary">Import Rejected</h2>
+              </div>
+              <StatusChip label={phase.error.diagnosticId} tone="error" />
+            </div>
+            <p className="text-sm text-ink-primary">{phase.error.userMessage}</p>
+            <p className="text-xs font-mono-code text-ink-secondary">
+              Category: {phase.error.category.replace(/_/g, ' ')}
+            </p>
+            <div className="flex gap-2">
+              {lastFile && (
+                <button
+                  type="button"
+                  onClick={() => handleFile(lastFile)}
+                  className="flex-1 h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw className="h-4 w-4" /> Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openFilePicker}
+                className="flex-1 h-11 rounded-xl bg-primary text-on-primary text-xs font-semibold"
+              >
+                Choose Another File
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function MetaRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-center justify-between gap-4 text-xs">
+      <span className="text-ink-secondary shrink-0">{label}</span>
+      <span className="font-mono-code text-ink-primary text-right break-all">{value}</span>
+    </div>
+  );
+}

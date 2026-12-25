@@ -1,0 +1,305 @@
+import { useState } from 'react';
+import {
+  Database,
+  FileText,
+  HardDrive,
+  Info,
+  LayoutPanelLeft,
+  Palette,
+  Shield,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
+import type { LogLevel, SecurityLimitPreset, ThemeMode, WorkspaceLayoutMode } from '../core/models';
+import { inspectPermissionAudit } from '../core/capabilities';
+import { formatByteSize } from '../core/format';
+import { APP_BUILD_INFO, formatMegabytes } from '../core/security';
+import { useAppState } from '../state/AppStateContext';
+import {
+  ConfirmDialog,
+  FilterChip,
+  SectionHeader,
+  StatusChip,
+} from '../components/WorkstationUI';
+
+const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
+  { value: 'DARK', label: 'Dark Navy' },
+  { value: 'LIGHT', label: 'Light' },
+  { value: 'SYSTEM', label: 'System' },
+];
+
+const LAYOUT_OPTIONS: { value: WorkspaceLayoutMode; label: string }[] = [
+  { value: 'AUTO_ADAPTIVE', label: 'Auto Adaptive' },
+  { value: 'COMPACT_TABS', label: 'Compact Tabs' },
+  { value: 'SPLIT_PANELS', label: 'Split Panels' },
+];
+
+const PRESET_OPTIONS: { value: SecurityLimitPreset; label: string }[] = [
+  { value: 'CONSERVATIVE', label: 'Conservative' },
+  { value: 'STANDARD', label: 'Standard' },
+  { value: 'WORKSTATION', label: 'Workstation' },
+];
+
+const LOG_LEVELS: LogLevel[] = ['DEBUG', 'INFO', 'WARN', 'ERROR'];
+
+export function SettingsScreen() {
+  const {
+    settings,
+    updateThemeMode,
+    updateWorkspaceLayout,
+    updateSecurityPreset,
+    updateLoggingEnabled,
+    updateMinLogLevel,
+    storageSummary,
+    logs,
+    navigate,
+    clearAllLocalData,
+  } = useAppState();
+
+  const [clearDialogOpen, setClearDialogOpen] = useState(false);
+  const permissionAudit = inspectPermissionAudit();
+
+  return (
+    <div className="min-h-full bg-canvas overflow-y-auto">
+      <div className="p-4 pb-24 max-w-4xl w-full mx-auto flex flex-col gap-4">
+        <header className="pt-1">
+          <h1 className="font-display text-2xl font-bold text-ink-primary">Settings</h1>
+          <p className="text-xs text-ink-secondary">
+            Workstation appearance, safety limits, privacy audit, and local storage controls.
+          </p>
+        </header>
+
+        {/* Appearance */}
+        <SectionHeader title="Appearance" icon={<Palette className="h-4.5 w-4.5" />} />
+        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2.5">
+          <p className="text-xs text-ink-secondary">Select the workstation color palette.</p>
+          <div className="flex flex-wrap gap-2">
+            {THEME_OPTIONS.map((opt) => (
+              <FilterChip
+                key={opt.value}
+                label={opt.label}
+                selected={settings.themeMode === opt.value}
+                onClick={() => updateThemeMode(opt.value)}
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Default Workspace Layout */}
+        <SectionHeader title="Default Workspace Layout" icon={<LayoutPanelLeft className="h-4.5 w-4.5" />} />
+        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2.5">
+          <p className="text-xs text-ink-secondary">
+            Controls how Code Explorer and analysis panes adapt across screen sizes.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {LAYOUT_OPTIONS.map((opt) => (
+              <FilterChip
+                key={opt.value}
+                label={opt.label}
+                selected={settings.defaultWorkspaceLayout === opt.value}
+                onClick={() => updateWorkspaceLayout(opt.value)}
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Local Storage Usage */}
+        <SectionHeader title="Local Storage Usage" icon={<HardDrive className="h-4.5 w-4.5" />} />
+        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[11px] font-mono-code text-ink-secondary">SANDBOX</span>
+            <span className="text-sm font-medium text-ink-primary truncate">
+              {storageSummary?.workspacePathLabel ?? 'IndexedDB'}
+            </span>
+          </div>
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[11px] font-mono-code text-ink-secondary">WORKSPACE / LOGS</span>
+            <span className="text-sm font-mono-code font-medium text-ink-primary">
+              {formatByteSize(storageSummary?.usedWorkspaceBytes ?? 0)} /{' '}
+              {formatByteSize(storageSummary?.usedDiagnosticsBytes ?? 0)}
+            </span>
+          </div>
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[11px] font-mono-code text-ink-secondary">EST. AVAILABLE</span>
+            <span className="text-sm font-mono-code font-medium text-ready">
+              {formatByteSize(storageSummary?.availableBytes ?? 0)}
+            </span>
+          </div>
+        </div>
+
+        {/* Security & Resource Limits */}
+        <SectionHeader title="Security & Resource Limits" icon={<Shield className="h-4.5 w-4.5" />} />
+        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+          <div className="flex flex-wrap gap-2">
+            {PRESET_OPTIONS.map((opt) => (
+              <FilterChip
+                key={opt.value}
+                label={opt.label}
+                selected={settings.securityLimitPreset === opt.value}
+                onClick={() => updateSecurityPreset(opt.value)}
+              />
+            ))}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1 text-xs border-t border-outline-variant/60">
+            <div>
+              <div className="text-[10px] font-mono-code text-ink-secondary">MAX APK SIZE</div>
+              <div className="font-mono-code text-ink-primary">
+                {formatMegabytes(settings.securityLimits.maxApkSizeBytes)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-mono-code text-ink-secondary">MAX ENTRIES</div>
+              <div className="font-mono-code text-ink-primary">
+                {settings.securityLimits.maxExtractedEntries.toLocaleString()}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-mono-code text-ink-secondary">MAX TOTAL EXTRACTED</div>
+              <div className="font-mono-code text-ink-primary">
+                {formatMegabytes(settings.securityLimits.maxTotalExtractedBytes)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-mono-code text-ink-secondary">MAX SINGLE ENTRY</div>
+              <div className="font-mono-code text-ink-primary">
+                {formatMegabytes(settings.securityLimits.maxSingleEntryBytes)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-mono-code text-ink-secondary">COMPRESSION CAP</div>
+              <div className="font-mono-code text-ink-primary">
+                {Math.floor(settings.securityLimits.maxCompressionRatio)}:1
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-mono-code text-ink-secondary">MAX DIR DEPTH</div>
+              <div className="font-mono-code text-ink-primary">
+                {settings.securityLimits.maxDirectoryDepth} levels
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Observability & Diagnostics */}
+        <SectionHeader title="Observability & Diagnostics" icon={<Terminal className="h-4.5 w-4.5" />} />
+        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-medium text-ink-primary">Local Diagnostic Logging</div>
+              <div className="text-xs text-ink-secondary">
+                All log entries are redacted locally before storage.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.loggingEnabled}
+              onClick={() => updateLoggingEnabled(!settings.loggingEnabled)}
+              className={`h-6 w-11 rounded-full transition-colors p-0.5 shrink-0 ${
+                settings.loggingEnabled ? 'bg-primary' : 'bg-surface-container border border-outline-variant'
+              }`}
+            >
+              <span
+                className={`block h-5 w-5 rounded-full bg-white transition-transform ${
+                  settings.loggingEnabled ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-ink-secondary mr-1">Min level:</span>
+            {LOG_LEVELS.map((lvl) => (
+              <FilterChip
+                key={lvl}
+                label={lvl}
+                selected={settings.minimumLogLevel === lvl}
+                onClick={() => updateMinLogLevel(lvl)}
+              />
+            ))}
+          </div>
+          <div className="pt-1 border-t border-outline-variant/60 flex items-center justify-between gap-2">
+            <span className="text-xs text-ink-secondary">
+              {logs.length} stored log {logs.length === 1 ? 'entry' : 'entries'}
+            </span>
+            <button
+              type="button"
+              onClick={() => navigate({ name: 'diagnostics' })}
+              className="px-3.5 py-2 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 flex items-center gap-1.5"
+            >
+              <FileText className="h-3.5 w-3.5" /> Open Diagnostics Console
+            </button>
+          </div>
+        </div>
+
+        {/* Privacy & Permissions Audit */}
+        <SectionHeader title="Privacy & Permissions Audit" icon={<ShieldCheck className="h-4.5 w-4.5" />} />
+        <div className="rounded-xl border border-outline-variant bg-surface-low divide-y divide-outline-variant/60">
+          {permissionAudit.map((rec) => (
+            <div key={rec.permissionName} className="p-3.5 flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-mono-code font-semibold text-ink-primary break-all">
+                  {rec.permissionName}
+                </span>
+                <StatusChip
+                  label={rec.isRequested ? 'REQUESTED' : 'NOT REQUESTED'}
+                  tone={rec.isRequested ? 'caution' : 'ready'}
+                />
+              </div>
+              <p className="text-xs text-ink-secondary">{rec.rationale}</p>
+            </div>
+          ))}
+        </div>
+
+        {/* Local Data Management */}
+        <SectionHeader title="Local Data Management" icon={<Database className="h-4.5 w-4.5" />} />
+        <div className="rounded-xl border border-error/35 bg-surface-low p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="text-sm font-medium text-ink-primary">Clear Local Workstation Data</div>
+            <div className="text-xs text-ink-secondary">
+              Removes imported APKs, extracted caches, decompiler results, screenshots, traces, and logs from this browser.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setClearDialogOpen(true)}
+            className="h-9 px-3.5 rounded-lg bg-error text-on-error text-xs font-semibold hover:opacity-90 flex items-center gap-1.5 shrink-0"
+          >
+            <Trash2 className="h-3.5 w-3.5" /> Clear Local Data
+          </button>
+        </div>
+
+        {/* About */}
+        <SectionHeader title="About" icon={<Info className="h-4.5 w-4.5" />} />
+        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div>
+            <div className="text-[10px] font-mono-code text-ink-secondary">VERSION</div>
+            <div className="font-mono-code text-ink-primary">
+              {APP_BUILD_INFO.versionName} ({APP_BUILD_INFO.versionCode})
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] font-mono-code text-ink-secondary">APPLICATION ID</div>
+            <div className="font-mono-code text-ink-primary truncate">{APP_BUILD_INFO.applicationId}</div>
+          </div>
+          <div>
+            <div className="text-[10px] font-mono-code text-ink-secondary">MODE</div>
+            <div className="font-mono-code text-ready">{APP_BUILD_INFO.modeValue}</div>
+          </div>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={clearDialogOpen}
+        title="Clear All Local Data?"
+        body="This permanently deletes every imported APK, extraction cache, decompiled database, runtime trace, screenshot, and log stored in your browser. Settings will reset to defaults."
+        confirmLabel="Clear Everything"
+        onConfirm={async () => {
+          setClearDialogOpen(false);
+          await clearAllLocalData();
+        }}
+        onCancel={() => setClearDialogOpen(false)}
+      />
+    </div>
+  );
+}

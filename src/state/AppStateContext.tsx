@@ -1,0 +1,463 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import type {
+  ActivityEventRecord,
+  AnalysisJobRecord,
+  AppSettings,
+  CrashReport,
+  InspectorProject,
+  LogEntry,
+  LogLevel,
+  SecurityLimitPreset,
+  ThemeMode,
+  WorkspaceLayoutMode,
+  WorkspaceStorageSummary,
+} from '../core/models';
+import { redactLogText, shouldLogLevel } from '../core/logger';
+import { createSecurityLimitsFromPreset } from '../core/security';
+import { localStore } from '../core/storage';
+
+export type AppRoute =
+  | { name: 'home' }
+  | { name: 'projects' }
+  | { name: 'workspace' }
+  | { name: 'history' }
+  | { name: 'settings' }
+  | { name: 'diagnostics' }
+  | { name: 'import' }
+  | { name: 'project_detail'; projectId: string }
+  | { name: 'decompiler'; projectId: string }
+  | { name: 'explorer'; projectId: string; documentId?: string; methodId?: string }
+  | { name: 'preview'; projectId: string; documentId?: string }
+  | { name: 'actual_preview'; projectId: string }
+  | { name: 'runtime_monitor'; projectId: string }
+  | {
+      name: 'call_graph';
+      projectId: string;
+      initialLayer?: 'STATIC' | 'RUNTIME' | 'TIMELINE' | 'COMPARE';
+      initialSymbolId?: string;
+    }
+  | {
+      name: 'editor';
+      projectId: string;
+      initialArtifactId?: string;
+      initialMode?: 'EDIT' | 'DIFF' | 'REVISIONS';
+    }
+  | {
+      name: 'live_update';
+      projectId: string;
+      initialTarget?: 'RECONSTRUCTED_PREVIEW' | 'DEBUG_SELF_TEST_TARGET' | 'IMPORTED_RELEASE_APK';
+    }
+  | {
+      name: 'advanced_tools';
+      projectId: string;
+      initialTab?:
+        | 'DASHBOARD'
+        | 'NATIVE_ELF'
+        | 'NETWORK'
+        | 'DATABASE'
+        | 'MANIFEST'
+        | 'DIAGNOSTICS'
+        | 'ROOT_ADAPTER';
+    };
+
+interface AppStateContextValue {
+  route: AppRoute;
+  canGoBack: boolean;
+  navigate: (next: AppRoute, options?: { replace?: boolean }) => void;
+  goBack: () => void;
+  settings: AppSettings;
+  updateThemeMode: (mode: ThemeMode) => void;
+  updateWorkspaceLayout: (mode: WorkspaceLayoutMode) => void;
+  updateSecurityPreset: (preset: SecurityLimitPreset) => void;
+  updateLoggingEnabled: (enabled: boolean) => void;
+  updateMinLogLevel: (level: LogLevel) => void;
+  projects: InspectorProject[];
+  selectedProjectId: string | null;
+  selectedProject: InspectorProject | null;
+  selectProject: (projectId: string | null) => void;
+  upsertProject: (project: InspectorProject) => void;
+  renameProject: (projectId: string, newName: string) => void;
+  removeProjectFromList: (projectId: string) => Promise<void>;
+  deleteProjectWorkingData: (projectId: string) => Promise<void>;
+  jobs: AnalysisJobRecord[];
+  recordJob: (job: AnalysisJobRecord) => void;
+  activity: ActivityEventRecord[];
+  recordActivity: (title: string, detail: string) => void;
+  logs: LogEntry[];
+  appendLog: (level: LogLevel, tag: string, message: string, diagnosticId?: string) => LogEntry | null;
+  clearLogs: () => void;
+  crashReport: CrashReport | null;
+  storageSummary: WorkspaceStorageSummary | null;
+  refreshStorage: () => Promise<void>;
+  clearAllLocalData: () => Promise<void>;
+  snackbarMessage: string | null;
+  showSnackbar: (message: string) => void;
+  consumeSnackbar: () => void;
+}
+
+const AppStateContext = createContext<AppStateContextValue | null>(null);
+
+function applyThemeClass(mode: ThemeMode) {
+  const root = document.documentElement;
+  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const isDark = mode === 'DARK' || (mode === 'SYSTEM' && prefersDark);
+  if (isDark) root.classList.add('dark');
+  else root.classList.remove('dark');
+}
+
+export function AppStateProvider({ children }: { children: React.ReactNode }) {
+  const [navStack, setNavStack] = useState<AppRoute[]>([{ name: 'home' }]);
+  const [settings, setSettings] = useState<AppSettings>(() => localStore.getSettings());
+  const [projects, setProjects] = useState<InspectorProject[]>(() => localStore.getProjects());
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() =>
+    localStore.getSelectedProjectId(),
+  );
+  const [jobs, setJobs] = useState<AnalysisJobRecord[]>(() => localStore.getJobs());
+  const [activity, setActivity] = useState<ActivityEventRecord[]>(() => localStore.getActivity());
+  const [logs, setLogs] = useState<LogEntry[]>(() => localStore.getLogs());
+  const [crashReport, setCrashReport] = useState<CrashReport | null>(() =>
+    localStore.getCrashReport(),
+  );
+  const [storageSummary, setStorageSummary] = useState<WorkspaceStorageSummary | null>(null);
+  const [snackbarMessage, setSnackbarMessage] = useState<string | null>(null);
+
+  const route = navStack[navStack.length - 1];
+
+  useEffect(() => {
+    applyThemeClass(settings.themeMode);
+    if (settings.themeMode === 'SYSTEM' && window.matchMedia) {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      const handler = () => applyThemeClass('SYSTEM');
+      mq.addEventListener('change', handler);
+      return () => mq.removeEventListener('change', handler);
+    }
+  }, [settings.themeMode]);
+
+  const refreshStorage = useCallback(async () => {
+    const summary = await localStore.estimateStorageSummary();
+    setStorageSummary(summary);
+  }, []);
+
+  useEffect(() => {
+    refreshStorage();
+  }, [refreshStorage, projects.length, logs.length]);
+
+  const showSnackbar = useCallback((message: string) => {
+    setSnackbarMessage(message);
+  }, []);
+
+  const consumeSnackbar = useCallback(() => {
+    setSnackbarMessage(null);
+  }, []);
+
+  useEffect(() => {
+    if (!snackbarMessage) return;
+    const t = setTimeout(() => setSnackbarMessage(null), 3200);
+    return () => clearTimeout(t);
+  }, [snackbarMessage]);
+
+  const appendLog = useCallback(
+    (level: LogLevel, tag: string, message: string, diagnosticId?: string): LogEntry | null => {
+      if (!settings.loggingEnabled || !shouldLogLevel(level, settings.minimumLogLevel)) {
+        return null;
+      }
+      const redacted = redactLogText(message);
+      const entry: LogEntry = {
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        level,
+        tag,
+        message: redacted.sanitizedText,
+        timestampEpochMs: Date.now(),
+        diagnosticId,
+        redactionsApplied: redacted.redactionCount,
+      };
+      setLogs((prev) => {
+        const next = [entry, ...prev].slice(0, 500);
+        localStore.saveLogs(next);
+        return next;
+      });
+      return entry;
+    },
+    [settings.loggingEnabled, settings.minimumLogLevel],
+  );
+
+  const recordActivity = useCallback((actionTitle: string, detail: string) => {
+    const event: ActivityEventRecord = {
+      id: Date.now() + Math.floor(Math.random() * 1000),
+      actionTitle,
+      detail,
+      timestampEpochMs: Date.now(),
+    };
+    setActivity((prev) => {
+      const next = [event, ...prev].slice(0, 100);
+      localStore.saveActivity(next);
+      return next;
+    });
+  }, []);
+
+  const navigate = useCallback((next: AppRoute, options?: { replace?: boolean }) => {
+    setNavStack((prev) => {
+      if (options?.replace) {
+        return [...prev.slice(0, -1), next];
+      }
+      const isTopLevel = ['home', 'projects', 'workspace', 'history', 'settings'].includes(next.name);
+      if (isTopLevel) {
+        return [next];
+      }
+      return [...prev, next];
+    });
+  }, []);
+
+  const goBack = useCallback(() => {
+    setNavStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : [{ name: 'home' }]));
+  }, []);
+
+  const updateSettings = useCallback(
+    (patch: Partial<AppSettings>, activityLabel: string, activityDetail: string) => {
+      setSettings((prev) => {
+        const next: AppSettings = { ...prev, ...patch };
+        localStore.saveSettings(next);
+        return next;
+      });
+      recordActivity(activityLabel, activityDetail);
+    },
+    [recordActivity],
+  );
+
+  const updateThemeMode = useCallback(
+    (mode: ThemeMode) => updateSettings({ themeMode: mode }, 'Theme Changed', `Appearance set to ${mode}.`),
+    [updateSettings],
+  );
+
+  const updateWorkspaceLayout = useCallback(
+    (mode: WorkspaceLayoutMode) =>
+      updateSettings({ defaultWorkspaceLayout: mode }, 'Workspace Layout Changed', `Default layout set to ${mode}.`),
+    [updateSettings],
+  );
+
+  const updateSecurityPreset = useCallback(
+    (preset: SecurityLimitPreset) =>
+      updateSettings(
+        { securityLimitPreset: preset, securityLimits: createSecurityLimitsFromPreset(preset) },
+        'Security Limits Updated',
+        `Safety cap preset switched to ${preset}.`,
+      ),
+    [updateSettings],
+  );
+
+  const updateLoggingEnabled = useCallback(
+    (enabled: boolean) =>
+      updateSettings({ loggingEnabled: enabled }, 'Logging Toggled', enabled ? 'Local logging resumed.' : 'Local logging paused.'),
+    [updateSettings],
+  );
+
+  const updateMinLogLevel = useCallback(
+    (level: LogLevel) =>
+      updateSettings({ minimumLogLevel: level }, 'Log Level Changed', `Minimum level set to ${level}.`),
+    [updateSettings],
+  );
+
+  const selectProject = useCallback((projectId: string | null) => {
+    setSelectedProjectId(projectId);
+    localStore.saveSelectedProjectId(projectId);
+    if (projectId) {
+      setProjects((prev) => {
+        const next = prev.map((p) =>
+          p.id === projectId ? { ...p, lastOpenedAtEpochMs: Date.now() } : p,
+        );
+        localStore.saveProjects(next);
+        return next;
+      });
+    }
+  }, []);
+
+  const upsertProject = useCallback((project: InspectorProject) => {
+    setProjects((prev) => {
+      const exists = prev.some((p) => p.id === project.id);
+      const next = exists
+        ? prev.map((p) => (p.id === project.id ? project : p))
+        : [project, ...prev];
+      localStore.saveProjects(next);
+      return next;
+    });
+  }, []);
+
+  const renameProject = useCallback(
+    (projectId: string, newName: string) => {
+      const cleaned = newName.trim();
+      if (!cleaned) return;
+      setProjects((prev) => {
+        const next = prev.map((p) => (p.id === projectId ? { ...p, name: cleaned } : p));
+        localStore.saveProjects(next);
+        return next;
+      });
+      recordActivity('Project Renamed', `Renamed project to "${cleaned}".`);
+      showSnackbar('Project renamed.');
+    },
+    [recordActivity, showSnackbar],
+  );
+
+  const removeProjectFromList = useCallback(
+    async (projectId: string) => {
+      const target = projects.find((p) => p.id === projectId);
+      await localStore.deleteProjectCompletely(projectId);
+      setProjects((prev) => {
+        const next = prev.filter((p) => p.id !== projectId);
+        localStore.saveProjects(next);
+        return next;
+      });
+      setJobs((prev) => {
+        const next = prev.filter((j) => j.projectId !== projectId);
+        localStore.saveJobs(next);
+        return next;
+      });
+      if (selectedProjectId === projectId) {
+        setSelectedProjectId(null);
+        localStore.saveSelectedProjectId(null);
+      }
+      recordActivity('Project Removed', `Removed "${target?.name ?? projectId}" from local workspace index.`);
+      showSnackbar('Project removed from list.');
+    },
+    [projects, selectedProjectId, recordActivity, showSnackbar],
+  );
+
+  const deleteProjectWorkingData = useCallback(
+    async (projectId: string) => {
+      const target = projects.find((p) => p.id === projectId);
+      await localStore.deleteProjectWorkingData(projectId);
+      setProjects((prev) => {
+        const next = prev.map((p) =>
+          p.id === projectId
+            ? {
+                ...p,
+                projectState: 'WORKING_DATA_CLEARED' as const,
+                analysisStatus: 'NOT_ANALYZED' as const,
+                latestExtractionStatus: null,
+                latestExtractionVersion: 0,
+              }
+            : p,
+        );
+        localStore.saveProjects(next);
+        return next;
+      });
+      recordActivity('Working Data Cleared', `Cleared extracted/cached data for "${target?.name ?? projectId}".`);
+      showSnackbar('Working data cleared.');
+    },
+    [projects, recordActivity, showSnackbar],
+  );
+
+  const recordJob = useCallback((job: AnalysisJobRecord) => {
+    setJobs((prev) => {
+      const exists = prev.some((j) => j.jobId === job.jobId);
+      const next = exists ? prev.map((j) => (j.jobId === job.jobId ? job : j)) : [job, ...prev];
+      localStore.saveJobs(next);
+      return next;
+    });
+  }, []);
+
+  const clearLogs = useCallback(() => {
+    setLogs([]);
+    setCrashReport(null);
+    localStore.saveLogs([]);
+    localStore.saveCrashReport(null);
+    recordActivity('Diagnostics Cleared', 'Cleared all stored local diagnostic logs.');
+    showSnackbar('Diagnostic logs cleared.');
+  }, [recordActivity, showSnackbar]);
+
+  const clearAllLocalData = useCallback(async () => {
+    await localStore.clearAllLocalData();
+    setProjects([]);
+    setJobs([]);
+    setActivity([]);
+    setLogs([]);
+    setCrashReport(null);
+    setSelectedProjectId(null);
+    setSettings(localStore.getSettings());
+    await refreshStorage();
+    showSnackbar('All local workstation data cleared.');
+  }, [refreshStorage, showSnackbar]);
+
+  const selectedProject = useMemo(
+    () => projects.find((p) => p.id === selectedProjectId) ?? null,
+    [projects, selectedProjectId],
+  );
+
+  const value = useMemo<AppStateContextValue>(
+    () => ({
+      route,
+      canGoBack: navStack.length > 1,
+      navigate,
+      goBack,
+      settings,
+      updateThemeMode,
+      updateWorkspaceLayout,
+      updateSecurityPreset,
+      updateLoggingEnabled,
+      updateMinLogLevel,
+      projects,
+      selectedProjectId,
+      selectedProject,
+      selectProject,
+      upsertProject,
+      renameProject,
+      removeProjectFromList,
+      deleteProjectWorkingData,
+      jobs,
+      recordJob,
+      activity,
+      recordActivity,
+      logs,
+      appendLog,
+      clearLogs,
+      crashReport,
+      storageSummary,
+      refreshStorage,
+      clearAllLocalData,
+      snackbarMessage,
+      showSnackbar,
+      consumeSnackbar,
+    }),
+    [
+      route,
+      navStack.length,
+      navigate,
+      goBack,
+      settings,
+      updateThemeMode,
+      updateWorkspaceLayout,
+      updateSecurityPreset,
+      updateLoggingEnabled,
+      updateMinLogLevel,
+      projects,
+      selectedProjectId,
+      selectedProject,
+      selectProject,
+      upsertProject,
+      renameProject,
+      removeProjectFromList,
+      deleteProjectWorkingData,
+      jobs,
+      recordJob,
+      activity,
+      recordActivity,
+      logs,
+      appendLog,
+      clearLogs,
+      crashReport,
+      storageSummary,
+      refreshStorage,
+      clearAllLocalData,
+      snackbarMessage,
+      showSnackbar,
+      consumeSnackbar,
+    ],
+  );
+
+  return <AppStateContext.Provider value={value}>{children}</AppStateContext.Provider>;
+}
+
+export function useAppState(): AppStateContextValue {
+  const ctx = useContext(AppStateContext);
+  if (!ctx) throw new Error('useAppState must be used within AppStateProvider');
+  return ctx;
+}

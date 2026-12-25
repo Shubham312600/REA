@@ -1,0 +1,634 @@
+import { unzipSync } from 'fflate';
+import type {
+  ApkContainerType,
+  ApkImportResult,
+  ApkValidationSummary,
+  AppError,
+  ExtractedArtifactCategory,
+  ExtractedArtifactEntry,
+  ExtractionReport,
+  ExtractionWarning,
+  ImportWarning,
+  InspectorProject,
+  ProjectArtifactType,
+  SecurityLimits,
+  SplitArtifactSummary,
+} from '../core/models';
+import {
+  makeAppError,
+  sha256Hex,
+  validateApkSize,
+  validateCompressionRatio,
+  validateSafeArchivePath,
+  validateSingleEntrySize,
+} from '../core/security';
+import { parseStructuredManifest, readApkSigningInfo } from './binaryXmlDecoder';
+import { localStore } from '../core/storage';
+
+export type ImportStage =
+  | 'PREPARING'
+  | 'HASHING'
+  | 'SCANNING_ARCHIVE'
+  | 'PARSING_MANIFEST'
+  | 'STORING_WORKSPACE'
+  | 'COMPLETE';
+
+export interface ImportProgress {
+  stage: ImportStage;
+  label: string;
+  detail: string;
+  progressPercent: number;
+  fileName: string;
+  bytesProcessed: number;
+  totalBytes: number;
+}
+
+export const IMPORT_STAGE_LABELS: Record<ImportStage, string> = {
+  PREPARING: 'Preparing read-only intake',
+  HASHING: 'Computing SHA-256 digest',
+  SCANNING_ARCHIVE: 'Validating ZIP structure & safety limits',
+  PARSING_MANIFEST: 'Decoding AndroidManifest & signing block',
+  STORING_WORKSPACE: 'Saving isolated private copy',
+  COMPLETE: 'Import complete',
+};
+
+function detectContainerType(fileName: string): ApkContainerType {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.apks')) return 'APKS';
+  if (lower.endsWith('.xapk')) return 'XAPK';
+  if (lower.endsWith('.apk')) return 'APK';
+  return 'UNKNOWN';
+}
+
+export function classifyArchiveEntry(path: string): ExtractedArtifactCategory {
+  const lower = path.toLowerCase();
+  if (lower === 'androidmanifest.xml') return 'MANIFEST';
+  if (lower.endsWith('.dex')) return 'DEX';
+  if (lower === 'resources.arsc' || (lower.startsWith('res/') && !lower.startsWith('res/layout'))) return 'RESOURCES';
+  if (lower.startsWith('res/layout') && lower.endsWith('.xml')) return 'LAYOUTS';
+  if (lower.startsWith('assets/')) return 'ASSETS';
+  if (lower.startsWith('lib/') && lower.endsWith('.so')) return 'NATIVE_LIBS';
+  if (lower.startsWith('meta-inf/')) return 'SIGNING';
+  return 'OTHER';
+}
+
+function isProbablyTextEntry(path: string): boolean {
+  const lower = path.toLowerCase();
+  return (
+    lower.endsWith('.xml') ||
+    lower.endsWith('.json') ||
+    lower.endsWith('.txt') ||
+    lower.endsWith('.properties') ||
+    lower.endsWith('.mf') ||
+    lower.endsWith('.sf') ||
+    lower.endsWith('.js') ||
+    lower.endsWith('.html') ||
+    lower.endsWith('.css') ||
+    lower.endsWith('.md') ||
+    lower.endsWith('.csv') ||
+    lower.endsWith('.pro') ||
+    lower.endsWith('.cfg') ||
+    lower.endsWith('.ini')
+  );
+}
+
+function extractNativeAbisFromPaths(paths: string[]): string[] {
+  const abis = new Set<string>();
+  for (const p of paths) {
+    const match = /^lib\/([^/]+)\/[^/]+\.so$/i.exec(p);
+    if (match && match[1]) {
+      abis.add(match[1]);
+    }
+  }
+  return Array.from(abis).sort();
+}
+
+export async function runApkImport(
+  file: File,
+  limits: SecurityLimits,
+  onProgress: (progress: ImportProgress) => void,
+  signal?: AbortSignal,
+): Promise<{ ok: true; result: ApkImportResult } | { ok: false; error: AppError; cancelled?: boolean }> {
+  const checkAbort = () => {
+    if (signal?.aborted) {
+      throw new DOMException('Import cancelled', 'AbortError');
+    }
+  };
+
+  try {
+    onProgress({
+      stage: 'PREPARING',
+      label: IMPORT_STAGE_LABELS.PREPARING,
+      detail: 'Validating file size and read-only source reference.',
+      progressPercent: 10,
+      fileName: file.name,
+      bytesProcessed: 0,
+      totalBytes: file.size,
+    });
+
+    const sizeErr = validateApkSize(file.size, limits);
+    if (sizeErr) return { ok: false, error: sizeErr };
+
+    const containerType = detectContainerType(file.name);
+    if (containerType === 'UNKNOWN') {
+      return {
+        ok: false,
+        error: makeAppError(
+          'UNSUPPORTED_FORMAT',
+          'Unsupported package extension. Select a .apk, .apks, or .xapk file.',
+          `fileName=${file.name}`,
+        ),
+      };
+    }
+
+    const buffer = await file.arrayBuffer();
+    checkAbort();
+    const bytes = new Uint8Array(buffer);
+
+    onProgress({
+      stage: 'HASHING',
+      label: IMPORT_STAGE_LABELS.HASHING,
+      detail: 'Streaming SHA-256 verification via Web Crypto API.',
+      progressPercent: 30,
+      fileName: file.name,
+      bytesProcessed: Math.floor(bytes.byteLength * 0.5),
+      totalBytes: bytes.byteLength,
+    });
+
+    const fileSha256 = await sha256Hex(bytes);
+    checkAbort();
+
+    onProgress({
+      stage: 'SCANNING_ARCHIVE',
+      label: IMPORT_STAGE_LABELS.SCANNING_ARCHIVE,
+      detail: 'Inspecting archive entries for path traversal and zip-bomb ratios.',
+      progressPercent: 52,
+      fileName: file.name,
+      bytesProcessed: bytes.byteLength,
+      totalBytes: bytes.byteLength,
+    });
+
+    let entries: Record<string, Uint8Array>;
+    try {
+      entries = unzipSync(bytes);
+    } catch (e) {
+      return {
+        ok: false,
+        error: makeAppError(
+          'CORRUPT_ARCHIVE',
+          'The selected file is not a valid ZIP-based Android package.',
+          e instanceof Error ? e.message : String(e),
+        ),
+      };
+    }
+
+    checkAbort();
+    const rawPaths = Object.keys(entries);
+    if (rawPaths.length === 0) {
+      return {
+        ok: false,
+        error: makeAppError('CORRUPT_ARCHIVE', 'Archive contains zero entries.'),
+      };
+    }
+    if (rawPaths.length > limits.maxExtractedEntries) {
+      return {
+        ok: false,
+        error: makeAppError(
+          'RESOURCE_LIMIT_EXCEEDED',
+          `Archive exceeds the configured maximum of ${limits.maxExtractedEntries} entries.`,
+          `entryCount=${rawPaths.length}`,
+        ),
+      };
+    }
+
+    let totalUncompressedBytes = 0;
+    const warnings: ImportWarning[] = [];
+    for (const p of rawPaths) {
+      const pathCheck = validateSafeArchivePath(p, limits);
+      if (!pathCheck.ok) return { ok: false, error: pathCheck.error };
+      const data = entries[p];
+      const entryErr = validateSingleEntrySize(data.byteLength, limits);
+      if (entryErr) return { ok: false, error: entryErr };
+      totalUncompressedBytes += data.byteLength;
+    }
+
+    if (totalUncompressedBytes > limits.maxTotalExtractedBytes) {
+      return {
+        ok: false,
+        error: makeAppError(
+          'RESOURCE_LIMIT_EXCEEDED',
+          'Extracted archive size exceeds configured safety cap.',
+          `total=${totalUncompressedBytes}`,
+        ),
+      };
+    }
+
+    // Approximate archive-level compression ratio check
+    const ratioErr = validateCompressionRatio(bytes.byteLength, totalUncompressedBytes, limits);
+    if (ratioErr) return { ok: false, error: ratioErr };
+
+    onProgress({
+      stage: 'PARSING_MANIFEST',
+      label: IMPORT_STAGE_LABELS.PARSING_MANIFEST,
+      detail: 'Extracting binary AndroidManifest.xml and APK signing certificate digest.',
+      progressPercent: 74,
+      fileName: file.name,
+      bytesProcessed: bytes.byteLength,
+      totalBytes: bytes.byteLength,
+    });
+
+    const splits: SplitArtifactSummary[] = [];
+    let manifestBytes: Uint8Array | null = null;
+    let signingBytes: Uint8Array = bytes;
+    let dexCount = 0;
+    let nativeAbis: string[] = [];
+
+    if (containerType === 'APK') {
+      manifestBytes = entries['AndroidManifest.xml'] ?? null;
+      dexCount = rawPaths.filter((p) => /^classes\d*\.dex$/i.test(p)).length;
+      nativeAbis = extractNativeAbisFromPaths(rawPaths);
+    } else {
+      // Split bundle (.apks / .xapk)
+      const nestedApks = rawPaths.filter((p) => p.toLowerCase().endsWith('.apk'));
+      if (nestedApks.length === 0) {
+        return {
+          ok: false,
+          error: makeAppError(
+            'CORRUPT_ARCHIVE',
+            `The ${containerType} container does not include any nested .apk files.`,
+          ),
+        };
+      }
+      const abiSet = new Set<string>();
+      for (const apkPath of nestedApks) {
+        const apkBytes = entries[apkPath];
+        const splitSha = await sha256Hex(apkBytes);
+        let splitDex = 0;
+        let splitAbis: string[] = [];
+        try {
+          const innerEntries = unzipSync(apkBytes);
+          const innerPaths = Object.keys(innerEntries);
+          splitDex = innerPaths.filter((p) => /^classes\d*\.dex$/i.test(p)).length;
+          splitAbis = extractNativeAbisFromPaths(innerPaths);
+          splitAbis.forEach((a) => abiSet.add(a));
+          const isBase =
+            apkPath.toLowerCase().includes('base') ||
+            (manifestBytes === null && innerEntries['AndroidManifest.xml'] != null);
+          if (isBase && innerEntries['AndroidManifest.xml']) {
+            manifestBytes = innerEntries['AndroidManifest.xml'];
+            signingBytes = apkBytes;
+          }
+        } catch {
+          warnings.push({
+            code: 'SPLIT_READ_ERROR',
+            title: `Could not inspect split ${apkPath}`,
+            detail: 'Split archive could not be unpacked cleanly.',
+          });
+        }
+
+        const lowerSplit = apkPath.toLowerCase();
+        const artifactType: ProjectArtifactType = lowerSplit.includes('base')
+          ? 'BASE_APK'
+          : lowerSplit.includes('config')
+          ? 'CONFIG_SPLIT_APK'
+          : 'FEATURE_SPLIT_APK';
+
+        splits.push({
+          splitIdentifier: apkPath.split('/').pop() || apkPath,
+          artifactType,
+          byteSize: apkBytes.byteLength,
+          dexCount: splitDex,
+          nativeAbis: splitAbis,
+          sha256Hex: splitSha,
+          archiveEntryName: apkPath,
+        });
+        dexCount += splitDex;
+      }
+      nativeAbis = Array.from(abiSet).sort();
+    }
+
+    let packageName: string | null = null;
+    let versionName: string | null = null;
+    let versionCode: number | null = null;
+    let minSdkVersion: number | null = null;
+    let targetSdkVersion: number | null = null;
+    let appLabel: string | null = null;
+    let debuggable = false;
+    let resizeableActivity = true;
+    let hasLauncherActivity = false;
+    let requestedPermissions: string[] = [];
+
+    if (manifestBytes) {
+      const overview = parseStructuredManifest(manifestBytes);
+      packageName = overview.packageName;
+      versionName = overview.versionName;
+      versionCode = overview.versionCode;
+      minSdkVersion = overview.minSdkVersion;
+      targetSdkVersion = overview.targetSdkVersion;
+      appLabel = overview.appLabel;
+      debuggable = overview.debuggable;
+      resizeableActivity = overview.resizeableActivity;
+      hasLauncherActivity = overview.components.some((c) => c.isLauncher);
+      requestedPermissions = overview.permissions;
+      overview.warnings.forEach((w) =>
+        warnings.push({ code: 'MANIFEST_WARNING', title: 'Manifest Decode Warning', detail: w }),
+      );
+    } else {
+      warnings.push({
+        code: 'MISSING_MANIFEST',
+        title: 'Missing AndroidManifest.xml',
+        detail: 'No readable AndroidManifest.xml was found at archive root.',
+      });
+    }
+
+    const signingInfo = await readApkSigningInfo(signingBytes);
+    if (!signingInfo.schemeLabel) {
+      warnings.push({
+        code: 'NO_V2_V3_SIG_BLOCK',
+        title: 'No APK Signature Scheme v2/v3 Block Found',
+        detail: 'Package may use v1 JAR signing only or be unsigned.',
+      });
+    }
+
+    if (dexCount === 0) {
+      warnings.push({
+        code: 'NO_DEX_FILES',
+        title: 'No DEX Bytecode Found',
+        detail: 'No classes*.dex entries were detected in this package.',
+      });
+    }
+
+    const validationStatus =
+      warnings.length === 0 ? 'VALID' : manifestBytes ? 'VALID_WITH_WARNINGS' : 'INVALID';
+
+    onProgress({
+      stage: 'STORING_WORKSPACE',
+      label: IMPORT_STAGE_LABELS.STORING_WORKSPACE,
+      detail: 'Persisting isolated package copy in app-private IndexedDB sandbox.',
+      progressPercent: 90,
+      fileName: file.name,
+      bytesProcessed: bytes.byteLength,
+      totalBytes: bytes.byteLength,
+    });
+
+    const now = Date.now();
+    const projectId = `proj_${now.toString(36)}_${fileSha256.slice(0, 8)}`;
+    const baseName = file.name.replace(/\.(apk|apks|xapk)$/i, '');
+
+    const project: InspectorProject = {
+      id: projectId,
+      name: appLabel || baseName || file.name,
+      packageNameHint: packageName,
+      versionName,
+      versionCode,
+      minSdkVersion,
+      targetSdkVersion,
+      appLabel,
+      containerType,
+      internalSourceCopyPath: `workspaces/${projectId}/source/${file.name}`,
+      dexCount,
+      nativeAbis,
+      splitCount: splits.length,
+      validationStatus,
+      warningsSummary: warnings.length > 0 ? `${warnings.length} validation warning(s)` : null,
+      projectState: 'READY',
+      analysisStatus: 'NOT_ANALYZED',
+      latestExtractionStatus: null,
+      latestExtractionVersion: 0,
+      fileMetadata: {
+        displayName: file.name,
+        byteSize: bytes.byteLength,
+        mimeType: file.type || 'application/vnd.android.package-archive',
+        sha256Hex: fileSha256,
+        sourceUriReference: `file://readonly/${file.name}`,
+        importedAtEpochMs: now,
+        isReadOnlySource: true,
+      },
+      workspaceRelativePath: `workspaces/${projectId}`,
+      createdAtEpochMs: now,
+      lastOpenedAtEpochMs: now,
+    };
+
+    await localStore.saveProjectArchive(projectId, bytes);
+
+    const validationSummary: ApkValidationSummary = {
+      containerType,
+      validationStatus,
+      packageName,
+      versionName,
+      versionCode,
+      minSdkVersion,
+      targetSdkVersion,
+      appLabel,
+      dexCount,
+      nativeAbis,
+      totalArchiveEntries: rawPaths.length,
+      totalUncompressedBytes,
+      splits,
+      warnings,
+      signingSchemeLabel: signingInfo.schemeLabel,
+      signingCertSha256: signingInfo.certSha256,
+      debuggable,
+      resizeableActivity,
+      hasLauncherActivity,
+      requestedPermissions,
+    };
+
+    onProgress({
+      stage: 'COMPLETE',
+      label: IMPORT_STAGE_LABELS.COMPLETE,
+      detail: 'Package validated and stored locally.',
+      progressPercent: 100,
+      fileName: file.name,
+      bytesProcessed: bytes.byteLength,
+      totalBytes: bytes.byteLength,
+    });
+
+    return {
+      ok: true,
+      result: {
+        project,
+        validationSummary,
+        storageOutcome: 'COPIED_WITH_SOURCE_REFERENCE',
+      },
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return {
+        ok: false,
+        cancelled: true,
+        error: makeAppError('CANCELLED', 'Import cancelled before completion.'),
+      };
+    }
+    return {
+      ok: false,
+      error: makeAppError(
+        'INTERNAL',
+        'Unexpected error while importing package.',
+        err instanceof Error ? err.message : String(err),
+      ),
+    };
+  }
+}
+
+export async function runArtifactExtraction(
+  project: InspectorProject,
+  limits: SecurityLimits,
+  onProgress: (percent: number, detail: string) => void,
+  signal?: AbortSignal,
+): Promise<{ ok: true; report: ExtractionReport } | { ok: false; error: AppError; cancelled?: boolean }> {
+  try {
+    onProgress(5, 'Reading isolated package copy from IndexedDB…');
+    const archiveBytes = await localStore.getProjectArchive(project.id);
+    if (!archiveBytes) {
+      return {
+        ok: false,
+        error: makeAppError(
+          'STORAGE_UNAVAILABLE',
+          'Working copy of this APK is missing or cleared. Re-import the package to extract.',
+        ),
+      };
+    }
+
+    let rawEntries: Record<string, Uint8Array>;
+    if (project.containerType === 'APK') {
+      rawEntries = unzipSync(archiveBytes);
+    } else {
+      const outer = unzipSync(archiveBytes);
+      const baseApkKey =
+        Object.keys(outer).find((k) => k.toLowerCase().endsWith('base.apk')) ||
+        Object.keys(outer).find((k) => k.toLowerCase().endsWith('.apk'));
+      if (!baseApkKey) {
+        return {
+          ok: false,
+          error: makeAppError('CORRUPT_ARCHIVE', 'No base APK found inside split container.'),
+        };
+      }
+      rawEntries = unzipSync(outer[baseApkKey]);
+    }
+
+    const paths = Object.keys(rawEntries).sort();
+    const nextVersion = project.latestExtractionVersion + 1;
+    const categoryCounts: Record<ExtractedArtifactCategory, number> = {
+      MANIFEST: 0,
+      DEX: 0,
+      RESOURCES: 0,
+      LAYOUTS: 0,
+      ASSETS: 0,
+      NATIVE_LIBS: 0,
+      SIGNING: 0,
+      OTHER: 0,
+    };
+    const artifacts: ExtractedArtifactEntry[] = [];
+    const warnings: ExtractionWarning[] = [];
+    let totalBytes = 0;
+
+    // Limit stored full binary entries in IndexedDB to keep browser fast while indexing all metadata
+    const maxBinaryStoreSize = 8 * 1024 * 1024;
+    let storedCount = 0;
+
+    for (let i = 0; i < paths.length; i++) {
+      if (signal?.aborted) {
+        return {
+          ok: false,
+          cancelled: true,
+          error: makeAppError('CANCELLED', 'Extraction cancelled by user.'),
+        };
+      }
+      const p = paths[i];
+      const safe = validateSafeArchivePath(p, limits);
+      if (!safe.ok) {
+        warnings.push({
+          code: 'UNSAFE_PATH_SKIPPED',
+          title: 'Unsafe path skipped',
+          detail: safe.error.userMessage,
+          entryPath: p,
+        });
+        continue;
+      }
+      const data = rawEntries[p];
+      const cat = classifyArchiveEntry(safe.normalizedPath);
+      categoryCounts[cat] += 1;
+      totalBytes += data.byteLength;
+
+      const shouldStorePayload =
+        cat === 'MANIFEST' ||
+        cat === 'DEX' ||
+        cat === 'LAYOUTS' ||
+        safe.normalizedPath === 'resources.arsc' ||
+        (cat === 'RESOURCES' && (safe.normalizedPath.endsWith('.xml') || data.byteLength <= 256 * 1024)) ||
+        (cat === 'ASSETS' && data.byteLength <= 256 * 1024);
+
+      let storedContent = false;
+      if (shouldStorePayload && data.byteLength <= maxBinaryStoreSize && storedCount < 600) {
+        await localStore.saveExtractedEntry(project.id, safe.normalizedPath, data);
+        storedContent = true;
+        storedCount++;
+      }
+
+      const hash = data.byteLength <= 16 * 1024 * 1024 ? await sha256Hex(data) : 'skipped_large_entry';
+
+      artifacts.push({
+        id: `art_${nextVersion}_${i}`,
+        projectId: project.id,
+        extractionVersion: nextVersion,
+        archivePath: p,
+        outputRelativePath: `extracted/v${nextVersion}/${safe.normalizedPath}`,
+        category: cat,
+        byteSize: data.byteLength,
+        compressedSize: data.byteLength,
+        sha256Hex: hash,
+        isText: isProbablyTextEntry(safe.normalizedPath),
+        storedContent,
+      });
+
+      if (i % 25 === 0 || i === paths.length - 1) {
+        onProgress(
+          10 + Math.round(((i + 1) / paths.length) * 80),
+          `Extracting ${i + 1} / ${paths.length} entries…`,
+        );
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+
+    const manifestData = rawEntries['AndroidManifest.xml'];
+    const manifestOverview = manifestData ? parseStructuredManifest(manifestData) : null;
+    if (!manifestOverview) {
+      warnings.push({
+        code: 'MANIFEST_MISSING',
+        title: 'AndroidManifest.xml missing',
+        detail: 'No root AndroidManifest.xml was found to decode.',
+      });
+    } else {
+      manifestOverview.warnings.forEach((w) =>
+        warnings.push({ code: 'MANIFEST_DECODE', title: 'Manifest warning', detail: w }),
+      );
+    }
+
+    const report: ExtractionReport = {
+      projectId: project.id,
+      extractionVersion: nextVersion,
+      status: warnings.length > 0 ? 'COMPLETED_WITH_WARNINGS' : 'COMPLETED',
+      completedAtEpochMs: Date.now(),
+      totalEntries: artifacts.length,
+      totalUncompressedBytes: totalBytes,
+      categoryCounts,
+      warnings,
+      manifestOverview,
+      artifacts,
+    };
+
+    await localStore.saveExtractionReport(project.id, report);
+    onProgress(100, 'Extraction snapshot persisted.');
+    return { ok: true, report };
+  } catch (err) {
+    return {
+      ok: false,
+      error: makeAppError(
+        'INTERNAL',
+        'Failed to extract APK artifacts.',
+        err instanceof Error ? err.message : String(err),
+      ),
+    };
+  }
+}
