@@ -5,8 +5,8 @@
 REA is currently a React 19 + TypeScript + Vite application. This branch adds a Capacitor 9.1.1 Android shell around the existing built web application.
 
 - Android application ID: `com.aistudio.apkinspector.vkmqtr`
-- Web application version: `1.30.0`
-- Android version code: `36`
+- Web application version: `1.32.0`
+- Android version code: `38`
 - Minimum Android version from the Capacitor 9 platform line: Android 8 / API 26
 - Build output: APK (not an Android App Bundle)
 - Web assets are bundled locally in the APK; the app does not require a hosted web server to open its main UI.
@@ -22,6 +22,7 @@ npm install
 npm run build
 npx cap add android
 npx cap sync android
+npm run android:inject
 npx cap open android
 ```
 
@@ -30,6 +31,7 @@ After the first `cap add`, future web changes use:
 ```bash
 npm run build
 npx cap sync android
+npm run android:inject
 ```
 
 To build a debug APK from a configured Android SDK environment:
@@ -110,12 +112,12 @@ Download the signed release artifact from the successful workflow run. Verify th
 
 ## Release versioning
 
-The Android package dynamically reads `versionName` from `package.json` and `versionCode` from `src/core/security.ts` (currently `1.30.0` / `versionCode 36`). Every subsequent distributed Android update must increase `versionCode`. Keep the application ID unchanged.
+The Android package dynamically reads `versionName` from `package.json` and `versionCode` from `src/core/security.ts` (currently `1.32.0` / `versionCode 38`). Every subsequent distributed Android update must increase `versionCode`. Keep the application ID unchanged.
 
 ## Publish to GitHub Releases automatically
 
 The `publish-release` job in `.github/workflows/android-apk.yml` automatically publishes `app-release.apk` and `app-release.apk.sha256` to **GitHub Releases** whenever you:
-- Push to `main` with the four Android signing secrets configured (defaults tag to `v<package.json version>`, e.g., `v1.30.0`),
+- Push to `main` with the four Android signing secrets configured (defaults tag to `v<package.json version>`, e.g., `v1.32.0`),
 - Run the **Android APK** workflow manually in GitHub Actions (`publish_release` defaults to `true`), or
 - Push a `v*` tag (for example `git tag v1.0.0 && git push origin v1.0.0`).
 

@@ -1,6 +1,6 @@
 # Architecture — REA / APK Inspector Studio
 
-> **Truthfulness Notice:** This document reflects the live repository architecture (`1.30.0`, `versionCode: 36`). The browser-first React/TypeScript/Capacitor workstation delivers Batches 0–6 statically in-browser; native Android plugins (Batches 7–8) remain planned and unimplemented.
+> **Truthfulness Notice:** This document reflects the live repository architecture (`1.32.0`, `versionCode: 38`). Batches 0–6 and Batch 8 polish run statically in-browser; Batch 7 stages reproducible Kotlin Capacitor plugins under `native/android/plugins/` with CI injection (`scripts/inject-android-plugins.mjs`) and a TypeScript provider handshake (`src/core/providers/*`). Physical Android device testing, Kotlin CI compilation, and optional external host rebuild service deployment remain pending.
 
 ## 1. Current Architecture Summary
 
@@ -26,7 +26,7 @@ User Device / Browser (or CI-generated Capacitor Android WebView)
 │   ├── Decompiler & Explorer: decompilerEngine.ts, explorerEngine.ts
 │   ├── Graph & Preview: callGraphEngine.ts, previewEngine.ts, previewExport.ts
 │   ├── Security & Inspection: securityPostureEngine.ts (incl. SARIF 2.1.0), advancedInspectionEngine.ts, elfInspectorEngine.ts
-│   ├── Working Copy & Guards: editorEngine.ts, liveUpdateEngine.ts, rebuildPipelineEngine.ts
+│   ├── Working Copy & Guards: editorEngine.ts, liveUpdateEngine.ts, rebuildPipelineEngine.ts, hostRebuildClient.ts
 │   └── Evidence, Reliability & Testing: runtimeEvidenceEngine.ts, reliabilityEngine.ts, testingLabEngine.ts
 │
 ├── Web Worker Offloading
@@ -34,17 +34,20 @@ User Device / Browser (or CI-generated Capacitor Android WebView)
 │
 ├── Core Contracts & Security Guards (src/core/*)
 │   ├── capabilities.ts, security.ts, logger.ts, errorModel.ts, models.ts
-│   ├── nativeBridge.ts (strict allowlisted contract; BROWSER_ONLY today)
+│   ├── nativeBridge.ts (strict allowlisted contract; expanded for Phase 3/4)
+│   ├── providers/ (providerContracts.ts, browserProvider.ts, capacitorAndroidProvider.ts, index.ts)
 │   └── Local Persistence (4 IndexedDB stores + localStorage)
 │       ├── storage.ts (apk_inspector_studio_db — includes derived cache clearing & detailed quota stats)
 │       ├── editorStorage.ts (apk_inspector_editor_db)
 │       ├── liveUpdateStorage.ts (apk_inspector_live_update_db)
 │       └── advancedStorage.ts (apk_inspector_advanced_db)
 │
-└── CI-Generated Android Wrapper (not committed in repo)
+└── Reproducible Android Native Plugins & CI Wrapper
+    ├── native/android/plugins/ (6 Kotlin Capacitor plugins — source of truth in git)
+    ├── scripts/inject-android-plugins.mjs (idempotent injection after cap sync)
     ├── capacitor.config.ts (appId: com.aistudio.apkinspector.vkmqtr)
     ├── scripts/configure-android-release.mjs
-    └── .github/workflows/android-apk.yml (generates android/ at build time)
+    └── .github/workflows/android-apk.yml (generates android/, injects plugins, compiles APK)
 ```
 
 ## 2. Execution Boundary: What Runs Where
@@ -60,21 +63,21 @@ User Device / Browser (or CI-generated Capacitor Android WebView)
 | Reconstructed UI preview & standalone HTML/ZIP export | Browser (static XML/resource approximation) | Active (not real app execution) |
 | Testing Lab (14 deterministic `TEST_FIXTURE` checks) & Crash Diagnostics | Browser (in-memory + IndexedDB) | Active (`TEST_FIXTURE` only) |
 | Runtime evidence log parser | Browser (user-imported logs / optional sandbox self-test) | Limited (no live external hooking) |
-| APK rebuild, alignment, cryptographic signing | Requires isolated JVM/Android toolchain | **Unavailable in browser** |
-| Native `PackageInstaller` / OS install & launch | Requires custom native Android Capacitor plugin | **Planned / Not implemented** |
-| Persistent SAF directory grants & native workspace | Requires custom native Android Capacitor plugin | **Planned / Not implemented** |
+| APK rebuild, alignment, cryptographic signing | Optional external host service (`hostRebuildClient.ts` + `docs/HOST_REBUILD_SERVICE_SPEC.md`) | **Unavailable in browser** |
+| Native `PackageInstaller` / OS install & launch | Kotlin plugin staged (`native/android/plugins/ReaPackageInstallerPlugin.kt`) | **CI compile & device test pending** |
+| Persistent SAF directory grants & native workspace | Kotlin plugins staged (`ReaDocumentPickerPlugin.kt`, `ReaWorkspacePlugin.kt`) | **CI compile & device test pending** |
 | Device-wide Logcat / external app instrumentation | Blocked by Android sandbox / unprivileged runtime | **Blocked by platform** |
 
-## 3. Planned Native Components (Batches 7–8, Not Yet Implemented)
+## 3. Native Android Plugins (Batch 7 — Source Staged, CI Build & Device Test Pending)
 
-No committed `android/` directory or custom Kotlin plugins exist in the repository yet:
+Six Kotlin Capacitor plugin sources live under `native/android/plugins/` and are injected automatically into the generated `android/` tree by `scripts/inject-android-plugins.mjs` during CI:
 
-- `ReaCapabilitiesPlugin` — real device/API/ABI handshake
+- `ReaCapabilitiesPlugin` — real device/API/ABI/storage/install-permission handshake
 - `ReaDocumentPickerPlugin` — native SAF picker and persisted URI grants
-- `ReaWorkspacePlugin` — app-private streaming workspace and free-space checks
-- `ReaPackageInstallerPlugin` — session-based APK/split installation with PackageManager verification
-- `ReaInstalledAppsPlugin` — package-visibility-aware installed app metadata
-- `ReaDiagnosticsPlugin` — native crash and diagnostic bundle export
+- `ReaWorkspacePlugin` — canonical safe-path app-private workspace, `StatFs` free-space preflight, chunked SHA-256, SAF export
+- `ReaPackageInstallerPlugin` — session-based APK/split installation with user confirmation and `PackageManager` verification
+- `ReaInstalledAppsPlugin` — `<queries>`-scoped installed app metadata, app details, launch, and system uninstall request (no `QUERY_ALL_PACKAGES`)
+- `ReaDiagnosticsPlugin` — redacted device memory/storage and REA JVM process health snapshot (no `READ_LOGS`)
 
 ## 4. Security Invariants
 

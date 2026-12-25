@@ -1,7 +1,7 @@
 {
   "name": "apk-inspector-studio",
   "private": true,
-  "version": "1.30.0",
+  "version": "1.32.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
@@ -13,6 +13,7 @@
     "check": "npm run typecheck && npm run test && npm run build",
     "android:init": "cap add android",
     "android:sync": "cap sync android",
+    "android:inject": "node scripts/inject-android-plugins.mjs",
     "android:open": "cap open android"
   },
   "dependencies": {

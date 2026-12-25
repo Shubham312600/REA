@@ -15,6 +15,10 @@ import type {
 } from '../core/models';
 import { classifyUnknownError } from '../core/errorModel';
 import { redactLogText, sanitizeRuntimeDetail, shouldLogLevel } from '../core/logger';
+import {
+  performNativeCapabilityHandshake,
+  type NativeCapabilityHandshake,
+} from '../core/providers';
 import { APP_BUILD_INFO, createSecurityLimitsFromPreset } from '../core/security';
 import { localStore } from '../core/storage';
 
@@ -99,6 +103,7 @@ interface AppStateContextValue {
   refreshStorage: () => Promise<void>;
   clearDerivedCaches: () => Promise<void>;
   clearAllLocalData: () => Promise<void>;
+  nativeHandshake: NativeCapabilityHandshake | null;
   snackbarMessage: string | null;
   showSnackbar: (message: string) => void;
   consumeSnackbar: () => void;
@@ -133,11 +138,26 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [lastOperation, setLastOperation] = useState<string | null>(null);
   const [storageSummary, setStorageSummary] = useState<WorkspaceStorageSummary | null>(null);
   const [detailedStorageStats, setDetailedStorageStats] = useState<DetailedStorageStats | null>(null);
+  const [nativeHandshake, setNativeHandshake] = useState<NativeCapabilityHandshake | null>(null);
   const [snackbarMessage, setSnackbarMessage] = useState<string | null>(null);
 
   const [resolvedTheme, setResolvedTheme] = useState<'DARK' | 'LIGHT'>(() =>
     applyThemeClass(localStore.getSettings().themeMode),
   );
+
+  useEffect(() => {
+    let active = true;
+    performNativeCapabilityHandshake()
+      .then((result) => {
+        if (active) setNativeHandshake(result);
+      })
+      .catch(() => {
+        if (active) setNativeHandshake(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const route = navStack[navStack.length - 1];
 
@@ -527,6 +547,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       refreshStorage,
       clearDerivedCaches,
       clearAllLocalData,
+      nativeHandshake,
       snackbarMessage,
       showSnackbar,
       consumeSnackbar,
@@ -567,6 +588,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       refreshStorage,
       clearDerivedCaches,
       clearAllLocalData,
+      nativeHandshake,
       snackbarMessage,
       showSnackbar,
       consumeSnackbar,

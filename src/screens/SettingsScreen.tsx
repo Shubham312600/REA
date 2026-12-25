@@ -3,8 +3,10 @@ import {
   Database,
   FileText,
   HardDrive,
+  HelpCircle,
   Info,
   LayoutPanelLeft,
+  Lock,
   Monitor,
   Moon,
   Palette,
@@ -303,6 +305,76 @@ export function SettingsScreen() {
               <p className="text-xs text-ink-secondary">{rec.rationale}</p>
             </div>
           ))}
+        </div>
+
+        {/* Privacy & Data Handling */}
+        <SectionHeader title="Privacy & Data Handling" icon={<Lock className="h-4.5 w-4.5" />} />
+        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="flex flex-col gap-1">
+            <span className="text-sm font-medium text-ink-primary">Local-Only Storage</span>
+            <p className="text-ink-secondary leading-relaxed">
+              Imported APKs, decoded caches, working copies, and diagnostic logs stay in your browser&apos;s IndexedDB and localStorage. Nothing is uploaded automatically.
+            </p>
+          </div>
+          <div className="flex flex-col gap-1">
+            <span className="text-sm font-medium text-ink-primary">Zero Background Telemetry</span>
+            <p className="text-ink-secondary leading-relaxed">
+              No analytics trackers, ad SDKs, or silent crash uploads run inside REA. Diagnostic exports only happen when you click export.
+            </p>
+          </div>
+          <div className="flex flex-col gap-1">
+            <span className="text-sm font-medium text-ink-primary">Automatic Secret Redaction</span>
+            <p className="text-ink-secondary leading-relaxed">
+              Logs, crash stacks, imported runtime text, and diagnostic bundles redact tokens, emails, local paths, and sensitive key-value strings before storage or export.
+            </p>
+          </div>
+          <div className="flex flex-col gap-1">
+            <span className="text-sm font-medium text-ink-primary">Original Archives Stay Read-Only</span>
+            <p className="text-ink-secondary leading-relaxed">
+              Edits always write to isolated working-copy revisions. Clearing local data below permanently wipes all 4 local databases.
+            </p>
+          </div>
+        </div>
+
+        {/* Help & Troubleshooting */}
+        <SectionHeader title="Help & Troubleshooting" icon={<HelpCircle className="h-4.5 w-4.5" />} />
+        <div className="rounded-xl border border-outline-variant bg-surface-low divide-y divide-outline-variant/60 text-xs">
+          <details className="group p-3.5">
+            <summary className="cursor-pointer list-none font-medium text-ink-primary flex items-center justify-between gap-2">
+              <span>Why was my APK/APKS/XAPK import rejected or marked corrupt?</span>
+              <span className="text-ink-secondary text-[11px] group-open:rotate-180 transition-transform">▾</span>
+            </summary>
+            <p className="mt-2 text-ink-secondary leading-relaxed">
+              REA enforces size, entry-count, directory-depth, path-traversal, and compression-ratio limits to prevent browser freezes and malformed archives. Try selecting the Workstation safety preset above if a legitimate archive exceeds the Standard limit, or verify the file SHA-256 and re-export it cleanly.
+            </p>
+          </details>
+          <details className="group p-3.5">
+            <summary className="cursor-pointer list-none font-medium text-ink-primary flex items-center justify-between gap-2">
+              <span>Why did my saved projects disappear after clearing browser data?</span>
+              <span className="text-ink-secondary text-[11px] group-open:rotate-180 transition-transform">▾</span>
+            </summary>
+            <p className="mt-2 text-ink-secondary leading-relaxed">
+              All data is stored locally in IndexedDB with no cloud account. Clearing site data, using private/incognito browsing, or hitting device storage pressure can evict local caches. Export important reports and SARIF/JSON findings regularly.
+            </p>
+          </details>
+          <details className="group p-3.5">
+            <summary className="cursor-pointer list-none font-medium text-ink-primary flex items-center justify-between gap-2">
+              <span>Why are APK rebuild, signing, and OS install unavailable in browser mode?</span>
+              <span className="text-ink-secondary text-[11px] group-open:rotate-180 transition-transform">▾</span>
+            </summary>
+            <p className="mt-2 text-ink-secondary leading-relaxed">
+              Browsers cannot safely execute Android JVM tools (aapt2, apktool, zipalign, apksigner) or invoke PackageInstaller. Native Kotlin Capacitor plugins are staged for Android CI builds, and APK rebuild requires an optional user-hosted isolated build service.
+            </p>
+          </details>
+          <details className="group p-3.5">
+            <summary className="cursor-pointer list-none font-medium text-ink-primary flex items-center justify-between gap-2">
+              <span>How do I capture and share a safe bug report?</span>
+              <span className="text-ink-secondary text-[11px] group-open:rotate-180 transition-transform">▾</span>
+            </summary>
+            <p className="mt-2 text-ink-secondary leading-relaxed">
+              Open the Diagnostics Console above to inspect recent logs, run the Testing Lab fixture suite, and export a redacted JSON diagnostic bundle. Review the exported file before sharing it.
+            </p>
+          </details>
         </div>
 
         {/* Local Data Management */}

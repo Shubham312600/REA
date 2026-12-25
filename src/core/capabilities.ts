@@ -156,13 +156,13 @@ export function inspectCapabilities(): CapabilityItem[] {
       id: 'cap_actual_preview',
       title: 'Actual App Preview Engine',
       summary:
-        'Pre-launch signing/ABI/SDK compatibility checks and user-attached screenshots are active. Native PackageInstaller launch is unavailable inside a web browser sandbox.',
+        'Pre-launch signing/ABI/SDK compatibility checks and user-attached screenshots are active. Six reproducible Kotlin Capacitor plugins (including PackageInstaller sessions) live in native/android/plugins/ for CI Android APK builds; native install remains unavailable inside a web browser sandbox.',
       category: 'RUNTIME_ISOLATION',
       status: 'UNAVAILABLE',
       readinessStatus: 'BLOCKED_BY_PLATFORM',
-      platform: 'Requires native Android PackageInstaller host',
-      limitations: 'Cannot install or launch APKs from the browser.',
-      evidence: 'ANDROID_NATIVE_INTEGRATION.md + nativeBridge.test.ts',
+      platform: 'Browser: unavailable • Android APK: Kotlin plugin source staged for CI/device verification',
+      limitations: 'Cannot install or launch APKs from the browser; physical Android device testing pending.',
+      evidence: 'native/android/plugins/ + batch7NativeFoundation.test.ts',
     },
     {
       id: 'cap_runtime_instrumentation',

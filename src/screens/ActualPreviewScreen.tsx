@@ -67,7 +67,7 @@ const STRATEGY_B_OPTIONS = [
 ];
 
 export function ActualPreviewScreen({ projectId }: { projectId: string }) {
-  const { projects, navigate, goBack, showSnackbar, recordActivity } = useAppState();
+  const { projects, navigate, goBack, showSnackbar, recordActivity, nativeHandshake } = useAppState();
   const project = projects.find((p) => p.id === projectId) ?? null;
 
   const [report, setReport] = useState<CompatibilityReport | null>(null);
@@ -183,14 +183,40 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
       />
 
       <div className="flex-1 overflow-y-auto p-4 pb-24 max-w-5xl w-full mx-auto flex flex-col gap-4">
-        {/* Truthfulness Notice */}
+        {/* Live Native Provider Handshake Banner */}
         <div className="rounded-xl border border-caution/35 bg-surface-container p-3.5 flex items-start gap-2.5">
           <ShieldAlert className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
-          <div className="text-xs text-ink-secondary leading-relaxed">
-            <span className="font-semibold text-ink-primary">Browser Sandbox Boundary:</span>{' '}
-            This web edition cannot invoke Android <code className="font-mono-code text-ink-primary">PackageInstaller</code>{' '}
-            or execute APK bytecode natively. Pre-launch compatibility checks, signing digest verification, and
-            user-attached runtime screenshots work offline directly in your browser.
+          <div className="text-xs text-ink-secondary leading-relaxed flex-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap mb-1">
+              <span className="font-semibold text-ink-primary">
+                {nativeHandshake?.nativeHostAvailable
+                  ? 'Active Host: Native Android Capacitor Bridge'
+                  : 'Browser Sandbox Boundary (BROWSER-ONLY)'}
+              </span>
+              <StatusChip
+                label={
+                  nativeHandshake?.nativeHostAvailable
+                    ? 'OBSERVED DEVICE'
+                    : 'NATIVE BRIDGE UNAVAILABLE'
+                }
+                tone={nativeHandshake?.nativeHostAvailable ? 'ready' : 'caution'}
+              />
+            </div>
+            {nativeHandshake?.nativeHostAvailable && nativeHandshake.deviceInfo ? (
+              <span>
+                Connected to {nativeHandshake.deviceInfo.manufacturer}{' '}
+                {nativeHandshake.deviceInfo.model} (Android{' '}
+                {nativeHandshake.deviceInfo.release}, API {nativeHandshake.deviceInfo.sdkInt},{' '}
+                {nativeHandshake.deviceInfo.supportedAbis.join(', ')}). Registered plugins:{' '}
+                {nativeHandshake.registeredPlugins.length}. Unknown-sources permission:{' '}
+                {nativeHandshake.deviceInfo.canRequestPackageInstalls ? 'Granted' : 'Not granted'}.
+              </span>
+            ) : (
+              <span>
+                {nativeHandshake?.fallbackReason ??
+                  'This web edition cannot invoke Android PackageInstaller or execute APK bytecode natively. Native Kotlin Capacitor plugins are bundled in native/android/plugins/ for CI Android APK builds.'}
+              </span>
+            )}
           </div>
         </div>
 
@@ -201,18 +227,27 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
           <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <span className="font-display text-sm font-semibold text-ink-primary">Strategy A: OS Install</span>
-              <StatusChip label="UNAVAILABLE" tone="error" />
+              <StatusChip
+                label={
+                  nativeHandshake?.nativeHostAvailable ? 'PLUGIN READY' : 'UNAVAILABLE'
+                }
+                tone={nativeHandshake?.nativeHostAvailable ? 'info' : 'error'}
+              />
             </div>
             <p className="text-xs text-ink-secondary flex-1">
-              User-confirmed native <code className="font-mono-code">PackageInstaller</code> session. Requires
-              Android OS hardware runtime; unavailable in web browsers.
+              User-confirmed native <code className="font-mono-code">PackageInstaller</code> session
+              via <code className="font-mono-code">ReaPackageInstallerPlugin</code>. Requires
+              Android OS runtime and explicit user consent; unavailable in web browsers.
             </p>
             <button
               type="button"
               disabled
               className="mt-1 h-9 rounded-lg border border-outline-variant text-xs font-medium text-ink-secondary opacity-50 flex items-center justify-center gap-1.5 cursor-not-allowed"
             >
-              <Lock className="h-3.5 w-3.5" /> Unavailable in Browser
+              <Lock className="h-3.5 w-3.5" />{' '}
+              {nativeHandshake?.nativeHostAvailable
+                ? 'Awaiting Workspace APK Staging'
+                : 'Unavailable in Browser'}
             </button>
           </div>
 

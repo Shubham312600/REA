@@ -1,49 +1,56 @@
-# Production Release Checklist — APK Inspector Studio (`1.22.0`)
+# Production Release Checklist — APK Inspector Studio / REA (`1.32.0`, `versionCode: 38`)
 
-**Decision Rule:** Release decision is **`NO-GO`** until every mandatory gate below has verified evidence.
+**Decision Rule:** Public production promotion decision remains **`NO-GO`** until every unchecked external/device gate below has verified evidence.
 
 ## Gate A — Repository Integrity
-- [ ] Release branch created from intended `main` commit *(BLOCKED: no `.git` repository in this workspace)*
-- [ ] Working tree and commit SHA recorded *(BLOCKED: no `.git` repository in this workspace)*
-- [x] Lockfile present (`bun.lock`)
-- [x] No secrets, private keys, or test credentials in source (`src/` & `index.html` scanned)
+- [ ] Release branch created from intended `main` commit *(BLOCKED in container: no `.git` repository present; commit/tag from owner workstation)*
+- [ ] Working tree and commit SHA recorded *(BLOCKED in container: no `.git` repository present)*
+- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`1.32.0` / `versionCode: 38`)
+- [x] Lockfile present (`package-lock.json` / `bun.lock`)
+- [x] No secrets, private keys, or test credentials in source (`src/`, `native/android/plugins/`, and `index.html` scanned)
 
 ## Gate B — Engineering Quality
 - [x] `npm run typecheck` passes (`tsc --noEmit`, 0 errors)
 - [x] `npm run lint` passes (`tsc --noEmit`, 0 errors)
-- [x] Unit & integration tests pass (`npx --yes tsx --test src/engines/*.test.ts` — 68/68)
-- [x] Browser smoke tests pass in headless Chromium (`1440×900` & `390×844`, Light/Dark/System themes, 0 console errors/warnings)
-- [x] Production build passes (`npm run build`, `sourcemap: false`, 0 `.map` files)
-- [ ] Tests included in `tsc` project (`tsconfig.json` excludes `src/**/*.test.ts`; `@types/node` not installed)
-- [ ] GitHub Actions CI run completed on clean runner *(workflow added at `.github/workflows/ci.yml`, not yet executed remotely)*
+- [x] Unit & integration tests pass (`npm run test` — **104/104** across **21 suites**)
+- [x] Browser smoke tests pass in headless Chromium (`1440×900` & `390×844`, 0 console errors/warnings)
+- [x] Production build passes (`npm run build` / `vite build`, code-split lazy routes, `sourcemap: false`)
+- [x] Idempotent Android plugin injection script (`scripts/inject-android-plugins.mjs`) verified via temp-dir test
+- [ ] Remote GitHub Actions CI run compiling Kotlin Capacitor plugins (`.github/workflows/android-apk.yml`) *(no JDK/Gradle/Android SDK in container)*
+- [ ] Remote CI run for web lint/test/build workflow (`.github/workflows/ci.yml`)
 
 ## Gate C — Security & Data Integrity
 - [x] Malformed archive, traversal, duplicate-path, and expansion-ratio tests pass
 - [x] Parser bounds checks pass (XML, DEX payloads, ELF, regex, search timeout)
-- [x] Zero `dangerouslySetInnerHTML`, `eval`, `new Function`, `window.alert`, `window.open`
-- [x] Worker message validation and error recovery added (`callGraphLayoutWorker.ts`)
+- [x] Zero `dangerouslySetInnerHTML`, `eval`, `new Function`, `document.write`, `window.alert`, `window.open` across `src/`
+- [x] Native bridge allowlist blocks shell execution, arbitrary FS paths, and untrusted origins (`src/core/nativeBridge.ts`)
+- [x] Isolated host rebuild client enforces HTTPS/loopback-only URLs, secret-free signing profiles, payload caps, timeouts, and token redaction (`src/engines/hostRebuildClient.ts`)
+- [x] Kotlin plugin hygiene verified (no `QUERY_ALL_PACKAGES`, `READ_LOGS`, or `MANAGE_EXTERNAL_STORAGE` in executable code)
+- [x] Worker message validation and error recovery wired (`callGraphLayoutWorker.ts`)
 - [x] Project cascade deletion wired across all 4 IndexedDB databases
-- [x] Storage unavailability, `onblocked`, `onversionchange`, and `tx.onabort` handled
 - [x] Secret redaction verified in logs, runtime imports, checkpoints, diagnostic bundles, and security reports
-- [ ] Automated dependency vulnerability scan (`npm audit` unavailable — `bun.lock` used without `package-lock.json`)
-- [x] Direct dependency licenses verified permissive (MIT, ISC, Apache-2.0)
+- [ ] Automated dependency vulnerability scan (`npm audit` on owner machine / CI)
 
-## Gate D — Product Behavior
-- [x] Capability registry carries controlled `readinessStatus`, `platform`, `limitations`, and `evidence` on all 16 entries
+## Gate D — Product Behavior & Accessibility
+- [x] Capability registry carries controlled `readinessStatus`, `platform`, `limitations`, and `evidence` on every entry
 - [x] Out-of-scope browser-impossible capabilities (`cap_rebuild_sign_pipeline`, `cap_actual_preview`) truthfully marked `UNAVAILABLE` / `BLOCKED_BY_PLATFORM`
-- [x] Static-analysis caveats distinguish indicators from runtime proof
-- [x] Light, Dark, and System theme selector works with pre-paint anti-flash script and reload persistence
+- [x] Zero fake runtime targets (`SampleInstrumentedTarget` / `SampleCacheHelper` absent); demo self-test defaults to `false`
+- [x] Settings includes **Privacy & Data Handling** summary and collapsible **Help & Troubleshooting** section
+- [x] Accessibility basics verified: skip-to-main link, global `:focus-visible`, `prefers-reduced-motion`, roving `tabIndex` keyboard tabs in Diagnostics
+- [x] Light, Dark, and System theme selector works with pre-paint anti-flash script
 
-## Gate E — Release Verification
-- [ ] Production build deployed to staging URL & smoke-tested
+## Gate E — External Device & Deployment Verification
+- [ ] Production web build deployed to staging URL & smoke-tested
 - [ ] Verified on at least two browser engines (Firefox/Safari/Edge alongside Chromium)
-- [ ] Verified on a real Android mobile browser and real `> 50 MB` APK fixture
-- [ ] Rollback procedure tested against previous release artifact/tag
+- [ ] Signed Android APK built via GitHub Actions and installed on a physical Android device
+- [ ] Physical device verification of SAF picker, workspace storage, `PackageInstaller` session prompt, installed-app query visibility, and back/rotation/safe-area behavior
+- [ ] Real `> 50 MB` APK fixture profiling on physical device
+- [ ] Optional external host rebuild service deployed & end-to-end tested (only if user enables APK rebuild/signing)
 
 ## Rollback Plan
-1. Keep the prior static build artifact (`dist/` from `1.21.0`) archived prior to promotion.
-2. On regression, revert hosting deployment to the prior static artifact.
-3. Because IndexedDB schemas (`v1`) remain backward-compatible, existing browser-local project data remains readable without destructive migration.
+1. Keep the prior static build artifact (`1.31.0`) and signed Android release APK archived prior to promotion.
+2. On regression, revert hosting deployment to the prior static artifact; Android users cannot downgrade `versionCode` in place so publish a forward fix with an incremented `versionCode`.
+3. IndexedDB schemas remain backward-compatible so existing browser-local project data remains readable without destructive migration.
 
-## Current Release Decision: **`NO-GO`** (Preview / Beta Ready)
-All in-container code, test, build, security-boundary, and Chromium smoke checks pass. Release remains **`NO-GO`** for public production promotion until the unchecked external gates above (git branch/SHA/tag, remote CI execution, vulnerability audit, multi-browser & real-device/large-APK profiling) are completed.
+## Current Release Decision: **`NO-GO`** (Browser Workstation Complete & Verified; External CI / Device Gates Pending)
+All in-container Batches 0–8 deliverables, tests, build checks, security scans, and Chromium smoke checks pass for **`1.32.0` (`versionCode: 38`)**. Public production promotion remains **`NO-GO`** until the unchecked external gates above (git commit/tag, remote CI Kotlin compilation, dependency audit, multi-browser matrix, and physical Android device testing) are completed.
