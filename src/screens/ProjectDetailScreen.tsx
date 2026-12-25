@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Code2,
   Copy,
+  FileDiff,
   FileEdit,
   FileText,
   FolderOpen,
@@ -24,6 +25,10 @@ import type {
 import { formatByteSize, formatSdkRange, formatVersionDisplay } from '../core/format';
 import { localStore } from '../core/storage';
 import { runArtifactExtraction } from '../engines/apkEngine';
+import {
+  verifyStoredProjectIntegrity,
+  type ProjectIntegrityReport,
+} from '../engines/archiveIntegrityEngine';
 import { useAppState } from '../state/AppStateContext';
 import {
   EmptyState,
@@ -71,15 +76,34 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
   const [browserOpen, setBrowserOpen] = useState(false);
   const [catFilter, setCatFilter] = useState<'ALL' | ExtractedArtifactCategory>('ALL');
   const [search, setSearch] = useState('');
+  const [integrityReport, setIntegrityReport] = useState<ProjectIntegrityReport | null>(null);
+  const [checkingIntegrity, setCheckingIntegrity] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setLoading(true);
+    setIntegrityReport(null);
     localStore
       .getExtractionReport(projectId)
       .then((r) => setReport(r ?? null))
       .finally(() => setLoading(false));
   }, [projectId]);
+
+  const handleVerifyIntegrity = async () => {
+    if (!project) return;
+    setCheckingIntegrity(true);
+    try {
+      const [archiveBytes, extReport] = await Promise.all([
+        localStore.getProjectArchive(project.id),
+        localStore.getExtractionReport(project.id),
+      ]);
+      const result = await verifyStoredProjectIntegrity(project, archiveBytes, extReport);
+      setIntegrityReport(result);
+      showSnackbar(`Integrity check: ${result.status}`);
+    } finally {
+      setCheckingIntegrity(false);
+    }
+  };
 
   const startExtraction = async () => {
     if (!project) return;
@@ -265,6 +289,75 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
       <div className="w-full max-w-[960px] mx-auto px-4 py-4 flex flex-col gap-4 pb-10">
         {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
 
+        {/* Source Integrity Verification Card */}
+        <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
+              <span className="text-sm font-semibold text-ink-primary">Source Archive Integrity</span>
+              {integrityReport && (
+                <StatusChip
+                  label={integrityReport.status}
+                  tone={
+                    integrityReport.status === 'HEALTHY'
+                      ? 'ready'
+                      : integrityReport.status === 'WARNING'
+                        ? 'caution'
+                        : 'error'
+                  }
+                />
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={checkingIntegrity}
+              onClick={handleVerifyIntegrity}
+              className="h-8 px-3 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              {checkingIntegrity ? 'Verifying…' : 'Verify SHA-256'}
+            </button>
+          </div>
+          {integrityReport ? (
+            <div className="text-xs text-ink-secondary flex flex-col gap-1.5">
+              <div className="font-mono-code break-all">
+                Expected: {integrityReport.expectedSha256 ? `${integrityReport.expectedSha256.slice(0, 24)}…` : 'Not recorded'} ({formatByteSize(integrityReport.expectedByteSize)})
+              </div>
+              <div className="font-mono-code break-all">
+                Actual: {integrityReport.actualSha256 ? `${integrityReport.actualSha256.slice(0, 24)}… (${formatByteSize(integrityReport.actualByteSize ?? 0)})` : 'Missing source archive'}
+              </div>
+              {integrityReport.issues.map((issue) => (
+                <p
+                  key={issue.code}
+                  className={issue.severity === 'ERROR' ? 'text-error' : 'text-caution'}
+                >
+                  {issue.message}
+                </p>
+              ))}
+              {integrityReport.repairActions.length > 0 && (
+                <div className="flex items-center gap-2 flex-wrap pt-1">
+                  {integrityReport.repairActions.map((act) => (
+                    <button
+                      key={act.id}
+                      type="button"
+                      onClick={() => {
+                        if (act.id === 'RE_IMPORT_SOURCE') navigate({ name: 'import' });
+                        else if (act.id === 'RE_EXTRACT_ARTIFACTS') startExtraction();
+                      }}
+                      className="h-8 px-3 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90"
+                    >
+                      {act.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs text-ink-secondary">
+              Verify that the stored read-only APK copy in IndexedDB still matches its import-time SHA-256 hash and byte size.
+            </p>
+          )}
+        </div>
+
         {/* Package Summary Card */}
         <div className="rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -330,6 +423,13 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
               className="h-11 rounded-xl border border-ready/40 bg-ready-container/30 text-xs font-semibold text-ready flex items-center justify-center gap-1.5 hover:bg-ready-container/50"
             >
               <FileEdit className="h-4 w-4" /> Code Editor
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate({ name: 'compare', leftProjectId: project.id })}
+              className="h-11 rounded-xl border border-outline-variant text-xs font-semibold text-ink-primary flex items-center justify-center gap-1.5 hover:bg-surface-container"
+            >
+              <FileDiff className="h-4 w-4 text-primary" /> Compare APKs
             </button>
             <button
               type="button"

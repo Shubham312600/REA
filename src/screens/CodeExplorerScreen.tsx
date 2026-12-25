@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Bookmark,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -11,6 +13,7 @@ import {
   Folder,
   GitBranch,
   Layers,
+  RefreshCw,
   Search,
   WrapText,
 } from 'lucide-react';
@@ -25,9 +28,12 @@ import { localStore } from '../core/storage';
 import {
   buildPackageTree,
   buildSearchIndex,
+  checkSearchIndexConsistency,
   executeIndexedSearch,
+  rebuildSearchIndex,
   tokenizeCodeLine,
   type PackageTreeNode,
+  type SearchIndexConsistencyReport,
 } from '../engines/explorerEngine';
 import { useAppState } from '../state/AppStateContext';
 import {
@@ -77,6 +83,8 @@ export function CodeExplorerScreen({
   const [matchMode, setMatchMode] = useState<SearchMatchMode>('SUBSTRING');
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [activeScopes, setActiveScopes] = useState<Set<SearchScope>>(new Set());
+  const [indexRev, setIndexRev] = useState(0);
+  const [indexReport, setIndexReport] = useState<SearchIndexConsistencyReport | null>(null);
 
   useEffect(() => {
     setLoading(true);
@@ -113,12 +121,30 @@ export function CodeExplorerScreen({
     [data, dexFilter],
   );
 
-  const searchIndex = useMemo(() => (data ? buildSearchIndex(data) : []), [data]);
+  const searchIndex = useMemo(() => {
+    if (!data) return [];
+    return indexRev >= 0 ? buildSearchIndex(data) : [];
+  }, [data, indexRev]);
 
   const searchOutcome = useMemo(
     () => executeIndexedSearch(searchIndex, query, activeScopes, matchMode, caseSensitive, dexFilter),
     [searchIndex, query, activeScopes, matchMode, caseSensitive, dexFilter],
   );
+
+  const handleCheckIndex = () => {
+    if (!data) return;
+    const report = checkSearchIndexConsistency(searchIndex, data);
+    setIndexReport(report);
+    showSnackbar(report.healthy ? `Search index healthy (${report.entryCount} entries).` : `Search index has ${report.issues.length} issue(s).`);
+  };
+
+  const handleRebuildIndex = () => {
+    if (!data) return;
+    const { report } = rebuildSearchIndex(data);
+    setIndexRev((r) => r + 1);
+    setIndexReport(report);
+    showSnackbar(`Rebuilt search index (${report.entryCount} entries).`);
+  };
 
   const openDocument = (docId: string, label: string, fmt: ExplorerDocumentFormat) => {
     setActiveDocId(docId);
@@ -447,6 +473,46 @@ export function CodeExplorerScreen({
                   </button>
                 ))}
               </div>
+              <div className="flex items-center justify-between gap-1.5 rounded-lg bg-surface-container px-2 py-1.5">
+                <div className="text-[10px] font-mono-code text-ink-secondary truncate flex items-center gap-1">
+                  {indexReport ? (
+                    indexReport.healthy ? (
+                      <CheckCircle2 className="h-3 w-3 text-ready shrink-0" />
+                    ) : (
+                      <AlertTriangle className="h-3 w-3 text-caution shrink-0" />
+                    )
+                  ) : null}
+                  <span className="truncate">
+                    {indexReport
+                      ? indexReport.healthy
+                        ? `Healthy • ${indexReport.entryCount}`
+                        : `${indexReport.issues.length} issue(s)`
+                      : `${searchIndex.length} indexed`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCheckIndex}
+                    className="px-1.5 py-0.5 rounded bg-surface-low text-[10px] font-medium text-ink-primary hover:bg-surface-high"
+                  >
+                    Check
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRebuildIndex}
+                    aria-label="Rebuild search index"
+                    className="px-1.5 py-0.5 rounded bg-surface-low text-[10px] font-medium text-primary hover:bg-surface-high flex items-center gap-0.5"
+                  >
+                    <RefreshCw className="h-2.5 w-2.5" /> Rebuild
+                  </button>
+                </div>
+              </div>
+              {indexReport && !indexReport.healthy && (
+                <div className="text-[10px] font-mono-code text-caution bg-caution-container/25 rounded px-2 py-1">
+                  {indexReport.issues.map((iss) => iss.detail).join(' ')}
+                </div>
+              )}
               {searchOutcome.error && (
                 <div className="text-[11px] text-error font-mono-code">{searchOutcome.error}</div>
               )}

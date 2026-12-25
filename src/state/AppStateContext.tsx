@@ -4,6 +4,7 @@ import type {
   AnalysisJobRecord,
   AppSettings,
   CrashReport,
+  DetailedStorageStats,
   InspectorProject,
   LogEntry,
   LogLevel,
@@ -12,8 +13,9 @@ import type {
   WorkspaceLayoutMode,
   WorkspaceStorageSummary,
 } from '../core/models';
-import { redactLogText, shouldLogLevel } from '../core/logger';
-import { createSecurityLimitsFromPreset } from '../core/security';
+import { classifyUnknownError } from '../core/errorModel';
+import { redactLogText, sanitizeRuntimeDetail, shouldLogLevel } from '../core/logger';
+import { APP_BUILD_INFO, createSecurityLimitsFromPreset } from '../core/security';
 import { localStore } from '../core/storage';
 
 export type AppRoute =
@@ -22,9 +24,10 @@ export type AppRoute =
   | { name: 'workspace' }
   | { name: 'history' }
   | { name: 'settings' }
-  | { name: 'diagnostics' }
+  | { name: 'diagnostics'; initialTab?: 'LOGS' | 'TESTING_LAB' | 'STORAGE' }
   | { name: 'import' }
   | { name: 'project_detail'; projectId: string }
+  | { name: 'compare'; leftProjectId?: string; rightProjectId?: string }
   | { name: 'decompiler'; projectId: string }
   | { name: 'explorer'; projectId: string; documentId?: string; methodId?: string }
   | { name: 'preview'; projectId: string; documentId?: string }
@@ -88,8 +91,13 @@ interface AppStateContextValue {
   appendLog: (level: LogLevel, tag: string, message: string, diagnosticId?: string) => LogEntry | null;
   clearLogs: () => void;
   crashReport: CrashReport | null;
+  clearCrashReport: () => void;
+  reportUnhandledError: (err: unknown, sourceStage: string) => void;
+  lastOperation: string | null;
   storageSummary: WorkspaceStorageSummary | null;
+  detailedStorageStats: DetailedStorageStats | null;
   refreshStorage: () => Promise<void>;
+  clearDerivedCaches: () => Promise<void>;
   clearAllLocalData: () => Promise<void>;
   snackbarMessage: string | null;
   showSnackbar: (message: string) => void;
@@ -122,7 +130,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [crashReport, setCrashReport] = useState<CrashReport | null>(() =>
     localStore.getCrashReport(),
   );
+  const [lastOperation, setLastOperation] = useState<string | null>(null);
   const [storageSummary, setStorageSummary] = useState<WorkspaceStorageSummary | null>(null);
+  const [detailedStorageStats, setDetailedStorageStats] = useState<DetailedStorageStats | null>(null);
   const [snackbarMessage, setSnackbarMessage] = useState<string | null>(null);
 
   const [resolvedTheme, setResolvedTheme] = useState<'DARK' | 'LIGHT'>(() =>
@@ -146,8 +156,15 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   }, [settings.themeMode]);
 
   const refreshStorage = useCallback(async () => {
-    const summary = await localStore.estimateStorageSummary();
-    setStorageSummary(summary);
+    const detailed = await localStore.estimateDetailedStorageStats();
+    setDetailedStorageStats(detailed);
+    setStorageSummary({
+      workspacePathLabel: detailed.workspacePathLabel,
+      availableBytes: detailed.availableBytes,
+      usedWorkspaceBytes: detailed.usedWorkspaceBytes,
+      usedDiagnosticsBytes: detailed.usedDiagnosticsBytes,
+      isWritable: detailed.isWritable,
+    });
   }, []);
 
   useEffect(() => {
@@ -194,6 +211,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   );
 
   const recordActivity = useCallback((actionTitle: string, detail: string) => {
+    setLastOperation(`${actionTitle}: ${detail}`.slice(0, 120));
     const event: ActivityEventRecord = {
       id: Date.now() + Math.floor(Math.random() * 1000),
       actionTitle,
@@ -206,6 +224,53 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       return next;
     });
   }, []);
+
+  const reportUnhandledError = useCallback(
+    (err: unknown, sourceStage: string) => {
+      const typed = classifyUnknownError(err, sourceStage);
+      const rawStack = err instanceof Error ? err.stack : undefined;
+      const report: CrashReport = {
+        diagnosticId: typed.diagnosticId,
+        exceptionType: err instanceof Error ? err.name || 'Error' : typed.category,
+        errorCode: typed.code,
+        redactedMessage: sanitizeRuntimeDetail(
+          err instanceof Error ? err.message || typed.userMessage : typed.userMessage,
+          320,
+        ).text,
+        redactedStack: rawStack ? sanitizeRuntimeDetail(rawStack, 1200).text : undefined,
+        sourceStage: sanitizeRuntimeDetail(sourceStage, 80).text,
+        lastOperation,
+        projectId: selectedProjectId,
+        appVersion: `${APP_BUILD_INFO.versionName} (${APP_BUILD_INFO.versionCode})`,
+        timestampEpochMs: Date.now(),
+      };
+      localStore.saveCrashReport(report);
+      setCrashReport(report);
+      appendLog(
+        'ERROR',
+        'CrashCapture',
+        `${report.exceptionType} (${report.sourceStage ?? 'runtime'}): ${report.redactedMessage}`,
+        report.diagnosticId,
+      );
+    },
+    [appendLog, lastOperation, selectedProjectId],
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onWindowError = (event: ErrorEvent) => {
+      reportUnhandledError(event.error ?? event.message, 'window_error');
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      reportUnhandledError(event.reason, 'unhandled_promise_rejection');
+    };
+    window.addEventListener('error', onWindowError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => {
+      window.removeEventListener('error', onWindowError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    };
+  }, [reportUnhandledError]);
 
   const navigate = useCallback((next: AppRoute, options?: { replace?: boolean }) => {
     setNavStack((prev) => {
@@ -376,6 +441,36 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     showSnackbar('Diagnostic logs cleared.');
   }, [recordActivity, showSnackbar]);
 
+  const clearCrashReport = useCallback(() => {
+    setCrashReport(null);
+    localStore.saveCrashReport(null);
+    showSnackbar('Cleared saved crash report.');
+  }, [showSnackbar]);
+
+  const clearDerivedCaches = useCallback(async () => {
+    await localStore.clearDerivedCaches();
+    setProjects((prev) => {
+      const next = prev.map((p) =>
+        p.latestExtractionVersion > 0
+          ? {
+              ...p,
+              analysisStatus: 'NOT_ANALYZED' as const,
+              latestExtractionStatus: null,
+              latestExtractionVersion: 0,
+            }
+          : p,
+      );
+      localStore.saveProjects(next);
+      return next;
+    });
+    await refreshStorage();
+    recordActivity(
+      'Derived Cache Cleared',
+      'Cleared extracted and decompiled caches. Original APK archives and editor revisions remain intact.',
+    );
+    showSnackbar('Derived caches cleared (original APKs preserved).');
+  }, [recordActivity, refreshStorage, showSnackbar]);
+
   const clearAllLocalData = useCallback(async () => {
     await localStore.clearAllLocalData();
     setProjects([]);
@@ -383,6 +478,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     setActivity([]);
     setLogs([]);
     setCrashReport(null);
+    setLastOperation(null);
     setSelectedProjectId(null);
     setSettings(localStore.getSettings());
     await refreshStorage();
@@ -423,8 +519,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       appendLog,
       clearLogs,
       crashReport,
+      clearCrashReport,
+      reportUnhandledError,
+      lastOperation,
       storageSummary,
+      detailedStorageStats,
       refreshStorage,
+      clearDerivedCaches,
       clearAllLocalData,
       snackbarMessage,
       showSnackbar,
@@ -458,8 +559,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       appendLog,
       clearLogs,
       crashReport,
+      clearCrashReport,
+      reportUnhandledError,
+      lastOperation,
       storageSummary,
+      detailedStorageStats,
       refreshStorage,
+      clearDerivedCaches,
       clearAllLocalData,
       snackbarMessage,
       showSnackbar,

@@ -6,6 +6,8 @@ import type {
   AdvancedToolId,
   DatabaseCodeReference,
   DatabaseColumnInfo,
+  DatabaseIntegrityCheckResult,
+  DatabaseSchemaObject,
   DatabaseStaticFileInfo,
   DatabaseStorageReport,
   DatabaseTableSchema,
@@ -45,11 +47,47 @@ const SENSITIVE_QUERY_RE =
 
 export function redactUrlTokens(rawUrl: string): { value: string; redactionsApplied: number } {
   let count = 0;
-  const sanitized = rawUrl.replace(SENSITIVE_QUERY_RE, (_m, prefix: string) => {
+  // Redact basic-auth user:pass@host embedded credentials
+  let sanitized = rawUrl.replace(/^([a-z]+:\/\/)([^/@\s:]+):([^/@\s]+)@/i, (_m, scheme: string) => {
+    count++;
+    return `${scheme}[USER]:[REDACTED]@`;
+  });
+  sanitized = sanitized.replace(SENSITIVE_QUERY_RE, (_m, prefix: string) => {
     count++;
     return `${prefix}[REDACTED]`;
   });
   return { value: sanitized, redactionsApplied: count };
+}
+
+function classifyUrlScheme(rawUrl: string): NetworkStaticIndicator['scheme'] {
+  const lower = rawUrl.toLowerCase();
+  if (lower.startsWith('https://')) return 'https';
+  if (lower.startsWith('http://')) return 'http';
+  if (lower.startsWith('wss://')) return 'wss';
+  if (lower.startsWith('ws://')) return 'ws';
+  return 'other';
+}
+
+function isSampleOrTestHost(rawUrl: string): boolean {
+  const m = /^[a-z]+:\/\/(?:[^/@\s]+@)?([^/:?#\s]+)/i.exec(rawUrl);
+  if (!m) return false;
+  const host = m[1].toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '10.0.2.2' ||
+    host === '0.0.0.0' ||
+    host === 'example.com' ||
+    host === 'example.org' ||
+    host === 'example.net' ||
+    host.endsWith('.example.com') ||
+    host.endsWith('.example.invalid') ||
+    host.endsWith('.local') ||
+    host.endsWith('.test') ||
+    host.startsWith('test.') ||
+    host.startsWith('staging.') ||
+    host.startsWith('dev.')
+  );
 }
 
 export function redactSensitiveValue(raw: string): { value: string; redactionsApplied: number } {
@@ -320,9 +358,37 @@ function parseNetworkSecurityConfig(
     }
   }
 
-  const pinDigests = content.match(/<pin(?:\s[^>]*)?>/gi) ?? [];
-  const hasPinSet = /<pin-set\b/i.test(content) || pinDigests.length > 0;
-  const trustsUserCertificates = /<certificates[^>]*src\s*=\s*["']user["']/i.test(content);
+  const pinSetMatch = content.match(/<pin-set([^>]*)>([\s\S]*?)<\/pin-set>/i);
+  const pinExpMatch = pinSetMatch?.[1]?.match(/expiration\s*=\s*["']([^"']+)["']/i);
+  const pinExpiration = pinExpMatch ? pinExpMatch[1].trim() : null;
+
+  const pinTagRe = /<pin(?:\s+digest\s*=\s*["']([^"']+)["'])?[^>]*>([^<]*)<\/pin>/gi;
+  const pinAlgorithmsSet = new Set<string>();
+  const pinDigestsRedacted: string[] = [];
+  let pm: RegExpExecArray | null;
+  let pinTagCount = 0;
+  while ((pm = pinTagRe.exec(content)) !== null && pinTagCount < 25) {
+    pinTagCount++;
+    const alg = (pm[1] ?? 'SHA-256').toUpperCase();
+    pinAlgorithmsSet.add(alg);
+    const val = (pm[2] ?? '').trim();
+    pinDigestsRedacted.push(val.length > 8 ? `${alg}:${val.slice(0, 6)}…[REDACTED]` : `${alg}:[REDACTED]`);
+  }
+  const fallbackPinTags = content.match(/<pin(?:\s[^>]*)?>/gi) ?? [];
+  const totalPinDigests = Math.max(pinTagCount, fallbackPinTags.length);
+  const hasPinSet = /<pin-set\b/i.test(content) || totalPinDigests > 0;
+
+  const debugBlockMatch = content.match(/<debug-overrides\b[^>]*>([\s\S]*?)<\/debug-overrides>/i);
+  const debugOverridesPresent = Boolean(debugBlockMatch);
+  const debugOverridesTrustsUserCerts = debugBlockMatch
+    ? /<certificates[^>]*src\s*=\s*["']user["']/i.test(debugBlockMatch[1])
+    : false;
+
+  // Distinguish user CA trust outside <debug-overrides>
+  const contentWithoutDebug = debugBlockMatch
+    ? content.replace(debugBlockMatch[0], '')
+    : content;
+  const trustsUserCertificates = /<certificates[^>]*src\s*=\s*["']user["']/i.test(contentWithoutDebug);
   const trustsSystemCertificates = /<certificates[^>]*src\s*=\s*["']system["']/i.test(content);
   const redacted = redactSensitiveValue(content.slice(0, 600)).value;
 
@@ -331,7 +397,12 @@ function parseNetworkSecurityConfig(
     baseCleartextPermitted,
     domainRules,
     hasPinSet,
-    pinDigestsCount: pinDigests.length,
+    pinDigestsCount: totalPinDigests,
+    pinAlgorithms: Array.from(pinAlgorithmsSet),
+    pinExpiration,
+    pinDigestsRedacted,
+    debugOverridesPresent,
+    debugOverridesTrustsUserCerts,
     trustsUserCertificates,
     trustsSystemCertificates,
     rawExcerptRedacted: redacted,
@@ -383,46 +454,67 @@ export async function analyzeNetworkBehavior(
   }
 
   if (networkSecurityConfig?.hasPinSet) {
+    const expText = networkSecurityConfig.pinExpiration ? ` • expires ${networkSecurityConfig.pinExpiration}` : '';
+    const algText = networkSecurityConfig.pinAlgorithms?.length
+      ? ` [${networkSecurityConfig.pinAlgorithms.join(', ')}]`
+      : '';
     indicators.push({
       id: `net_${idx++}`,
       kind: 'PINNING_CONFIG',
-      value: `pin-set detected (${networkSecurityConfig.pinDigestsCount} pin digest(s))`,
-      redactionsApplied: 0,
+      value: `pin-set detected (${networkSecurityConfig.pinDigestsCount} pin digest(s)${algText}${expText})`,
+      redactionsApplied: networkSecurityConfig.pinDigestsRedacted?.length ?? 0,
       evidence: { sourceKind: 'STATIC_RESOURCE_XML', location: networkSecurityConfig.configPath },
       confidence: 'HIGH',
       note: 'Static pinning configuration detected. Inspector will never bypass certificate pinning.',
+      charOffset: null,
     });
   }
 
-  // Extract URL strings from XML docs, resources, and decompiled string constants
-  const urlRe = /https?:\/\/[A-Za-z0-9.\-:_~/?#[\]@!$&'()*+,;=%]{4,180}/gi;
+  // Extract HTTP/HTTPS/WS/WSS URL strings with exact char offsets from XML docs, resources, and DEX constants
+  const urlRe = /(?:https?|wss?):\/\/[A-Za-z0-9.\-:_~/?#[\]@!$&'()*+,;=%]{4,180}/gi;
   const collectUrlsFromText = (
     text: string,
     sourceKind: NetworkStaticIndicator['evidence']['sourceKind'],
     location: string,
   ) => {
-    const matches = text.match(urlRe) ?? [];
-    for (const raw of matches) {
-      if (indicators.length >= 120) return;
+    urlRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = urlRe.exec(text)) !== null) {
+      if (indicators.length >= 160) return;
+      const raw = m[0];
+      const charOffset = m.index;
       // Skip XML schema namespace declarations (common false positives!)
       if (
         raw.startsWith('http://schemas.android.com/') ||
         raw.startsWith('http://www.w3.org/') ||
-        raw.startsWith('http://apache.org/')
+        raw.startsWith('http://apache.org/') ||
+        raw.startsWith('http://ns.adobe.com/')
       ) {
         continue;
       }
       const { value, redactionsApplied } = redactUrlTokens(raw);
-      if (seenUrls.has(value)) continue;
-      seenUrls.add(value);
+      const dedupeKey = `${value}@${location}`;
+      if (seenUrls.has(dedupeKey)) continue;
+      seenUrls.add(dedupeKey);
+      const sampleHost = isSampleOrTestHost(raw);
+      const scheme = classifyUrlScheme(raw);
       indicators.push({
         id: `net_${idx++}`,
         kind: 'URL_STRING',
         value,
         redactionsApplied,
-        evidence: { sourceKind, location },
+        evidence: {
+          sourceKind,
+          location: `${location} (char +${charOffset})`,
+          excerpt: value,
+        },
         confidence: 'LOW',
-        note: 'Static URL string reference only — does NOT prove a request occurred at runtime.',
+        note: sampleHost
+          ? 'Sample/test/localhost URL reference — do not treat as a production endpoint.'
+          : 'Static URL string reference only — does NOT prove a request occurred at runtime.',
+        charOffset,
+        scheme,
+        isSampleOrTestHost: sampleHost,
       });
     }
   };
@@ -431,34 +523,51 @@ export async function analyzeNetworkBehavior(
     collectUrlsFromText(doc.content, 'STATIC_RESOURCE_XML', doc.path);
   }
   for (const res of decompilerData?.resources ?? []) {
-    if (res.type === 'string' && /https?:\/\//i.test(res.value)) {
+    if (res.type === 'string' && /(?:https?|wss?):\/\//i.test(res.value)) {
       collectUrlsFromText(res.value, 'STATIC_RESOURCE_XML', `resources.arsc:${res.name}`);
     }
   }
+  const apiHits = [
+    ['java.net.httpurlconnection', 'HttpURLConnection'],
+    ['javax.net.ssl.httpsurlconnection', 'HttpsURLConnection'],
+    ['okhttp3', 'OkHttp3'],
+    ['retrofit2', 'Retrofit2'],
+    ['com.android.volley', 'Volley'],
+    ['io.ktor.client', 'Ktor Client'],
+    ['org.chromium.net', 'Cronet'],
+    ['javax.net.ssl.certificatepinner', 'TLS CertificatePinner'],
+    ['okhttp3.certificatepinner', 'OkHttp3 CertificatePinner'],
+    ['okhttp3.websocket', 'OkHttp3 WebSocket'],
+  ] as const;
+
   for (const cls of decompilerData?.classes ?? []) {
-    for (const s of cls.stringConstants) {
-      if (/https?:\/\//i.test(s)) {
-        collectUrlsFromText(s, 'STATIC_DEX_OR_CODE', `${cls.dexFileName}:${cls.descriptor}`);
+    for (let sIdx = 0; sIdx < cls.stringConstants.length; sIdx++) {
+      const s = cls.stringConstants[sIdx];
+      if (/(?:https?|wss?):\/\//i.test(s)) {
+        collectUrlsFromText(s, 'STATIC_DEX_OR_CODE', `${cls.dexFileName}:${cls.descriptor}:const[${sIdx}]`);
       }
     }
-    const lowerCode = `${cls.smaliCode}\n${cls.javaLikeCode}`.toLowerCase();
-    const apiHits = [
-      ['java.net.httpurlconnection', 'HttpURLConnection'],
-      ['okhttp3', 'OkHttp3 client reference'],
-      ['retrofit2', 'Retrofit2 client reference'],
-      ['javax.net.ssl.certificatepinner', 'TLS CertificatePinner reference'],
-    ] as const;
+    const combinedCode = `${cls.smaliCode}\n${cls.javaLikeCode}`;
+    const lowerCode = combinedCode.toLowerCase();
     for (const [needle, label] of apiHits) {
-      if (lowerCode.includes(needle) && !seenUrls.has(`api:${label}:${cls.descriptor}`) && indicators.length < 120) {
+      const hitPos = lowerCode.indexOf(needle);
+      if (hitPos >= 0 && !seenUrls.has(`api:${label}:${cls.descriptor}`) && indicators.length < 160) {
         seenUrls.add(`api:${label}:${cls.descriptor}`);
+        const snippet = redactSensitiveValue(combinedCode.slice(Math.max(0, hitPos - 16), hitPos + needle.length + 32)).value.replace(/\s+/g, ' ').trim();
         indicators.push({
           id: `net_${idx++}`,
           kind: 'NETWORK_API_REF',
-          value: label,
+          value: `${label} client/API reference`,
           redactionsApplied: 0,
-          evidence: { sourceKind: 'STATIC_DEX_OR_CODE', location: `${cls.dexFileName}:${cls.descriptor}` },
+          evidence: {
+            sourceKind: 'STATIC_DEX_OR_CODE',
+            location: `${cls.dexFileName}:${cls.descriptor} (char +${hitPos})`,
+            excerpt: snippet,
+          },
           confidence: 'MEDIUM',
           note: 'Static bytecode reference indicates library presence, not active runtime transmission.',
+          charOffset: hitPos,
+          libraryName: label,
         });
       }
     }
@@ -563,14 +672,21 @@ function serialTypeByteLength(serialType: number): number {
   return 0;
 }
 
+function isValidSqlitePageSize(pageSize: number): boolean {
+  if (pageSize === 65536) return true;
+  if (pageSize < 512 || pageSize > 32768) return false;
+  return (pageSize & (pageSize - 1)) === 0;
+}
+
 /**
- * Pure-TS bounded SQLite 3 static header & page-1 sqlite_master table schema parser.
- * Never dumps live row payloads. Treats all bytes as untrusted.
+ * Pure-TS bounded SQLite 3 static header, integrity check, and page-1 sqlite_master
+ * schema parser (tables, views, indexes, triggers). Never dumps live row payloads.
  */
 export function parseSqliteStatic(
   bytes: Uint8Array,
   archivePath: string,
   sha256Hex: string,
+  companions: { wal?: boolean; shm?: boolean; journal?: boolean } = {},
 ): { info: DatabaseStaticFileInfo; redactedFieldCount: number } {
   const warnings: string[] = [];
   let redactedFieldCount = 0;
@@ -586,8 +702,16 @@ export function parseSqliteStatic(
         textEncoding: null,
         userVersion: null,
         schemaVersion: null,
+        journalMode: 'UNKNOWN',
+        walCompanionPresent: Boolean(companions.wal),
+        shmCompanionPresent: Boolean(companions.shm),
+        rollbackJournalPresent: Boolean(companions.journal),
+        sourceClassification: 'STATIC_PACKAGED_FILE',
         parseStatus: 'LIMIT_EXCEEDED',
         tables: [],
+        views: [],
+        indexes: [],
+        triggers: [],
         warnings: [`Database file exceeds ${SQLITE_MAX_FILE_BYTES / (1024 * 1024)} MiB safety cap.`],
       },
       redactedFieldCount: 0,
@@ -605,8 +729,16 @@ export function parseSqliteStatic(
         textEncoding: null,
         userVersion: null,
         schemaVersion: null,
+        journalMode: 'UNKNOWN',
+        walCompanionPresent: Boolean(companions.wal),
+        shmCompanionPresent: Boolean(companions.shm),
+        rollbackJournalPresent: Boolean(companions.journal),
+        sourceClassification: 'STATIC_PACKAGED_FILE',
         parseStatus: 'MALFORMED',
         tables: [],
+        views: [],
+        indexes: [],
+        triggers: [],
         warnings: ['File is smaller than the 100-byte SQLite 3 header.'],
       },
       redactedFieldCount: 0,
@@ -631,8 +763,16 @@ export function parseSqliteStatic(
         textEncoding: null,
         userVersion: null,
         schemaVersion: null,
+        journalMode: 'UNKNOWN',
+        walCompanionPresent: Boolean(companions.wal),
+        shmCompanionPresent: Boolean(companions.shm),
+        rollbackJournalPresent: Boolean(companions.journal),
+        sourceClassification: 'STATIC_PACKAGED_FILE',
         parseStatus: 'MALFORMED',
         tables: [],
+        views: [],
+        indexes: [],
+        triggers: [],
         warnings: ['Missing "SQLite format 3" header magic (file may be encrypted, e.g., SQLCipher, or not a SQLite database).'],
       },
       redactedFieldCount: 0,
@@ -642,16 +782,72 @@ export function parseSqliteStatic(
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const rawPageSize = view.getUint16(16, false);
   const pageSize = rawPageSize === 1 ? 65536 : rawPageSize;
+  const writeVersion = bytes[18];
+  const readVersion = bytes[19];
+  const pageCountHeader = view.getUint32(28, false);
+  const freelistPageCount = view.getUint32(36, false);
   const schemaVersion = view.getUint32(40, false);
   const encCode = view.getUint32(56, false);
   const userVersion = view.getUint32(60, false);
+  const applicationId = view.getUint32(68, false);
   const textEncoding =
     encCode === 1 ? 'UTF-8' : encCode === 2 ? 'UTF-16le' : encCode === 3 ? 'UTF-16be' : `Unknown (${encCode})`;
 
-  // Parse page-1 B-tree leaf table (type 0x0d) for sqlite_master CREATE TABLE entries
+  const journalMode: DatabaseStaticFileInfo['journalMode'] =
+    writeVersion === 2 || readVersion === 2 ? 'WAL' : writeVersion === 1 && readVersion === 1 ? 'LEGACY_ROLLBACK' : 'UNKNOWN';
+
+  // Header-level structural integrity checks
+  const integrityNotes: string[] = [];
+  let integrityStatus: DatabaseIntegrityCheckResult['status'] = 'OK';
+  const validPage = isValidSqlitePageSize(pageSize);
+  if (!validPage) {
+    integrityStatus = 'INVALID';
+    integrityNotes.push(`Invalid SQLite page size (${pageSize}); expected power of two in [512..65536].`);
+    warnings.push(`Invalid SQLite page size (${pageSize}).`);
+  }
+  const computedPageCount = validPage ? Math.floor(bytes.byteLength / pageSize) : null;
+  if (validPage && bytes.byteLength % pageSize !== 0) {
+    if (integrityStatus === 'OK') integrityStatus = 'WARNING';
+    integrityNotes.push(`File size (${bytes.byteLength} B) is not an exact multiple of page size (${pageSize} B).`);
+  }
+  if (validPage && pageCountHeader > 0 && computedPageCount !== null && pageCountHeader !== computedPageCount) {
+    if (integrityStatus === 'OK') integrityStatus = 'WARNING';
+    integrityNotes.push(`Header page count (${pageCountHeader}) differs from byte-derived page count (${computedPageCount}).`);
+  }
+  if (computedPageCount !== null && freelistPageCount > computedPageCount) {
+    integrityStatus = 'INVALID';
+    integrityNotes.push(`Freelist page count (${freelistPageCount}) exceeds total pages (${computedPageCount}).`);
+  }
+  if (companions.wal || journalMode === 'WAL') {
+    if (companions.wal) {
+      if (integrityStatus === 'OK') integrityStatus = 'WARNING';
+      integrityNotes.push('Companion -wal journal file present; uncommitted transactions are not replayed in static read-only mode.');
+    } else {
+      integrityNotes.push('Header indicates WAL mode (version 2); inspect companion -wal/-shm files if present.');
+    }
+  }
+  if (companions.shm) {
+    integrityNotes.push('Companion -shm shared-memory index file detected alongside database.');
+  }
+  if (companions.journal) {
+    if (integrityStatus === 'OK') integrityStatus = 'WARNING';
+    integrityNotes.push('Companion -journal rollback file detected; database may reflect an incomplete transaction.');
+  }
+  if (encCode < 1 || encCode > 3) {
+    if (integrityStatus === 'OK') integrityStatus = 'WARNING';
+    integrityNotes.push(`Unexpected text encoding code (${encCode}).`);
+  }
+  if (integrityNotes.length === 0) {
+    integrityNotes.push('Header magic, page size, page count, freelist bounds, and encoding checks passed.');
+  }
+
+  // Parse page-1 B-tree leaf table (type 0x0d) for sqlite_master entries
   const tables: DatabaseTableSchema[] = [];
+  const views: DatabaseSchemaObject[] = [];
+  const indexes: DatabaseSchemaObject[] = [];
+  const triggers: DatabaseSchemaObject[] = [];
   const decoder = new TextDecoder('utf-8', { fatal: false });
-  const pageEnd = Math.min(bytes.byteLength, pageSize);
+  const pageEnd = validPage ? Math.min(bytes.byteLength, pageSize) : Math.min(bytes.byteLength, 4096);
 
   if (pageEnd > 108 && bytes[100] === 0x0d) {
     const cellCount = view.getUint16(103, false);
@@ -693,13 +889,16 @@ export function parseSqliteStatic(
         valOff += len;
       }
 
-      const objType = colStrings[0] ?? '';
-      const tblName = colStrings[2] ?? colStrings[1] ?? '';
+      const objType = (colStrings[0] ?? '').toLowerCase();
+      const objName = colStrings[1] ?? colStrings[2] ?? '';
+      const tblName = colStrings[2] ?? objName;
       const createSql = colStrings[4] ?? '';
-      if (objType === 'table' && tblName && createSql) {
+      if (!objName) continue;
+      const sqlRedacted = createSql ? redactSensitiveValue(createSql).value : '';
+
+      if (objType === 'table' && createSql) {
         const { columns, sensitiveCount } = parseSqliteColumnsFromCreateSql(createSql);
         redactedFieldCount += sensitiveCount;
-        const sqlRedacted = redactSensitiveValue(createSql).value;
         tables.push({
           tableName: tblName,
           columns,
@@ -707,6 +906,17 @@ export function parseSqliteStatic(
           sampleRowsRedactedCount: sensitiveCount,
           evidenceLocation: `${archivePath} (sqlite_master page 1)`,
         });
+      } else if (objType === 'view' || objType === 'index' || objType === 'trigger') {
+        const entry: DatabaseSchemaObject = {
+          objectType: objType,
+          name: objName,
+          tableName: tblName,
+          sqlRedacted,
+          evidenceLocation: `${archivePath} (sqlite_master page 1)`,
+        };
+        if (objType === 'view') views.push(entry);
+        else if (objType === 'index') indexes.push(entry);
+        else triggers.push(entry);
       }
     }
   } else {
@@ -723,11 +933,154 @@ export function parseSqliteStatic(
       textEncoding,
       userVersion,
       schemaVersion,
-      parseStatus: tables.length > 0 ? 'PARSED' : 'HEADER_ONLY',
+      journalMode,
+      walCompanionPresent: Boolean(companions.wal),
+      shmCompanionPresent: Boolean(companions.shm),
+      rollbackJournalPresent: Boolean(companions.journal),
+      integrity: {
+        status: integrityStatus,
+        pageCountHeader: pageCountHeader > 0 ? pageCountHeader : null,
+        computedPageCount,
+        freelistPageCount,
+        writeVersion,
+        readVersion,
+        applicationId,
+        notes: integrityNotes,
+      },
+      views,
+      indexes,
+      triggers,
+      sourceClassification: 'STATIC_PACKAGED_FILE',
+      parseStatus: tables.length > 0 || views.length > 0 || indexes.length > 0 || triggers.length > 0 ? 'PARSED' : 'HEADER_ONLY',
       tables,
       warnings,
     },
     redactedFieldCount,
+  };
+}
+
+export interface ReadOnlySqliteQueryResult {
+  allowed: boolean;
+  query: string;
+  columns: string[];
+  rows: string[][];
+  truncated: boolean;
+  error?: string;
+  note: string;
+}
+
+const MUTATING_SQL_RE =
+  /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|ANALYZE)\b/i;
+
+/**
+ * Pure read-only query evaluator over parsed static SQLite schema metadata.
+ * Strictly blocks mutating SQL and multi-statement queries, caps rows/bytes,
+ * and never fabricates row data for live tables.
+ */
+export function runReadOnlySqliteInspectQuery(
+  db: DatabaseStaticFileInfo,
+  rawQuery: string,
+  maxRows = 50,
+): ReadOnlySqliteQueryResult {
+  const query = rawQuery.trim();
+  if (!query) {
+    return {
+      allowed: false,
+      query,
+      columns: [],
+      rows: [],
+      truncated: false,
+      error: 'Enter a read-only SQLite metadata query.',
+      note: 'Read-only static schema inspector.',
+    };
+  }
+  const strippedTrailingSemi = query.replace(/;+\s*$/, '');
+  if (strippedTrailingSemi.includes(';')) {
+    return {
+      allowed: false,
+      query,
+      columns: [],
+      rows: [],
+      truncated: false,
+      error: 'Blocked: multiple SQL statements are disallowed in read-only mode.',
+      note: 'Single read-only statement only.',
+    };
+  }
+  if (MUTATING_SQL_RE.test(strippedTrailingSemi) || /^PRAGMA\s+[a-z0-9_]+\s*=/i.test(strippedTrailingSemi)) {
+    return {
+      allowed: false,
+      query,
+      columns: [],
+      rows: [],
+      truncated: false,
+      error: 'Blocked: mutating or write SQL statements are strictly prohibited in read-only mode.',
+      note: 'Only metadata SELECT / PRAGMA read queries are allowed.',
+    };
+  }
+
+  const cap = Math.max(1, Math.min(maxRows, 200));
+
+  if (/^PRAGMA\s+integrity_check$/i.test(strippedTrailingSemi)) {
+    const notes = db.integrity?.notes ?? ['No header integrity notes recorded.'];
+    return {
+      allowed: true,
+      query,
+      columns: ['status', 'detail'],
+      rows: notes.slice(0, cap).map((n) => [db.integrity?.status ?? 'UNKNOWN', n]),
+      truncated: notes.length > cap,
+      note: 'Static header-level structural check (full B-tree page walk unavailable without native SQLite engine).',
+    };
+  }
+
+  const tableInfoMatch = /^PRAGMA\s+table_info\(\s*[`"']?([A-Za-z0-9_]+)[`"']?\s*\)$/i.exec(strippedTrailingSemi);
+  if (tableInfoMatch) {
+    const tblName = tableInfoMatch[1].toLowerCase();
+    const tbl = db.tables.find((t) => t.tableName.toLowerCase() === tblName);
+    if (!tbl) {
+      return {
+        allowed: true,
+        query,
+        columns: ['cid', 'name', 'type', 'sensitive'],
+        rows: [],
+        truncated: false,
+        note: `Table "${tableInfoMatch[1]}" not found in page-1 sqlite_master.`,
+      };
+    }
+    return {
+      allowed: true,
+      query,
+      columns: ['cid', 'name', 'type', 'sensitive'],
+      rows: tbl.columns.slice(0, cap).map((c, idx) => [String(idx), c.name, c.type, c.isSensitiveName ? 'YES [REDACTED]' : 'no']),
+      truncated: tbl.columns.length > cap,
+      note: 'Schema columns parsed from CREATE TABLE statement (no row values accessed).',
+    };
+  }
+
+  if (/^SELECT\b[\s\S]*\bFROM\s+(sqlite_master|sqlite_schema)\b/i.test(strippedTrailingSemi) || /^SHOW\s+TABLES$/i.test(strippedTrailingSemi)) {
+    const allRows: string[][] = [
+      ...db.tables.map((t) => ['table', t.tableName, t.tableName, t.createSqlRedacted.slice(0, 160)]),
+      ...(db.views ?? []).map((v) => ['view', v.name, v.tableName, v.sqlRedacted.slice(0, 160)]),
+      ...(db.indexes ?? []).map((x) => ['index', x.name, x.tableName, x.sqlRedacted.slice(0, 160)]),
+      ...(db.triggers ?? []).map((g) => ['trigger', g.name, g.tableName, g.sqlRedacted.slice(0, 160)]),
+    ];
+    return {
+      allowed: true,
+      query,
+      columns: ['type', 'name', 'tbl_name', 'sql_redacted'],
+      rows: allRows.slice(0, cap),
+      truncated: allRows.length > cap,
+      note: 'Static sqlite_master metadata from page 1 (no user row payloads are read or fabricated).',
+    };
+  }
+
+  return {
+    allowed: false,
+    query,
+    columns: [],
+    rows: [],
+    truncated: false,
+    error: 'Unsupported query in browser static schema mode. Supported: "SELECT * FROM sqlite_master", "PRAGMA table_info(<table>)", "PRAGMA integrity_check".',
+    note: 'Row-level SELECT queries are not executed or fabricated without an authorized read-only SQLite engine.',
   };
 }
 
@@ -740,11 +1093,17 @@ export async function inspectDatabasesAndStorage(
   const dbFiles: DatabaseStaticFileInfo[] = [];
   let redactedFieldCount = 0;
 
+  const allPaths = new Set((extraction?.artifacts ?? []).map((a) => a.archivePath));
   const dbEntries = (extraction?.artifacts ?? []).filter((a) =>
     /\.(db|sqlite|sqlite3|db3)$/i.test(a.archivePath),
   );
 
   for (const entry of dbEntries) {
+    const companions = {
+      wal: allPaths.has(`${entry.archivePath}-wal`),
+      shm: allPaths.has(`${entry.archivePath}-shm`),
+      journal: allPaths.has(`${entry.archivePath}-journal`),
+    };
     const bytes = await readBytes(entry.archivePath);
     if (!bytes || bytes.byteLength === 0) {
       dbFiles.push({
@@ -756,13 +1115,21 @@ export async function inspectDatabasesAndStorage(
         textEncoding: null,
         userVersion: null,
         schemaVersion: null,
+        journalMode: 'UNKNOWN',
+        walCompanionPresent: companions.wal,
+        shmCompanionPresent: companions.shm,
+        rollbackJournalPresent: companions.journal,
+        sourceClassification: 'STATIC_PACKAGED_FILE',
         parseStatus: 'NOT_CACHED',
         tables: [],
+        views: [],
+        indexes: [],
+        triggers: [],
         warnings: ['Database entry bytes were not cached during extraction; only inventory metadata is available.'],
       });
       continue;
     }
-    const parsed = parseSqliteStatic(bytes, entry.archivePath, entry.sha256Hex);
+    const parsed = parseSqliteStatic(bytes, entry.archivePath, entry.sha256Hex, companions);
     dbFiles.push(parsed.info);
     redactedFieldCount += parsed.redactedFieldCount;
   }

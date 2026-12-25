@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Box,
   Code2,
+  Download,
   Eye,
   Info,
   Layers,
@@ -26,6 +27,10 @@ import {
   compileLayoutToIr,
   discoverPreviewScreens,
 } from '../engines/previewEngine';
+import {
+  exportWatermarkedPreviewPng,
+  renderPreviewIrToSvg,
+} from '../engines/previewExport';
 import { useAppState } from '../state/AppStateContext';
 import {
   EmptyState,
@@ -42,7 +47,7 @@ export function ReconstructedPreviewScreen({
   projectId: string;
   initialDocumentId?: string;
 }) {
-  const { projects, goBack, navigate } = useAppState();
+  const { projects, goBack, navigate, showSnackbar } = useAppState();
   const project = projects.find((p) => p.id === projectId) ?? null;
 
   const [loading, setLoading] = useState(true);
@@ -57,6 +62,16 @@ export function ReconstructedPreviewScreen({
   const [zoom, setZoom] = useState(0.85);
   const [showXml, setShowXml] = useState(false);
   const [showModeInfo, setShowModeInfo] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    if (!showModeInfo) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowModeInfo(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showModeInfo]);
 
   useEffect(() => {
     setLoading(true);
@@ -127,6 +142,22 @@ export function ReconstructedPreviewScreen({
   };
 
   const selectedNode = findNode(compiled?.root ?? null, selectedNodeId);
+
+  const handleExportSnapshot = async () => {
+    if (!activeScreen || !compiled) return;
+    setExporting(true);
+    try {
+      const svg = renderPreviewIrToSvg(activeScreen, compiled, profile, {
+        projectName: project?.name,
+        workingRevision: syncedOverlay.isFromWorkingCopy ? syncedOverlay.appliedWorkingRevision : null,
+        showBounds,
+      });
+      const fmt = await exportWatermarkedPreviewPng(svg, activeScreen.title);
+      showSnackbar(`Exported watermarked reconstructed preview (${fmt}).`);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const renderIrNode = (node: PreviewIrNode) => {
     const isSelected = node.id === selectedNodeId;
@@ -266,6 +297,19 @@ export function ReconstructedPreviewScreen({
               <span className="hidden sm:inline">Live Update</span>
               <span className="sm:hidden">Sync</span>
             </button>
+            {activeScreen && compiled && (
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={handleExportSnapshot}
+                aria-label="Export watermarked screenshot"
+                title="Export watermarked reconstructed preview screenshot"
+                className="h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1.5 hover:bg-surface-container disabled:opacity-60"
+              >
+                <Download className="h-3.5 w-3.5 text-primary" />
+                <span className="hidden sm:inline">{exporting ? 'Exporting…' : 'Export'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowModeInfo(true)}
@@ -382,6 +426,7 @@ export function ReconstructedPreviewScreen({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
+                    aria-label="Zoom out"
                     onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.1).toFixed(2))))}
                     className="h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-container"
                   >
@@ -390,6 +435,7 @@ export function ReconstructedPreviewScreen({
                   <span className="text-xs font-mono-code w-10 text-center">{Math.round(zoom * 100)}%</span>
                   <button
                     type="button"
+                    aria-label="Zoom in"
                     onClick={() => setZoom((z) => Math.min(1.4, Number((z + 0.1).toFixed(2))))}
                     className="h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-container"
                   >
@@ -489,9 +535,18 @@ export function ReconstructedPreviewScreen({
       </div>
 
       {showModeInfo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl">
-            <h3 className="font-display text-lg font-semibold text-ink-primary">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setShowModeInfo(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="compare-modes-title"
+            className="w-full max-w-lg rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="compare-modes-title" className="font-display text-lg font-semibold text-ink-primary">
               Reconstructed vs. Actual App Preview
             </h3>
             <p className="text-xs text-ink-secondary">
@@ -504,7 +559,7 @@ export function ReconstructedPreviewScreen({
               <button
                 type="button"
                 onClick={() => setShowModeInfo(false)}
-                className="px-4 py-2 rounded-lg text-sm font-semibold text-primary hover:bg-surface-container"
+                className="px-4 py-2 rounded-lg text-sm font-semibold text-primary hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-primary"
               >
                 Close
               </button>

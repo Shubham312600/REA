@@ -215,6 +215,145 @@ export function buildSearchIndex(data: DecompilerProjectData): SearchIndexEntry[
   return entries;
 }
 
+export interface SearchIndexConsistencyIssue {
+  code: 'DUPLICATE_ID' | 'STALE_DOCUMENT' | 'MISSING_CLASS' | 'MISSING_RESOURCE' | 'MISSING_MANIFEST';
+  detail: string;
+}
+
+export interface SearchIndexConsistencyReport {
+  healthy: boolean;
+  entryCount: number;
+  duplicateIdCount: number;
+  staleEntryCount: number;
+  staleDocumentIds: string[];
+  missingClassCount: number;
+  missingResourceCount: number;
+  missingManifestEntry: boolean;
+  issues: SearchIndexConsistencyIssue[];
+  checkedAtEpochMs: number;
+}
+
+/**
+ * Verifies that a project's search index matches its current DecompilerProjectData
+ * without stale document references, duplicate IDs, or unindexed classes/resources.
+ */
+export function checkSearchIndexConsistency(
+  index: SearchIndexEntry[],
+  data: DecompilerProjectData,
+): SearchIndexConsistencyReport {
+  const seenIds = new Set<string>();
+  const duplicateIds: string[] = [];
+  const validClassDocs = new Set(data.classes.map((c) => `class:${c.classId}`));
+  const validXmlDocs = new Set(data.xmlDocuments.map((x) => `xml:${x.path}`));
+  const hasResources = data.resources.length > 0;
+  const manifestDoc = data.xmlDocuments.find((d) => d.path === 'AndroidManifest.xml');
+  const manifestHasComponentLines = manifestDoc
+    ? /<(activity|service|receiver|provider|uses-permission)/.test(manifestDoc.content)
+    : false;
+
+  const staleDocumentSet = new Set<string>();
+  let staleEntryCount = 0;
+  const indexedClassDocs = new Set<string>();
+  let indexedResourceCount = 0;
+  let hasManifestEntry = false;
+
+  for (const entry of index) {
+    if (seenIds.has(entry.id)) {
+      duplicateIds.push(entry.id);
+    } else {
+      seenIds.add(entry.id);
+    }
+
+    const docId = entry.documentId;
+    if (docId.startsWith('class:')) {
+      if (!validClassDocs.has(docId)) {
+        staleEntryCount++;
+        staleDocumentSet.add(docId);
+      } else {
+        indexedClassDocs.add(docId);
+      }
+    } else if (docId.startsWith('xml:')) {
+      if (!validXmlDocs.has(docId)) {
+        staleEntryCount++;
+        staleDocumentSet.add(docId);
+      } else if (docId === 'xml:AndroidManifest.xml') {
+        hasManifestEntry = true;
+      }
+    } else if (docId === 'resources:arsc') {
+      if (!hasResources) {
+        staleEntryCount++;
+        staleDocumentSet.add(docId);
+      } else {
+        indexedResourceCount++;
+      }
+    }
+  }
+
+  let missingClassCount = 0;
+  if (index.length < 25_000) {
+    for (const clsDoc of validClassDocs) {
+      if (!indexedClassDocs.has(clsDoc)) missingClassCount++;
+    }
+  }
+  const missingResourceCount =
+    hasResources && indexedResourceCount === 0 && index.length < 25_000 ? data.resources.length : 0;
+  const missingManifestEntry = manifestHasComponentLines && !hasManifestEntry && index.length < 25_000;
+
+  const issues: SearchIndexConsistencyIssue[] = [];
+  if (duplicateIds.length > 0) {
+    issues.push({
+      code: 'DUPLICATE_ID',
+      detail: `${duplicateIds.length} duplicate search index entry ID(s) detected.`,
+    });
+  }
+  if (staleEntryCount > 0) {
+    issues.push({
+      code: 'STALE_DOCUMENT',
+      detail: `${staleEntryCount} entr${staleEntryCount === 1 ? 'y references' : 'ies reference'} ${staleDocumentSet.size} removed/stale document(s).`,
+    });
+  }
+  if (missingClassCount > 0) {
+    issues.push({
+      code: 'MISSING_CLASS',
+      detail: `${missingClassCount} class document(s) missing from search index.`,
+    });
+  }
+  if (missingResourceCount > 0) {
+    issues.push({
+      code: 'MISSING_RESOURCE',
+      detail: `${missingResourceCount} ARSC resource entr${missingResourceCount === 1 ? 'y is' : 'ies are'} missing from search index.`,
+    });
+  }
+  if (missingManifestEntry) {
+    issues.push({
+      code: 'MISSING_MANIFEST',
+      detail: 'AndroidManifest.xml component entries are missing from search index.',
+    });
+  }
+
+  return {
+    healthy: issues.length === 0,
+    entryCount: index.length,
+    duplicateIdCount: duplicateIds.length,
+    staleEntryCount,
+    staleDocumentIds: Array.from(staleDocumentSet).slice(0, 20),
+    missingClassCount,
+    missingResourceCount,
+    missingManifestEntry,
+    issues,
+    checkedAtEpochMs: Date.now(),
+  };
+}
+
+export function rebuildSearchIndex(data: DecompilerProjectData): {
+  index: SearchIndexEntry[];
+  report: SearchIndexConsistencyReport;
+} {
+  const index = buildSearchIndex(data);
+  const report = checkSearchIndexConsistency(index, data);
+  return { index, report };
+}
+
 export function validateSafeRegex(pattern: string): string | null {
   if (pattern.length > 128) return 'Regex exceeds maximum safe length (128 chars).';
   // Reject classic nested quantifier catastrophic backtracking patterns (including brace repeats)

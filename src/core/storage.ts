@@ -4,6 +4,7 @@ import type {
   AppSettings,
   CrashReport,
   DecompilerProjectData,
+  DetailedStorageStats,
   ExplorerProjectState,
   ExtractionReport,
   InspectorProject,
@@ -138,6 +139,48 @@ async function idbClearAll(): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error ?? new Error('IndexedDB clear failed.'));
     tx.onabort = () => reject(tx.error ?? new DOMException('IndexedDB clear transaction aborted.', 'AbortError'));
+  });
+}
+
+async function idbClearStore(storeName: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    tx.objectStore(storeName).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error(`IndexedDB store clear failed: ${storeName}`));
+    tx.onabort = () => reject(tx.error ?? new DOMException('IndexedDB clear transaction aborted.', 'AbortError'));
+  });
+}
+
+async function idbMeasureStore(storeName: string): Promise<{ count: number; bytes: number }> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    let count = 0;
+    let bytes = 0;
+    const tx = db.transaction(storeName, 'readonly');
+    const req = tx.objectStore(storeName).openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      count += 1;
+      const val = cursor.value as unknown;
+      if (val instanceof Uint8Array) {
+        bytes += val.byteLength;
+      } else if (val instanceof ArrayBuffer) {
+        bytes += val.byteLength;
+      } else {
+        try {
+          bytes += JSON.stringify(val).length;
+        } catch {
+          // ignore unmeasurable entry
+        }
+      }
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve({ count, bytes });
+    tx.onerror = () => reject(tx.error ?? new Error(`IndexedDB measure failed: ${storeName}`));
+    tx.onabort = () => reject(tx.error ?? new DOMException('IndexedDB read transaction aborted.', 'AbortError'));
   });
 }
 
@@ -392,6 +435,53 @@ export const localStore = {
       usedWorkspaceBytes,
       usedDiagnosticsBytes,
       isWritable: typeof indexedDB !== 'undefined',
+    };
+  },
+
+  /**
+   * Clears only derived extraction/decompiler caches. Original immutable APK blobs,
+   * project metadata, editor working-copy revisions, logs, and settings stay intact.
+   */
+  async clearDerivedCaches(): Promise<void> {
+    await Promise.all([
+      idbClearStore(STORES.extractions),
+      idbClearStore(STORES.extractedEntries),
+      idbClearStore(STORES.decompiler),
+    ]);
+  },
+
+  async estimateDetailedStorageStats(): Promise<DetailedStorageStats> {
+    const summary = await this.estimateStorageSummary();
+    let sourceBlobsBytes = 0;
+    let sourceBlobsCount = 0;
+    let derivedCacheBytes = 0;
+    let derivedCacheEntries = 0;
+
+    if (typeof indexedDB !== 'undefined') {
+      try {
+        const [blobs, extractions, entries, decompiler] = await Promise.all([
+          idbMeasureStore(STORES.blobs),
+          idbMeasureStore(STORES.extractions),
+          idbMeasureStore(STORES.extractedEntries),
+          idbMeasureStore(STORES.decompiler),
+        ]);
+        sourceBlobsBytes = blobs.bytes;
+        sourceBlobsCount = blobs.count;
+        derivedCacheBytes = extractions.bytes + entries.bytes + decompiler.bytes;
+        derivedCacheEntries = extractions.count + entries.count + decompiler.count;
+      } catch {
+        // leave zeroed stats when IndexedDB is unavailable or blocked
+      }
+    }
+
+    return {
+      ...summary,
+      sourceBlobsBytes,
+      sourceBlobsCount,
+      derivedCacheBytes,
+      derivedCacheEntries,
+      evictionWarning:
+        'Browser storage is local-only and can be cleared by the OS or browser under disk pressure. Export important reports and backups regularly.',
     };
   },
 };

@@ -124,6 +124,136 @@ interface ResolvedMethodRef {
   displayName: string;
 }
 
+/**
+ * Computes Adler-32 checksum used by Android DEX headers (bytes [12..end]).
+ */
+export function computeAdler32(bytes: Uint8Array, startOffset = 0): number {
+  const MOD_ADLER = 65521;
+  let a = 1;
+  let b = 0;
+  for (let i = startOffset; i < bytes.byteLength; i++) {
+    a = (a + bytes[i]) % MOD_ADLER;
+    b = (b + a) % MOD_ADLER;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+
+export interface DexHeaderValidation {
+  valid: boolean;
+  version: string;
+  declaredFileSize: number;
+  actualFileSize: number;
+  headerSize: number;
+  endianTag: number;
+  checksumDeclared: number;
+  checksumComputed: number;
+  checksumOk: boolean;
+  mapOffset: number;
+  warnings: string[];
+}
+
+export function validateDexHeader(dexFileName: string, bytes: Uint8Array): DexHeaderValidation {
+  const warnings: string[] = [];
+  if (bytes.byteLength < 112) {
+    return {
+      valid: false,
+      version: 'invalid',
+      declaredFileSize: 0,
+      actualFileSize: bytes.byteLength,
+      headerSize: 0,
+      endianTag: 0,
+      checksumDeclared: 0,
+      checksumComputed: 0,
+      checksumOk: false,
+      mapOffset: 0,
+      warnings: [`${dexFileName} is smaller than a valid DEX header (112 bytes).`],
+    };
+  }
+
+  const magic = utf8Decoder.decode(bytes.subarray(0, 8));
+  if (!magic.startsWith('dex\n')) {
+    return {
+      valid: false,
+      version: 'invalid',
+      declaredFileSize: 0,
+      actualFileSize: bytes.byteLength,
+      headerSize: 0,
+      endianTag: 0,
+      checksumDeclared: 0,
+      checksumComputed: 0,
+      checksumOk: false,
+      mapOffset: 0,
+      warnings: [`${dexFileName} has invalid DEX magic header.`],
+    };
+  }
+
+  const version = magic.slice(4, 7).trim();
+  if (!['035', '037', '038', '039', '040', '041'].includes(version)) {
+    warnings.push(`DEX_UNSUPPORTED_VERSION: ${version} (best-effort parse)`);
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const checksumDeclared = view.getUint32(8, true);
+  const checksumComputed = computeAdler32(bytes, 12);
+  const checksumOk = checksumDeclared === checksumComputed;
+  if (!checksumOk) {
+    warnings.push(
+      `DEX_CHECKSUM_MISMATCH: header Adler-32 0x${checksumDeclared.toString(16).padStart(8, '0')} != computed 0x${checksumComputed.toString(16).padStart(8, '0')} in ${dexFileName}.`,
+    );
+  }
+
+  const declaredFileSize = view.getUint32(32, true);
+  if (declaredFileSize !== bytes.byteLength) {
+    warnings.push(
+      `DEX_FILE_SIZE_MISMATCH: header declares ${declaredFileSize} bytes, actual buffer is ${bytes.byteLength} bytes in ${dexFileName}.`,
+    );
+  }
+
+  const headerSize = view.getUint32(36, true);
+  if (headerSize !== 112) {
+    warnings.push(`DEX_HEADER_SIZE_INVALID: expected 112 bytes, got ${headerSize} in ${dexFileName}.`);
+  }
+
+  const endianTag = view.getUint32(40, true);
+  if (endianTag !== 0x12345678) {
+    warnings.push(
+      `DEX_ENDIAN_TAG_UNSUPPORTED: expected 0x12345678 (little-endian), got 0x${endianTag.toString(16).padStart(8, '0')} in ${dexFileName}.`,
+    );
+  }
+
+  const mapOffset = view.getUint32(52, true);
+  if (mapOffset > 0) {
+    if (mapOffset + 4 > bytes.byteLength) {
+      warnings.push(`DEX_MAP_BOUNDS: map_off (0x${mapOffset.toString(16)}) exceeds ${dexFileName} size.`);
+    } else {
+      const mapCount = view.getUint32(mapOffset, true);
+      if (mapOffset + 4 + mapCount * 12 > bytes.byteLength) {
+        warnings.push(`DEX_MAP_TRUNCATED: map_list (${mapCount} items) exceeds ${dexFileName} size.`);
+      }
+    }
+  }
+
+  const dataSize = view.getUint32(104, true);
+  const dataOff = view.getUint32(108, true);
+  if (dataSize > 0 && (dataOff >= bytes.byteLength || dataOff + dataSize > bytes.byteLength)) {
+    warnings.push(`DEX_BOUNDS_WARNING: data section exceeds ${dexFileName} size.`);
+  }
+
+  return {
+    valid: headerSize === 112 && endianTag === 0x12345678,
+    version,
+    declaredFileSize,
+    actualFileSize: bytes.byteLength,
+    headerSize,
+    endianTag,
+    checksumDeclared,
+    checksumComputed,
+    checksumOk,
+    mapOffset,
+    warnings,
+  };
+}
+
 function disassembleCodeItem(
   bytes: Uint8Array,
   view: DataView,
@@ -141,21 +271,45 @@ function disassembleCodeItem(
   hasDebugLines: boolean;
   warnings: string[];
   callSites: StaticCallSiteMetadata[];
+  unsupportedOpcodeCount: number;
 } {
   const smaliLines: string[] = [];
   const javaStatements: string[] = [];
   const warnings: string[] = [];
   const callSites: StaticCallSiteMetadata[] = [];
+  const unsupportedOpcodes = new Set<string>();
+  let unsupportedOpcodeCount = 0;
 
   if (codeOff <= 0 || codeOff + 16 > bytes.byteLength) {
-    return { smaliLines, javaStatements, insnsCount: 0, hasDebugLines: false, warnings, callSites };
+    if (codeOff > 0) warnings.push(`CODE_ITEM_BOUNDS: code_off 0x${codeOff.toString(16)} exceeds file size.`);
+    return {
+      smaliLines,
+      javaStatements,
+      insnsCount: 0,
+      hasDebugLines: false,
+      warnings,
+      callSites,
+      unsupportedOpcodeCount,
+    };
   }
 
   const regs = view.getUint16(codeOff, true);
+  const triesSize = view.getUint16(codeOff + 6, true);
   const debugInfoOff = view.getUint32(codeOff + 8, true);
   const insnsSize = view.getUint32(codeOff + 12, true);
   const insnsStart = codeOff + 16;
-  const maxWords = Math.min(insnsSize, Math.floor((bytes.byteLength - insnsStart) / 2), 600);
+  const availableWords = Math.floor(Math.max(0, bytes.byteLength - insnsStart) / 2);
+  if (insnsSize > availableWords) {
+    warnings.push(`CODE_ITEM_TRUNCATED: declared ${insnsSize} code units, only ${availableWords} available.`);
+  }
+  const maxWords = Math.min(insnsSize, availableWords, 600);
+  if (triesSize > 0) {
+    const paddingWords = insnsSize % 2 === 1 ? 1 : 0;
+    const triesOff = insnsStart + (insnsSize + paddingWords) * 2;
+    if (triesOff + triesSize * 8 > bytes.byteLength) {
+      warnings.push(`CODE_ITEM_TRIES_BOUNDS: ${triesSize} try_item(s) exceed file bounds.`);
+    }
+  }
 
   smaliLines.push(`    .registers ${regs}`);
   if (debugInfoOff > 0 && debugInfoOff < bytes.byteLength) {
@@ -297,9 +451,38 @@ function disassembleCodeItem(
       javaStatements.push(`${mVal.replace(/->/, '.')}(...);`);
       pc += 3;
     } else if (op >= 0x28 && op <= 0x2a) {
-      smaliLines.push(`    @${addr}: goto label_${addr}`);
-      javaStatements.push(`// goto label_${addr}`);
-      pc += op === 0x28 ? 1 : op === 0x29 ? 2 : 3;
+      let rel = 0;
+      let width = 1;
+      let mnemonic = 'goto';
+      if (op === 0x28) {
+        rel = (unit >> 8) & 0xff;
+        if (rel >= 128) rel -= 256;
+        width = 1;
+      } else if (op === 0x29 && pc + 1 < maxWords) {
+        rel = view.getInt16(pos + 2, true);
+        width = 2;
+        mnemonic = 'goto/16';
+      } else if (op === 0x2a && pc + 2 < maxWords) {
+        rel = view.getInt32(pos + 2, true);
+        width = 3;
+        mnemonic = 'goto/32';
+      }
+      const targetPc = pc + rel;
+      const targetLabel = `label_${Math.max(0, targetPc).toString(16).padStart(4, '0')}`;
+      smaliLines.push(`    @${addr}: ${mnemonic} ${targetLabel} (${rel >= 0 ? '+' : ''}${rel})`);
+      javaStatements.push(`// ${mnemonic} ${targetLabel}`);
+      pc += width;
+    } else if (op === 0xfa && pc + 3 < maxWords) {
+      const mIdx = view.getUint16(pos + 2, true);
+      const mVal = methodNames[mIdx] ?? `method_${mIdx}`;
+      smaliLines.push(`    @${addr}: invoke-polymorphic ${mVal}`);
+      javaStatements.push(`/* invoke-polymorphic */ ${mVal.replace(/->/, '.')}(...);`);
+      pc += 4;
+    } else if (op === 0xfc && pc + 2 < maxWords) {
+      const csIdx = view.getUint16(pos + 2, true);
+      smaliLines.push(`    @${addr}: invoke-custom call_site_${csIdx}`);
+      javaStatements.push(`/* invoke-custom call_site_${csIdx} — see Smali */`);
+      pc += 3;
     } else if (op === 0x27) {
       const vA = (unit >> 8) & 0xff;
       smaliLines.push(`    @${addr}: throw v${vA}`);
@@ -315,10 +498,21 @@ function disassembleCodeItem(
       smaliLines.push(`    @${addr}: move v${vA}, v${vB}`);
       pc += 1;
     } else {
-      smaliLines.push(`    @${addr}: op_0x${op.toString(16).padStart(2, '0')} ; raw=0x${unit.toString(16).padStart(4, '0')}`);
+      const hexOp = `0x${op.toString(16).padStart(2, '0')}`;
+      unsupportedOpcodeCount++;
+      unsupportedOpcodes.add(hexOp);
+      smaliLines.push(`    @${addr}: op_${hexOp} ; unsupported opcode (raw=0x${unit.toString(16).padStart(4, '0')})`);
+      javaStatements.push(`/* UNSUPPORTED OPCODE ${hexOp} at @${addr} — inspect raw Smali */`);
       pc += 1;
     }
     emitted++;
+  }
+
+  if (unsupportedOpcodeCount > 0) {
+    const sample = Array.from(unsupportedOpcodes).slice(0, 6).join(', ');
+    warnings.push(
+      `UNSUPPORTED_OPCODE: ${unsupportedOpcodeCount} unrecognized opcode unit(s) preserved (${sample}${unsupportedOpcodes.size > 6 ? ', …' : ''}).`,
+    );
   }
 
   if (pc < insnsSize) {
@@ -334,6 +528,7 @@ function disassembleCodeItem(
     hasDebugLines: debugInfoOff > 0 && debugInfoOff < bytes.byteLength,
     warnings,
     callSites,
+    unsupportedOpcodeCount,
   };
 }
 
@@ -349,32 +544,18 @@ export function parseDexFile(
   stringCount: number;
   warnings: string[];
 } {
-  const warnings: string[] = [];
-  if (bytes.byteLength < 112) {
+  const headerCheck = validateDexHeader(dexFileName, bytes);
+  const warnings: string[] = [...headerCheck.warnings];
+  if (headerCheck.version === 'invalid') {
     return {
       classes: [],
       version: 'invalid',
       methodCount: 0,
       stringCount: 0,
-      warnings: [`${dexFileName} is smaller than a valid DEX header (112 bytes).`],
+      warnings,
     };
   }
-
-  const magic = utf8Decoder.decode(bytes.subarray(0, 8));
-  if (!magic.startsWith('dex\n')) {
-    return {
-      classes: [],
-      version: 'invalid',
-      methodCount: 0,
-      stringCount: 0,
-      warnings: [`${dexFileName} has invalid DEX magic header.`],
-    };
-  }
-
-  const version = magic.slice(4, 7).trim();
-  if (!['035', '037', '038', '039', '040'].includes(version)) {
-    warnings.push(`DEX_UNSUPPORTED_VERSION: ${version} (best-effort parse)`);
-  }
+  const version = headerCheck.version;
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const stringIdsSize = Math.min(view.getUint32(56, true), 150_000);
@@ -629,8 +810,22 @@ export function parseDexFile(
                 methodRefs,
                 methodStableId,
               )
-            : { smaliLines: [], javaStatements: [], insnsCount: 0, hasDebugLines: false, warnings: [], callSites: [] };
+            : {
+                smaliLines: [],
+                javaStatements: [],
+                insnsCount: 0,
+                hasDebugLines: false,
+                warnings: [],
+                callSites: [],
+                unsupportedOpcodeCount: 0,
+              };
         if (disasm.hasDebugLines) hasLineNumbers = true;
+        for (const mw of disasm.warnings) {
+          if (classWarnings.length < 12) {
+            const tagged = `${mappedName}: ${mw}`;
+            if (!classWarnings.includes(tagged)) classWarnings.push(tagged);
+          }
+        }
 
         // Collect string literals referenced in this method
         for (const sl of disasm.smaliLines) {
@@ -700,6 +895,15 @@ export function parseDexFile(
     });
   }
 
+  const unsupportedClassCount = classes.filter((c) =>
+    c.warnings.some((w) => w.includes('UNSUPPORTED_OPCODE')),
+  ).length;
+  if (unsupportedClassCount > 0) {
+    warnings.push(
+      `UNSUPPORTED_OPCODE: ${unsupportedClassCount} class(es) in ${dexFileName} contain unrecognized Dalvik opcodes preserved as raw units.`,
+    );
+  }
+
   return {
     classes,
     version,
@@ -731,33 +935,72 @@ export function parseResourceTable(bytes: Uint8Array): {
     return { entries, idLookup, warnings: ['Invalid resources.arsc table header.'] };
   }
 
-  let pos = view.getUint16(2, true);
-  const totalSize = Math.min(view.getUint32(4, true), bytes.byteLength);
+  const rootHeaderSize = view.getUint16(2, true);
+  const declaredTotal = view.getUint32(4, true);
+  if (rootHeaderSize < 12 || rootHeaderSize > bytes.byteLength) {
+    return { entries, idLookup, warnings: [`ARSC_HEADER_SIZE_INVALID: headerSize (${rootHeaderSize}) out of bounds.`] };
+  }
+  if (declaredTotal > bytes.byteLength) {
+    warnings.push(`ARSC_TRUNCATED: declared table size (${declaredTotal}) exceeds buffer (${bytes.byteLength}).`);
+  }
+
+  let pos = rootHeaderSize;
+  const totalSize = Math.min(declaredTotal || bytes.byteLength, bytes.byteLength);
   let globalStrings: string[] = [];
+  const unknownChunks = new Set<string>();
+  let unresolvedRefCount = 0;
 
   while (pos + 8 <= totalSize) {
     const chunkType = view.getUint16(pos, true);
     const headerSize = view.getUint16(pos + 2, true);
     const chunkSize = view.getUint32(pos + 4, true);
-    if (chunkSize < 8 || pos + chunkSize > bytes.byteLength) break;
+    if (chunkSize < 8 || headerSize < 8 || headerSize > chunkSize || pos + chunkSize > bytes.byteLength) {
+      warnings.push(`ARSC_CHUNK_BOUNDS: malformed chunk 0x${chunkType.toString(16).padStart(4, '0')} at 0x${pos.toString(16)}.`);
+      break;
+    }
 
     if (chunkType === 0x0001 && globalStrings.length === 0) {
-      globalStrings = decodeStringPool(bytes, pos).strings;
+      const pool = decodeStringPool(bytes, pos);
+      globalStrings = pool.strings;
+      warnings.push(...pool.warnings.map((w) => `ARSC: ${w}`));
     } else if (chunkType === 0x0200 && pos + 288 <= bytes.byteLength) {
       // RES_TABLE_PACKAGE_TYPE
       const pkgId = view.getUint32(pos + 8, true);
       const typeStringsOff = view.getUint32(pos + 268, true);
       const keyStringsOff = view.getUint32(pos + 276, true);
-      const typeStrings = typeStringsOff > 0 ? decodeStringPool(bytes, pos + typeStringsOff).strings : [];
-      const keyStrings = keyStringsOff > 0 ? decodeStringPool(bytes, pos + keyStringsOff).strings : [];
+      const pkgEnd = Math.min(pos + chunkSize, bytes.byteLength);
+
+      let typeStrings: string[] = [];
+      if (typeStringsOff > 0) {
+        if (pos + typeStringsOff >= pkgEnd) {
+          warnings.push(`ARSC_TYPE_POOL_BOUNDS: typeStringsOff (0x${typeStringsOff.toString(16)}) exceeds package chunk.`);
+        } else {
+          const tp = decodeStringPool(bytes, pos + typeStringsOff);
+          typeStrings = tp.strings;
+          warnings.push(...tp.warnings.map((w) => `ARSC typeStrings: ${w}`));
+        }
+      }
+
+      let keyStrings: string[] = [];
+      if (keyStringsOff > 0) {
+        if (pos + keyStringsOff >= pkgEnd) {
+          warnings.push(`ARSC_KEY_POOL_BOUNDS: keyStringsOff (0x${keyStringsOff.toString(16)}) exceeds package chunk.`);
+        } else {
+          const kp = decodeStringPool(bytes, pos + keyStringsOff);
+          keyStrings = kp.strings;
+          warnings.push(...kp.warnings.map((w) => `ARSC keyStrings: ${w}`));
+        }
+      }
 
       let innerPos = pos + headerSize;
-      const pkgEnd = Math.min(pos + chunkSize, bytes.byteLength);
       while (innerPos + 8 <= pkgEnd && entries.length < 2000) {
         const iType = view.getUint16(innerPos, true);
         const iHeaderSize = view.getUint16(innerPos + 2, true);
         const iChunkSize = view.getUint32(innerPos + 4, true);
-        if (iChunkSize < 8 || innerPos + iChunkSize > pkgEnd) break;
+        if (iChunkSize < 8 || iHeaderSize < 8 || iHeaderSize > iChunkSize || innerPos + iChunkSize > pkgEnd) {
+          warnings.push(`ARSC_INNER_CHUNK_BOUNDS: malformed chunk 0x${iType.toString(16).padStart(4, '0')} at 0x${innerPos.toString(16)}.`);
+          break;
+        }
 
         if (iType === 0x0201 && innerPos + 20 <= pkgEnd) {
           // RES_TABLE_TYPE_TYPE
@@ -766,15 +1009,33 @@ export function parseResourceTable(bytes: Uint8Array): {
           const entriesStart = view.getUint32(innerPos + 16, true);
           const typeName = typeStrings[typeId - 1] ?? `type_${typeId}`;
 
-          // Read minimal qualifier locale from ResTable_config if present
-          let qualifier = 'default';
-          if (iHeaderSize >= 28 && innerPos + 36 <= pkgEnd) {
+          // Read locale, density, and SDK qualifiers from ResTable_config when available
+          const qualParts: string[] = [];
+          const configSize = iHeaderSize >= 24 && innerPos + 24 <= pkgEnd
+            ? view.getUint32(innerPos + 20, true)
+            : 0;
+          if (configSize >= 12 && innerPos + 30 <= pkgEnd) {
             const lang0 = bytes[innerPos + 28];
             const lang1 = bytes[innerPos + 29];
             if (lang0 >= 0x61 && lang0 <= 0x7a && lang1 >= 0x61 && lang1 <= 0x7a) {
-              qualifier = String.fromCharCode(lang0, lang1);
+              qualParts.push(String.fromCharCode(lang0, lang1));
             }
           }
+          if (configSize >= 16 && innerPos + 36 <= pkgEnd) {
+            const density = view.getUint16(innerPos + 34, true);
+            if (density === 120) qualParts.push('ldpi');
+            else if (density === 160) qualParts.push('mdpi');
+            else if (density === 240) qualParts.push('hdpi');
+            else if (density === 320) qualParts.push('xhdpi');
+            else if (density === 480) qualParts.push('xxhdpi');
+            else if (density === 640) qualParts.push('xxxhdpi');
+            else if (density > 0 && density < 0xfffe) qualParts.push(`${density}dpi`);
+          }
+          if (configSize >= 28 && innerPos + 46 <= pkgEnd) {
+            const sdkVersion = view.getUint16(innerPos + 44, true);
+            if (sdkVersion > 0) qualParts.push(`v${sdkVersion}`);
+          }
+          const qualifier = qualParts.length > 0 ? qualParts.join('-') : 'default';
 
           const offsetsStart = innerPos + iHeaderSize;
           for (let eIdx = 0; eIdx < entryCount && entries.length < 2000; eIdx++) {
@@ -794,7 +1055,6 @@ export function parseResourceTable(bytes: Uint8Array): {
             idLookup.set(resId >>> 0, `@${typeName}/${keyName}`);
 
             if ((eFlags & 0x0001) !== 0) {
-              // Complex/bag entry (style, array, plurals)
               entries.push({
                 resourceIdHex: resIdHex,
                 type: typeName,
@@ -813,7 +1073,13 @@ export function parseResourceTable(bytes: Uint8Array): {
                 value = globalStrings[vData] ?? '';
                 if (value.startsWith('res/')) isFilePath = true;
               } else if (vType === 0x01) {
-                value = idLookup.get(vData >>> 0) ?? `@0x${(vData >>> 0).toString(16).padStart(8, '0')}`;
+                const resolved = idLookup.get(vData >>> 0);
+                if (resolved) {
+                  value = resolved;
+                } else {
+                  unresolvedRefCount++;
+                  value = `@0x${(vData >>> 0).toString(16).padStart(8, '0')} (unresolved)`;
+                }
               } else if (vType === 0x10) {
                 value = String(vData | 0);
               } else if (vType === 0x12) {
@@ -832,12 +1098,23 @@ export function parseResourceTable(bytes: Uint8Array): {
               });
             }
           }
+        } else if (iType !== 0x0202 && iType !== 0x0203 && iType !== 0x0000) {
+          unknownChunks.add(`0x${iType.toString(16).padStart(4, '0')}`);
         }
         innerPos += iChunkSize;
       }
+    } else if (chunkType !== 0x0000) {
+      unknownChunks.add(`0x${chunkType.toString(16).padStart(4, '0')}`);
     }
 
     pos += chunkSize;
+  }
+
+  if (unknownChunks.size > 0) {
+    warnings.push(`UNKNOWN_ARSC_CHUNK: skipped unrecognized chunk type(s): ${Array.from(unknownChunks).sort().join(', ')}.`);
+  }
+  if (unresolvedRefCount > 0) {
+    warnings.push(`ARSC_UNRESOLVED_REFS: ${unresolvedRefCount} resource reference(s) remained unresolved.`);
   }
 
   return { entries, idLookup, warnings };
@@ -931,6 +1208,9 @@ export async function runDecompilation(
     const bytes = await localStore.getExtractedEntry(project.id, xe.archivePath);
     if (!bytes) continue;
     const decoded = decodeBinaryXmlToString(bytes, resResult.idLookup);
+    if (decoded.warnings.length > 0) {
+      warnings.push(...decoded.warnings.slice(0, 3).map((w) => `${xe.archivePath}: ${w}`));
+    }
     xmlDocuments.push({
       path: xe.archivePath,
       content: decoded.xml,

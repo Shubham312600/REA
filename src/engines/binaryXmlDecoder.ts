@@ -39,28 +39,61 @@ export function isBinaryXml(bytes: Uint8Array): boolean {
 export function decodeStringPool(
   bytes: Uint8Array,
   offset: number,
-): { strings: string[]; nextOffset: number } {
+): { strings: string[]; nextOffset: number; warnings: string[] } {
+  const warnings: string[] = [];
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (offset + 28 > bytes.byteLength) return { strings: [], nextOffset: bytes.byteLength };
+  if (offset < 0 || offset + 28 > bytes.byteLength) {
+    warnings.push(`STRING_POOL_TRUNCATED: header exceeds buffer at offset 0x${Math.max(0, offset).toString(16)}.`);
+    return { strings: [], nextOffset: bytes.byteLength, warnings };
+  }
   const chunkType = view.getUint16(offset, true);
-  if (chunkType !== RES_STRING_POOL_TYPE) return { strings: [], nextOffset: offset };
+  if (chunkType !== RES_STRING_POOL_TYPE) {
+    warnings.push(`STRING_POOL_TYPE_MISMATCH: expected 0x0001 at 0x${offset.toString(16)}, got 0x${chunkType.toString(16).padStart(4, '0')}.`);
+    return { strings: [], nextOffset: offset, warnings };
+  }
+  const headerSize = view.getUint16(offset + 2, true);
   const chunkSize = view.getUint32(offset + 4, true);
+  if (headerSize < 28) {
+    warnings.push(`STRING_POOL_HEADER_SIZE: invalid headerSize (${headerSize}) at offset 0x${offset.toString(16)}.`);
+  }
+  const chunkEnd = chunkSize >= 8 && offset + chunkSize <= bytes.byteLength
+    ? offset + chunkSize
+    : bytes.byteLength;
+  if (chunkSize < 28 || offset + chunkSize > bytes.byteLength) {
+    warnings.push(`STRING_POOL_BOUNDS: chunkSize (${chunkSize}) invalid or truncated at offset 0x${offset.toString(16)}.`);
+  }
+
   const stringCount = view.getUint32(offset + 8, true);
   const flags = view.getUint32(offset + 16, true);
   const stringsStart = view.getUint32(offset + 20, true);
   const isUtf8 = (flags & (1 << 8)) !== 0;
 
   const strings: string[] = [];
-  const offsetsBase = offset + 28;
+  const offsetsBase = offset + Math.max(28, headerSize);
   const dataBase = offset + stringsStart;
   const maxStrings = Math.min(stringCount, 200_000);
+  if (stringCount > 200_000) {
+    warnings.push(`STRING_POOL_CAPPED: capped ${stringCount} strings to 200000 for safety.`);
+  }
+  if (stringCount > 0 && (stringsStart < 28 || dataBase > chunkEnd)) {
+    warnings.push(`STRING_POOL_START_INVALID: stringsStart (0x${stringsStart.toString(16)}) out of chunk bounds at 0x${offset.toString(16)}.`);
+    return { strings: [], nextOffset: offset + Math.max(8, Math.min(chunkSize, bytes.byteLength - offset)), warnings };
+  }
+  if (stringCount > 0 && offsetsBase + maxStrings * 4 > chunkEnd) {
+    warnings.push(`STRING_POOL_OFFSETS_TRUNCATED: string offset table exceeds chunk bounds at 0x${offset.toString(16)}.`);
+  }
 
+  let truncatedEntries = 0;
   for (let i = 0; i < maxStrings; i++) {
     const offPos = offsetsBase + i * 4;
-    if (offPos + 4 > bytes.byteLength) break;
+    if (offPos + 4 > chunkEnd) {
+      truncatedEntries++;
+      break;
+    }
     const strRel = view.getUint32(offPos, true);
     let pos = dataBase + strRel;
-    if (pos >= bytes.byteLength) {
+    if (pos < dataBase || pos >= chunkEnd) {
+      truncatedEntries++;
       strings.push('');
       continue;
     }
@@ -68,37 +101,61 @@ export function decodeStringPool(
     if (isUtf8) {
       // UTF-16 length (1 or 2 bytes)
       let len16 = bytes[pos++];
-      if ((len16 & 0x80) !== 0 && pos < bytes.byteLength) {
+      if ((len16 & 0x80) !== 0) {
+        if (pos >= chunkEnd) {
+          truncatedEntries++;
+          strings.push('');
+          continue;
+        }
         pos++;
       }
       // UTF-8 byte length (1 or 2 bytes)
-      if (pos >= bytes.byteLength) {
+      if (pos >= chunkEnd) {
+        truncatedEntries++;
         strings.push('');
         continue;
       }
       let byteLen = bytes[pos++];
-      if ((byteLen & 0x80) !== 0 && pos < bytes.byteLength) {
+      if ((byteLen & 0x80) !== 0) {
+        if (pos >= chunkEnd) {
+          truncatedEntries++;
+          strings.push('');
+          continue;
+        }
         byteLen = ((byteLen & 0x7f) << 8) | bytes[pos++];
       }
-      const end = Math.min(pos + byteLen, bytes.byteLength);
+      if (pos + byteLen > chunkEnd) truncatedEntries++;
+      const end = Math.min(pos + byteLen, chunkEnd);
       strings.push(textDecoderUtf8.decode(bytes.subarray(pos, end)));
     } else {
-      if (pos + 2 > bytes.byteLength) {
+      if (pos + 2 > chunkEnd) {
+        truncatedEntries++;
         strings.push('');
         continue;
       }
       let charLen = view.getUint16(pos, true);
       pos += 2;
-      if ((charLen & 0x8000) !== 0 && pos + 2 <= bytes.byteLength) {
+      if ((charLen & 0x8000) !== 0) {
+        if (pos + 2 > chunkEnd) {
+          truncatedEntries++;
+          strings.push('');
+          continue;
+        }
         charLen = ((charLen & 0x7fff) << 16) | view.getUint16(pos, true);
         pos += 2;
       }
-      const end = Math.min(pos + charLen * 2, bytes.byteLength);
+      if (pos + charLen * 2 > chunkEnd) truncatedEntries++;
+      const end = Math.min(pos + charLen * 2, chunkEnd);
       strings.push(textDecoderUtf16.decode(bytes.subarray(pos, end)));
     }
   }
 
-  return { strings, nextOffset: offset + Math.max(8, chunkSize) };
+  if (truncatedEntries > 0) {
+    warnings.push(`STRING_POOL_ENTRY_BOUNDS: ${truncatedEntries} string entr${truncatedEntries === 1 ? 'y' : 'ies'} out of bounds or truncated at 0x${offset.toString(16)}.`);
+  }
+
+  const safeNext = offset + Math.max(8, Math.min(chunkSize, bytes.byteLength - offset));
+  return { strings, nextOffset: safeNext, warnings };
 }
 
 function decodeComplex(raw: number): number {
@@ -181,38 +238,60 @@ export function decodeBinaryXmlToString(
   }
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const totalSize = Math.min(view.getUint32(4, true), bytes.byteLength);
-  let pos = view.getUint16(2, true); // header size (usually 8)
+  const declaredSize = view.getUint32(4, true);
+  if (declaredSize > bytes.byteLength) {
+    warnings.push(`XML_TRUNCATED_HEADER: declared size (${declaredSize}) exceeds buffer length (${bytes.byteLength}).`);
+  }
+  const totalSize = Math.min(declaredSize || bytes.byteLength, bytes.byteLength);
+  const rootHeaderSize = view.getUint16(2, true);
+  if (rootHeaderSize < 8 || rootHeaderSize > totalSize) {
+    warnings.push(`XML_HEADER_SIZE_INVALID: root headerSize (${rootHeaderSize}) out of bounds.`);
+    return { xml: '<?xml version="1.0" encoding="utf-8"?>', isBinary: true, warnings };
+  }
+  let pos = rootHeaderSize;
   let strings: string[] = [];
   const nsPrefixMap = new Map<string, string>();
   const pendingNs: { prefix: string; uri: string }[] = [];
   const lines: string[] = ['<?xml version="1.0" encoding="utf-8"?>'];
+  const openTagStack: string[] = [];
   let indent = 0;
+  let badStringIndexCount = 0;
+  const unknownChunks = new Set<string>();
+
+  const safeString = (idx: number, fallback: string): string => {
+    if (idx < 0) return fallback;
+    if (idx >= strings.length) {
+      badStringIndexCount++;
+      return fallback;
+    }
+    return strings[idx];
+  };
 
   while (pos + 8 <= totalSize) {
     const chunkType = view.getUint16(pos, true);
     const headerSize = view.getUint16(pos + 2, true);
     const chunkSize = view.getUint32(pos + 4, true);
-    if (chunkSize < 8 || pos + chunkSize > bytes.byteLength) {
-      warnings.push(`Truncated XML chunk at offset 0x${pos.toString(16)}`);
+    if (chunkSize < 8 || headerSize < 8 || headerSize > chunkSize || pos + chunkSize > bytes.byteLength) {
+      warnings.push(`XML_CHUNK_BOUNDS: Truncated XML chunk 0x${chunkType.toString(16).padStart(4, '0')} at offset 0x${pos.toString(16)}.`);
       break;
     }
 
     if (chunkType === RES_STRING_POOL_TYPE) {
       const pool = decodeStringPool(bytes, pos);
       strings = pool.strings;
+      if (pool.warnings.length > 0) warnings.push(...pool.warnings);
     } else if (chunkType === RES_XML_START_NAMESPACE_TYPE && pos + 24 <= bytes.byteLength) {
       const prefixIdx = view.getInt32(pos + 16, true);
       const uriIdx = view.getInt32(pos + 20, true);
-      const prefix = prefixIdx >= 0 ? strings[prefixIdx] ?? '' : '';
-      const uri = uriIdx >= 0 ? strings[uriIdx] ?? '' : '';
+      const prefix = prefixIdx >= 0 ? safeString(prefixIdx, '') : '';
+      const uri = uriIdx >= 0 ? safeString(uriIdx, '') : '';
       if (uri) {
         nsPrefixMap.set(uri, prefix);
         pendingNs.push({ prefix, uri });
       }
     } else if (chunkType === RES_XML_END_NAMESPACE_TYPE && pos + 24 <= bytes.byteLength) {
       const uriIdx = view.getInt32(pos + 20, true);
-      const uri = uriIdx >= 0 ? strings[uriIdx] ?? '' : '';
+      const uri = uriIdx >= 0 ? safeString(uriIdx, '') : '';
       nsPrefixMap.delete(uri);
     } else if (chunkType === RES_XML_START_ELEMENT_TYPE && pos + 36 <= bytes.byteLength) {
       const nsIdx = view.getInt32(pos + 16, true);
@@ -221,8 +300,8 @@ export function decodeBinaryXmlToString(
       const attrSize = view.getUint16(pos + 26, true);
       const attrCount = view.getUint16(pos + 28, true);
 
-      const tagName = nameIdx >= 0 ? strings[nameIdx] ?? 'unknown' : 'unknown';
-      const nsUri = nsIdx >= 0 ? strings[nsIdx] ?? '' : '';
+      const tagName = nameIdx >= 0 ? safeString(nameIdx, 'unknown') : 'unknown';
+      const nsUri = nsIdx >= 0 ? safeString(nsIdx, '') : '';
       const nsPrefix = nsUri ? nsPrefixMap.get(nsUri) : undefined;
       const fullTag = nsPrefix ? `${nsPrefix}:${tagName}` : tagName;
 
@@ -237,18 +316,23 @@ export function decodeBinaryXmlToString(
       const attrBase = pos + 16 + attrStart;
       if (attrCount > 0 && attrSize < 20) {
         warnings.push(`Invalid attribute entry size (${attrSize}) at offset 0x${pos.toString(16)}; skipping attributes.`);
+      } else if (attrCount > 0 && attrBase > pos + chunkSize) {
+        warnings.push(`XML_ATTR_OFFSET_INVALID: attrStart (0x${attrStart.toString(16)}) exceeds element chunk at 0x${pos.toString(16)}.`);
       } else {
         for (let i = 0; i < attrCount; i++) {
           const aPos = attrBase + i * attrSize;
-          if (aPos + 20 > pos + chunkSize) break;
+          if (aPos + 20 > pos + chunkSize) {
+            warnings.push(`XML_ATTR_TRUNCATED: attribute ${i} exceeds element chunk bounds at 0x${pos.toString(16)}.`);
+            break;
+          }
           const aNsIdx = view.getInt32(aPos, true);
           const aNameIdx = view.getInt32(aPos + 4, true);
           const aRawIdx = view.getInt32(aPos + 8, true);
           const aType = bytes[aPos + 15];
           const aData = view.getUint32(aPos + 16, true);
 
-          const aName = aNameIdx >= 0 ? strings[aNameIdx] ?? `attr_${i}` : `attr_${i}`;
-          const aNsUri = aNsIdx >= 0 ? strings[aNsIdx] ?? '' : '';
+          const aName = aNameIdx >= 0 ? safeString(aNameIdx, `attr_${i}`) : `attr_${i}`;
+          const aNsUri = aNsIdx >= 0 ? safeString(aNsIdx, '') : '';
           const aPrefix = aNsUri ? nsPrefixMap.get(aNsUri) || (aNsUri.includes('android') ? 'android' : '') : '';
           const fullAttr = aPrefix ? `${aPrefix}:${aName}` : aName;
           const val = formatTypedValue(aType, aData, aRawIdx, strings, resIdLookup);
@@ -267,28 +351,52 @@ export function decodeBinaryXmlToString(
           lines.push(`${pad}    ${attrs[i]}${i === attrs.length - 1 ? '>' : ''}`);
         }
       }
+      openTagStack.push(fullTag);
       indent++;
     } else if (chunkType === RES_XML_END_ELEMENT_TYPE && pos + 24 <= bytes.byteLength) {
       indent = Math.max(0, indent - 1);
       const nsIdx = view.getInt32(pos + 16, true);
       const nameIdx = view.getInt32(pos + 20, true);
-      const tagName = nameIdx >= 0 ? strings[nameIdx] ?? 'unknown' : 'unknown';
-      const nsUri = nsIdx >= 0 ? strings[nsIdx] ?? '' : '';
+      const tagName = nameIdx >= 0 ? safeString(nameIdx, 'unknown') : 'unknown';
+      const nsUri = nsIdx >= 0 ? safeString(nsIdx, '') : '';
       const nsPrefix = nsUri ? nsPrefixMap.get(nsUri) : undefined;
       const fullTag = nsPrefix ? `${nsPrefix}:${tagName}` : tagName;
+      const expected = openTagStack.pop();
+      if (expected && expected !== fullTag) {
+        warnings.push(`XML_TAG_MISMATCH: expected </${expected}>, got </${fullTag}> at offset 0x${pos.toString(16)}.`);
+      }
       lines.push(`${'  '.repeat(indent)}</${fullTag}>`);
     } else if (chunkType === RES_XML_CDATA_TYPE && pos + 20 <= bytes.byteLength) {
       const dataIdx = view.getInt32(pos + 16, true);
-      if (dataIdx >= 0 && strings[dataIdx]) {
-        lines.push(`${'  '.repeat(indent)}${escapeXml(strings[dataIdx])}`);
+      const textVal = dataIdx >= 0 ? safeString(dataIdx, '') : '';
+      if (textVal) {
+        lines.push(`${'  '.repeat(indent)}${escapeXml(textVal)}`);
       }
-    } else if (chunkType === RES_XML_RESOURCE_MAP_TYPE || chunkType === RES_NULL_TYPE) {
-      // skip resource map silently
-    } else if (headerSize === 0) {
-      break;
+    } else if (chunkType === RES_XML_RESOURCE_MAP_TYPE) {
+      const mapBytes = chunkSize - headerSize;
+      if (mapBytes < 0 || mapBytes % 4 !== 0) {
+        warnings.push(`XML_RESOURCE_MAP_MISALIGNED: payload (${mapBytes} bytes) is not a multiple of 4 at 0x${pos.toString(16)}.`);
+      }
+    } else if (chunkType === RES_NULL_TYPE) {
+      // Explicit null padding chunk
+    } else {
+      unknownChunks.add(`0x${chunkType.toString(16).padStart(4, '0')}`);
     }
 
     pos += chunkSize;
+  }
+
+  if (pos < totalSize) {
+    warnings.push(`XML_TRAILING_BYTES: ${totalSize - pos} unread trailing byte(s) after chunk stream.`);
+  }
+  if (badStringIndexCount > 0) {
+    warnings.push(`XML_STRING_INDEX_OUT_OF_RANGE: ${badStringIndexCount} string pool index reference(s) exceeded pool length (${strings.length}).`);
+  }
+  if (unknownChunks.size > 0) {
+    warnings.push(`UNKNOWN_XML_CHUNK: skipped unrecognized chunk type(s): ${Array.from(unknownChunks).sort().join(', ')}.`);
+  }
+  if (openTagStack.length > 0) {
+    warnings.push(`XML_UNCLOSED_ELEMENTS: ${openTagStack.length} unclosed tag(s) at EOF (${openTagStack.slice(-3).join(', ')}).`);
   }
 
   return { xml: lines.join('\n'), isBinary: true, warnings };

@@ -15,7 +15,7 @@ const LOG_REDACTION_RULES: { pattern: RegExp; replacement: string }[] = [
     replacement: '$1 <REDACTED_TOKEN>',
   },
   {
-    pattern: /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|keystore|private[_-]?key|cookie|set-cookie|x-api-key)\s*[:=]\s*[^\s,;]+/gi,
+    pattern: /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password|passwd|keystore|private[_-]?key|cookie|set-cookie|x-api-key)\s*[:=]\s*[^\s,;]+/gi,
     replacement: '$1=<REDACTED>',
   },
   {

@@ -311,14 +311,42 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                 {data.dexVersions.map((dv) => (
                   <div
                     key={dv.dexFileName}
-                    className="rounded-lg bg-surface-container p-2.5 flex items-center justify-between gap-2 text-xs font-mono-code"
+                    className="rounded-lg bg-surface-container p-2.5 flex flex-col gap-1 text-xs font-mono-code"
                   >
-                    <span className="text-ink-primary">{dv.dexFileName} (DEX v{dv.version})</span>
-                    <span className="text-ink-secondary">
-                      {dv.classCount} cls • {dv.methodCount} mtd • {dv.stringCount} str
-                    </span>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-ink-primary">{dv.dexFileName} (DEX v{dv.version})</span>
+                      <span className="text-ink-secondary">
+                        {dv.classCount} cls • {dv.methodCount} mtd • {dv.stringCount} str
+                      </span>
+                    </div>
+                    {dv.warnings.length > 0 && (
+                      <div className="text-[11px] text-caution">
+                        {dv.warnings.length} diagnostic{dv.warnings.length === 1 ? '' : 's'} recorded
+                      </div>
+                    )}
                   </div>
                 ))}
+              </div>
+            )}
+
+            {data && data.job.warnings.length > 0 && (
+              <div className="rounded-xl border border-caution/40 bg-caution-container/25 p-4 flex flex-col gap-2">
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-caution">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  Parser &amp; Opcode Diagnostics ({data.job.warnings.length})
+                </div>
+                <ul className="flex flex-col gap-1 text-xs font-mono-code text-ink-primary max-h-56 overflow-y-auto">
+                  {data.job.warnings.slice(0, 40).map((w, idx) => (
+                    <li key={idx} className="rounded bg-surface-low/80 px-2.5 py-1.5 break-words">
+                      {w}
+                    </li>
+                  ))}
+                  {data.job.warnings.length > 40 && (
+                    <li className="text-[11px] text-ink-secondary px-2">
+                      …and {data.job.warnings.length - 40} additional diagnostic(s).
+                    </li>
+                  )}
+                </ul>
               </div>
             )}
           </div>
@@ -378,6 +406,17 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                     </button>
                   </div>
                 </div>
+                {selectedClass && selectedClass.warnings.length > 0 && (
+                  <div className="px-3 py-2 border-b border-caution/35 bg-caution-container/25 flex items-start gap-2 text-[11px] text-caution">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <strong>Class diagnostics ({selectedClass.warnings.length}):</strong>{' '}
+                      <span className="font-mono-code text-ink-primary break-words">
+                        {selectedClass.warnings.slice(0, 3).join(' • ')}
+                      </span>
+                    </div>
+                  </div>
+                )}
                 <div className="flex-1 overflow-auto p-3 font-mono-code text-xs leading-5 bg-canvas">
                   {codeLines.map((line, i) => {
                     const hit = inClassFind && line.toLowerCase().includes(inClassFind.toLowerCase());

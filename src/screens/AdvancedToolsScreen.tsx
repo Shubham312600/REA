@@ -34,7 +34,14 @@ import {
   createDefaultRootAdapterState,
   exportRedactedAdvancedReport,
   runAdvancedInspectionSuite,
+  runReadOnlySqliteInspectQuery,
+  type ReadOnlySqliteQueryResult,
 } from '../engines/advancedInspectionEngine';
+import {
+  buildCombinedSecurityAnalysis,
+  exportSecurityReport,
+  summarizeSecurityPosture,
+} from '../engines/securityPostureEngine';
 import { useAppState } from '../state/AppStateContext';
 import {
   ConfirmDialog,
@@ -52,6 +59,7 @@ export type AdvancedToolsTab =
   | 'NETWORK'
   | 'DATABASE'
   | 'MANIFEST'
+  | 'SECURITY'
   | 'DIAGNOSTICS'
   | 'ROOT_ADAPTER';
 
@@ -61,6 +69,7 @@ const TABS: { id: AdvancedToolsTab; label: string; icon: React.ComponentType<{ c
   { id: 'NETWORK', label: 'Network', icon: Globe },
   { id: 'DATABASE', label: 'Database', icon: Database },
   { id: 'MANIFEST', label: 'Manifest', icon: Lock },
+  { id: 'SECURITY', label: 'Security & SARIF', icon: Shield },
   { id: 'DIAGNOSTICS', label: 'Diagnostics', icon: FileWarning },
   { id: 'ROOT_ADAPTER', label: 'Root Adapter', icon: AlertTriangle },
 ];
@@ -136,6 +145,8 @@ export function AdvancedToolsScreen({
   const [rootState, setRootState] = useState<RootAdapterSessionState>(() => createDefaultRootAdapterState());
   const [confirmRootOpen, setConfirmRootOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [dbQueryMap, setDbQueryMap] = useState<Record<string, string>>({});
+  const [dbQueryResultMap, setDbQueryResultMap] = useState<Record<string, ReadOnlySqliteQueryResult>>({});
 
   useEffect(() => {
     setLoading(true);
@@ -257,6 +268,35 @@ export function AdvancedToolsScreen({
     if (diagSeverityFilter === 'ALL') return snapshot.diagnostics;
     return snapshot.diagnostics.filter((d) => d.severity === diagSeverityFilter);
   }, [snapshot, diagSeverityFilter]);
+
+  const combinedSecurity = useMemo(
+    () =>
+      buildCombinedSecurityAnalysis({
+        manifest: extraction?.manifestOverview ?? null,
+        decompilerData,
+        snapshot,
+      }),
+    [extraction?.manifestOverview, decompilerData, snapshot],
+  );
+
+  const securitySummary = useMemo(
+    () => summarizeSecurityPosture(combinedSecurity.findings, combinedSecurity.missingEvidence),
+    [combinedSecurity],
+  );
+
+  const exportSecurityFormat = (format: 'json' | 'markdown' | 'sarif') => {
+    const content = exportSecurityReport(combinedSecurity, format);
+    const ext = format === 'sarif' ? 'sarif.json' : format === 'markdown' ? 'md' : 'json';
+    const mime = format === 'markdown' ? 'text/markdown' : 'application/json';
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(project?.packageNameHint ?? projectId).replace(/[^a-z0-9._-]/gi, '_')}-security.${ext}`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showSnackbar(`Exported redacted ${format.toUpperCase()} security report.`);
+  };
 
   if (loading) {
     return (
@@ -512,7 +552,45 @@ export function AdvancedToolsScreen({
                       <div className="rounded-lg bg-surface-container p-2"><div className="text-ink-secondary">Class / Endian</div><div className="font-mono-code text-ink-primary">{selectedElf.elfClass} / {selectedElf.endianness}</div></div>
                       <div className="rounded-lg bg-surface-container p-2"><div className="text-ink-secondary">Object Type</div><div className="font-mono-code text-ink-primary truncate">{selectedElf.objectType}</div></div>
                       <div className="rounded-lg bg-surface-container p-2"><div className="text-ink-secondary">SHA-256</div><div className="font-mono-code text-ink-primary truncate">{selectedElf.sha256Hex?.slice(0, 12) ?? 'N/A'}…</div></div>
+                      <div className="rounded-lg bg-surface-container p-2"><div className="text-ink-secondary">SONAME</div><div className="font-mono-code text-ink-primary truncate">{selectedElf.soname ?? 'None'}</div></div>
+                      <div className="rounded-lg bg-surface-container p-2"><div className="text-ink-secondary">Build-ID</div><div className="font-mono-code text-ink-primary truncate">{selectedElf.buildIdHex ? selectedElf.buildIdHex.slice(0, 16) : 'Not present'}</div></div>
+                      <div className="rounded-lg bg-surface-container p-2"><div className="text-ink-secondary">Relocations</div><div className="font-mono-code text-ink-primary">{selectedElf.relocationCount ?? 0} ({selectedElf.relocationSections?.length ?? 0} sec)</div></div>
+                      <div className="rounded-lg bg-surface-container p-2"><div className="text-ink-secondary">Hardening</div><div className="font-mono-code text-ink-primary">{selectedElf.elfClass === 'UNKNOWN' ? 'Unavailable' : `${selectedElf.hasRelro ? 'RELRO' : 'No RELRO'} • ${selectedElf.hasExecutableStack ? 'Exec Stack' : 'NX'}`}</div></div>
                     </div>
+
+                    {(selectedElf.rpath || selectedElf.runpath || (selectedElf.gnuProperties && selectedElf.gnuProperties.length > 0)) && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        {selectedElf.rpath && <StatusChip label={`DT_RPATH: ${selectedElf.rpath}`} tone="caution" />}
+                        {selectedElf.runpath && <StatusChip label={`DT_RUNPATH: ${selectedElf.runpath}`} tone="caution" />}
+                        {(selectedElf.gnuProperties ?? []).map((gp) => (
+                          <StatusChip key={gp} label={`GNU: ${gp}`} tone="info" />
+                        ))}
+                      </div>
+                    )}
+
+                    {selectedElf.abiCompatibilityNote && (
+                      <div className="rounded-lg bg-info-container/40 border border-info/30 px-2.5 py-2 text-[11px] text-ink-primary">
+                        <strong>ABI Compatibility:</strong> {selectedElf.abiCompatibilityNote}
+                      </div>
+                    )}
+
+                    {selectedElf.riskIndicators && selectedElf.riskIndicators.length > 0 && (
+                      <div>
+                        <div className="text-xs font-semibold text-ink-primary mb-1">Binary Hardening &amp; Risk Indicators ({selectedElf.riskIndicators.length})</div>
+                        <div className="flex flex-col gap-1.5">
+                          {selectedElf.riskIndicators.map((ind) => (
+                            <div key={ind.id} className="rounded-lg bg-surface-container p-2 text-[11px] flex flex-col gap-0.5">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="font-semibold text-ink-primary">{ind.title}</span>
+                                <StatusChip label={ind.severity} tone={ind.severity === 'HIGH' ? 'error' : ind.severity === 'WARN' ? 'caution' : 'info'} />
+                              </div>
+                              <div className="text-ink-secondary">{ind.detail}</div>
+                              <div className="text-[10px] text-ink-secondary">{ind.limitation}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {selectedElf.neededLibraries.length > 0 && (
                       <div>
@@ -618,7 +696,18 @@ export function AdvancedToolsScreen({
                     <div className="rounded-lg bg-surface-container p-2.5 text-[11px] flex flex-col gap-1">
                       <div className="font-semibold text-ink-primary">{snapshot.networkReport.networkSecurityConfig.configPath}</div>
                       <div>Base cleartext: {String(snapshot.networkReport.networkSecurityConfig.baseCleartextPermitted ?? 'default')} • Pin-set: {snapshot.networkReport.networkSecurityConfig.hasPinSet ? `Yes (${snapshot.networkReport.networkSecurityConfig.pinDigestsCount} digests)` : 'No'}</div>
-                      <div>Trusts user CAs: {String(snapshot.networkReport.networkSecurityConfig.trustsUserCertificates)}</div>
+                      {snapshot.networkReport.networkSecurityConfig.hasPinSet && (
+                        <div>
+                          Algorithms: {snapshot.networkReport.networkSecurityConfig.pinAlgorithms?.join(', ') || 'SHA-256'}
+                          {snapshot.networkReport.networkSecurityConfig.pinExpiration ? ` • Expires: ${snapshot.networkReport.networkSecurityConfig.pinExpiration}` : ' • No expiration set'}
+                        </div>
+                      )}
+                      <div>
+                        Trusts user CAs: {String(snapshot.networkReport.networkSecurityConfig.trustsUserCertificates)}
+                        {snapshot.networkReport.networkSecurityConfig.debugOverridesPresent
+                          ? ` • debug-overrides present (user CAs: ${String(snapshot.networkReport.networkSecurityConfig.debugOverridesTrustsUserCerts)})`
+                          : ''}
+                      </div>
                     </div>
                   )}
                   <div className="max-h-72 overflow-y-auto flex flex-col gap-1.5">
@@ -627,11 +716,18 @@ export function AdvancedToolsScreen({
                     ) : (
                       snapshot.networkReport.staticIndicators.map((ind) => (
                         <div key={ind.id} className="rounded-lg bg-surface-container p-2 text-xs flex flex-col gap-0.5">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
                             <span className="font-mono-code text-[11px] text-ink-primary break-all">{ind.value}</span>
-                            <StatusChip label={ind.confidence} tone={ind.confidence === 'HIGH' ? 'ready' : ind.confidence === 'MEDIUM' ? 'caution' : 'secondary'} />
+                            <div className="flex items-center gap-1 shrink-0">
+                              {ind.scheme && <StatusChip label={ind.scheme.toUpperCase()} tone={ind.scheme === 'http' || ind.scheme === 'ws' ? 'caution' : 'info'} />}
+                              {ind.isSampleOrTestHost && <StatusChip label="Sample/Test" tone="secondary" />}
+                              <StatusChip label={ind.confidence} tone={ind.confidence === 'HIGH' ? 'ready' : ind.confidence === 'MEDIUM' ? 'caution' : 'secondary'} />
+                            </div>
                           </div>
-                          <div className="text-[10px] text-ink-secondary">{ind.evidence.location} • {ind.note}</div>
+                          <div className="text-[10px] text-ink-secondary">
+                            {ind.evidence.location} • {ind.note}
+                            {ind.redactionsApplied > 0 ? ` • ${ind.redactionsApplied} secret(s) redacted` : ''}
+                          </div>
                         </div>
                       ))
                     )}
@@ -690,44 +786,154 @@ export function AdvancedToolsScreen({
                   No packaged `.db`, `.sqlite`, or `.sqlite3` files found inside this archive.
                 </div>
               ) : (
-                snapshot.databaseReport.databaseFiles.map((db) => (
-                  <div key={db.archivePath} className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="font-mono-code text-xs font-semibold text-ink-primary">{db.archivePath}</span>
-                      <StatusChip label={db.parseStatus} tone={db.parseStatus === 'PARSED' ? 'ready' : db.parseStatus === 'HEADER_ONLY' ? 'caution' : 'error'} />
-                    </div>
-                    <div className="text-[11px] font-mono-code text-ink-secondary">
-                      Size: {formatByteSize(db.byteSize)} • Page: {db.pageSize ?? 'N/A'} • Encoding: {db.textEncoding ?? 'N/A'} • Schema v{db.schemaVersion ?? '?'}
-                    </div>
-                    {db.warnings.map((w, i) => (
-                      <div key={i} className="text-[11px] text-caution">• {w}</div>
-                    ))}
-                    {db.tables.map((tbl) => (
-                      <div key={tbl.tableName} className="rounded-lg bg-surface-container p-2.5 flex flex-col gap-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-mono-code font-semibold text-ink-primary">TABLE {tbl.tableName}</span>
-                          {tbl.sampleRowsRedactedCount > 0 && (
-                            <StatusChip label={`${tbl.sampleRowsRedactedCount} sensitive col(s)`} tone="caution" />
+                snapshot.databaseReport.databaseFiles.map((db) => {
+                  const queryText = dbQueryMap[db.archivePath] ?? 'SELECT * FROM sqlite_master';
+                  const queryResult = dbQueryResultMap[db.archivePath];
+                  return (
+                    <div key={db.archivePath} className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-mono-code text-xs font-semibold text-ink-primary">{db.archivePath}</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <StatusChip label="STATIC PACKAGED FILE" tone="info" />
+                          {db.integrity && (
+                            <StatusChip
+                              label={`Integrity: ${db.integrity.status}`}
+                              tone={db.integrity.status === 'OK' ? 'ready' : db.integrity.status === 'WARNING' ? 'caution' : 'error'}
+                            />
                           )}
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {tbl.columns.map((col) => (
-                            <span
-                              key={col.name}
-                              className={`text-[10px] font-mono-code px-1.5 py-0.5 rounded border ${
-                                col.isSensitiveName
-                                  ? 'border-caution/50 bg-caution-container/40 text-caution'
-                                  : 'border-outline-variant bg-surface text-ink-secondary'
-                              }`}
-                            >
-                              {col.name}: {col.type}{col.isSensitiveName ? ' [REDACTED]' : ''}
-                            </span>
-                          ))}
+                          <StatusChip label={db.parseStatus} tone={db.parseStatus === 'PARSED' ? 'ready' : db.parseStatus === 'HEADER_ONLY' ? 'caution' : 'error'} />
                         </div>
                       </div>
-                    ))}
-                  </div>
-                ))
+                      <div className="text-[11px] font-mono-code text-ink-secondary">
+                        Size: {formatByteSize(db.byteSize)} • Page: {db.pageSize ?? 'N/A'} • Encoding: {db.textEncoding ?? 'N/A'} • Schema v{db.schemaVersion ?? '?'} • Mode: {db.journalMode ?? 'UNKNOWN'}
+                      </div>
+                      <div className="text-[11px] text-ink-secondary flex flex-wrap gap-3">
+                        <span>WAL companion: <strong className="text-ink-primary">{db.walCompanionPresent ? 'Present' : 'No'}</strong></span>
+                        <span>SHM companion: <strong className="text-ink-primary">{db.shmCompanionPresent ? 'Present' : 'No'}</strong></span>
+                        <span>Rollback journal: <strong className="text-ink-primary">{db.rollbackJournalPresent ? 'Present' : 'No'}</strong></span>
+                        <span>Views: <strong className="text-ink-primary">{db.views?.length ?? 0}</strong></span>
+                        <span>Indexes: <strong className="text-ink-primary">{db.indexes?.length ?? 0}</strong></span>
+                        <span>Triggers: <strong className="text-ink-primary">{db.triggers?.length ?? 0}</strong></span>
+                      </div>
+                      {db.integrity && db.integrity.notes.length > 0 && (
+                        <div className="rounded-lg bg-surface-container p-2 text-[11px] text-ink-secondary flex flex-col gap-0.5">
+                          {db.integrity.notes.map((note, idx) => (
+                            <div key={idx}>• {note}</div>
+                          ))}
+                        </div>
+                      )}
+                      {db.warnings.map((w, i) => (
+                        <div key={i} className="text-[11px] text-caution">• {w}</div>
+                      ))}
+                      {db.tables.map((tbl) => (
+                        <div key={tbl.tableName} className="rounded-lg bg-surface-container p-2.5 flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-mono-code font-semibold text-ink-primary">TABLE {tbl.tableName}</span>
+                            {tbl.sampleRowsRedactedCount > 0 && (
+                              <StatusChip label={`${tbl.sampleRowsRedactedCount} sensitive col(s)`} tone="caution" />
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {tbl.columns.map((col) => (
+                              <span
+                                key={col.name}
+                                className={`text-[10px] font-mono-code px-1.5 py-0.5 rounded border ${
+                                  col.isSensitiveName
+                                    ? 'border-caution/50 bg-caution-container/40 text-caution'
+                                    : 'border-outline-variant bg-surface text-ink-secondary'
+                                }`}
+                              >
+                                {col.name}: {col.type}{col.isSensitiveName ? ' [REDACTED]' : ''}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+
+                      {([...(db.views ?? []), ...(db.indexes ?? []), ...(db.triggers ?? [])]).length > 0 && (
+                        <div className="rounded-lg bg-surface-container p-2.5 flex flex-col gap-1">
+                          <div className="text-[11px] font-semibold text-ink-primary">Views, Indexes &amp; Triggers</div>
+                          {[...(db.views ?? []), ...(db.indexes ?? []), ...(db.triggers ?? [])].map((obj, idx) => (
+                            <div key={`${obj.objectType}-${obj.name}-${idx}`} className="text-[10px] font-mono-code text-ink-secondary break-all">
+                              <strong className="text-ink-primary uppercase">{obj.objectType}</strong> {obj.name} ({obj.tableName})
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Bounded Read-Only Schema Query */}
+                      <div className="rounded-lg border border-outline-variant bg-canvas p-2.5 flex flex-col gap-2">
+                        <label
+                          htmlFor={`ro-sql-${db.archivePath.replace(/[^a-z0-9]/gi, '_')}`}
+                          className="text-[11px] font-semibold text-ink-primary"
+                        >
+                          Read-Only Metadata Query (mutating SQL blocked; no row payloads dumped)
+                        </label>
+                        <div className="flex items-center gap-2 flex-col sm:flex-row">
+                          <input
+                            id={`ro-sql-${db.archivePath.replace(/[^a-z0-9]/gi, '_')}`}
+                            type="text"
+                            value={queryText}
+                            onChange={(e) =>
+                              setDbQueryMap((prev) => ({ ...prev, [db.archivePath]: e.target.value }))
+                            }
+                            placeholder="SELECT * FROM sqlite_master"
+                            className="w-full h-8 px-2.5 rounded-md border border-outline-variant bg-surface text-[11px] font-mono-code text-ink-primary"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = runReadOnlySqliteInspectQuery(db, queryText);
+                              setDbQueryResultMap((prev) => ({ ...prev, [db.archivePath]: res }));
+                            }}
+                            className="h-8 px-3 rounded-md bg-primary text-on-primary text-[11px] font-semibold shrink-0 hover:opacity-90"
+                          >
+                            Run Read-Only
+                          </button>
+                        </div>
+                        {queryResult && (
+                          <div className="text-[11px] flex flex-col gap-1">
+                            {!queryResult.allowed ? (
+                              <div className="text-error">{queryResult.error}</div>
+                            ) : (
+                              <>
+                                <div className="text-[10px] text-ink-secondary">{queryResult.note}</div>
+                                <div className="overflow-x-auto rounded border border-outline-variant">
+                                  <table className="w-full text-[10px] font-mono-code text-left">
+                                    <thead className="bg-surface-container text-ink-secondary">
+                                      <tr>
+                                        {queryResult.columns.map((c) => (
+                                          <th key={c} className="px-2 py-1">{c}</th>
+                                        ))}
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {queryResult.rows.length === 0 ? (
+                                        <tr>
+                                          <td colSpan={queryResult.columns.length} className="px-2 py-1.5 text-ink-secondary">
+                                            0 metadata rows returned.
+                                          </td>
+                                        </tr>
+                                      ) : (
+                                        queryResult.rows.map((r, rIdx) => (
+                                          <tr key={rIdx} className="border-t border-outline-variant/50">
+                                            {r.map((cell, cIdx) => (
+                                              <td key={cIdx} className="px-2 py-1 text-ink-primary break-all">{cell}</td>
+                                            ))}
+                                          </tr>
+                                        ))
+                                      )}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
               )}
 
               <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2">
@@ -837,6 +1043,112 @@ export function AdvancedToolsScreen({
               </div>
             </div>
           )
+        )}
+
+        {/* 5b. SECURITY POSTURE & SARIF 2.1.0 EXPORT */}
+        {activeTab === 'SECURITY' && extraction && (
+          <div className="flex flex-col gap-3">
+            <div className="rounded-xl border border-info/40 bg-info-container/40 px-3.5 py-2.5 text-xs text-ink-primary flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <span className="leading-snug">
+                <strong>Static Posture Only:</strong> {combinedSecurity.caveat}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => exportSecurityFormat('sarif')}
+                  className="h-8 px-2.5 rounded-lg bg-primary text-on-primary text-[11px] font-semibold flex items-center gap-1 hover:opacity-90"
+                >
+                  <Download className="h-3 w-3" />
+                  SARIF 2.1.0
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportSecurityFormat('json')}
+                  className="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-[11px] font-medium text-ink-primary hover:bg-surface-container"
+                >
+                  JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportSecurityFormat('markdown')}
+                  className="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-[11px] font-medium text-ink-primary hover:bg-surface-container"
+                >
+                  Markdown
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+              <div className="rounded-lg border border-outline-variant bg-surface-low p-2.5">
+                <div className="text-ink-secondary">Active Findings</div>
+                <div className="font-mono-code text-base font-bold text-ink-primary">{securitySummary.totalActive}</div>
+              </div>
+              <div className="rounded-lg border border-outline-variant bg-surface-low p-2.5">
+                <div className="text-ink-secondary">High</div>
+                <div className="font-mono-code text-base font-bold text-error">{securitySummary.bySeverity.HIGH}</div>
+              </div>
+              <div className="rounded-lg border border-outline-variant bg-surface-low p-2.5">
+                <div className="text-ink-secondary">Medium</div>
+                <div className="font-mono-code text-base font-bold text-caution">{securitySummary.bySeverity.MEDIUM}</div>
+              </div>
+              <div className="rounded-lg border border-outline-variant bg-surface-low p-2.5">
+                <div className="text-ink-secondary">Low / Info</div>
+                <div className="font-mono-code text-base font-bold text-ink-primary">{securitySummary.bySeverity.LOW + securitySummary.bySeverity.INFO}</div>
+              </div>
+              <div className="rounded-lg border border-outline-variant bg-surface-low p-2.5">
+                <div className="text-ink-secondary">Evidence Gaps</div>
+                <div className="font-mono-code text-base font-bold text-ink-primary">{securitySummary.missingEvidenceCount}</div>
+              </div>
+            </div>
+
+            {combinedSecurity.missingEvidence.length > 0 && (
+              <div className="rounded-xl border border-caution/40 bg-caution-container/35 p-3 text-xs text-ink-primary flex flex-col gap-1">
+                <div className="font-semibold">Missing Evidence (absent evidence never implies safety)</div>
+                {combinedSecurity.missingEvidence.map((gap, i) => (
+                  <div key={i} className="text-[11px] text-ink-secondary">• {gap}</div>
+                ))}
+              </div>
+            )}
+
+            {combinedSecurity.findings.length === 0 ? (
+              <div className="rounded-xl border border-outline-variant bg-surface-low p-4 text-xs text-ink-secondary text-center">
+                No static security indicators matched the currently available artifacts.
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {combinedSecurity.findings.map((f) => (
+                  <div key={f.findingId} className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-1.5">
+                    <div className="flex items-start justify-between gap-2 flex-wrap">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-ink-primary">{f.ruleId} v{f.ruleVersion} — {f.title}</div>
+                        <div className="text-[10px] font-mono-code text-ink-secondary">{f.affectedComponent}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                        <StatusChip label="STATIC" tone="info" />
+                        <StatusChip label={f.confidence === 'CONFIRMED_FACT' ? 'CONFIRMED' : 'HEURISTIC'} tone="secondary" />
+                        <StatusChip
+                          label={f.severity}
+                          tone={f.severity === 'HIGH' ? 'error' : f.severity === 'MEDIUM' ? 'caution' : 'info'}
+                        />
+                      </div>
+                    </div>
+                    <p className="text-xs text-ink-secondary">{f.explanation}</p>
+                    {f.evidence.map((e, i) => (
+                      <div key={i} className="rounded bg-surface-container px-2.5 py-1.5 text-[10px] font-mono-code text-ink-secondary break-all">
+                        {e.artifactPath}{e.lineOrOffset ? ` (${e.lineOrOffset})` : ''}: {e.snippet}
+                      </div>
+                    ))}
+                    <div className="text-[11px] text-ink-secondary">
+                      <strong className="text-ink-primary">Remediation:</strong> {f.remediation}
+                    </div>
+                    <div className="text-[10px] text-ink-secondary">
+                      <strong className="text-ink-primary">Caveat:</strong> {f.falsePositiveNote}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
         {/* 6. RESOURCE & COMPONENT DIAGNOSTICS */}

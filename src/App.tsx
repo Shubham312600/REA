@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import {
   FolderKanban,
   History,
@@ -7,23 +7,54 @@ import {
   Settings,
 } from 'lucide-react';
 import { useAppState, type AppRoute } from './state/AppStateContext';
+import { LoadingIndicator } from './components/WorkstationUI';
 import { HomeScreen } from './screens/HomeScreen';
 import { ProjectsScreen } from './screens/ProjectsScreen';
 import { WorkspaceScreen } from './screens/WorkspaceScreen';
 import { HistoryScreen } from './screens/HistoryScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
-import { DiagnosticsScreen } from './screens/DiagnosticsScreen';
-import { ImportScreen } from './screens/ImportScreen';
-import { ProjectDetailScreen } from './screens/ProjectDetailScreen';
-import { DecompilerScreen } from './screens/DecompilerScreen';
-import { CodeExplorerScreen } from './screens/CodeExplorerScreen';
-import { ReconstructedPreviewScreen } from './screens/ReconstructedPreviewScreen';
-import { ActualPreviewScreen } from './screens/ActualPreviewScreen';
-import { RuntimeMonitorScreen } from './screens/RuntimeMonitorScreen';
-import { CallGraphScreen } from './screens/CallGraphScreen';
-import { CodeEditorScreen } from './screens/CodeEditorScreen';
-import { LiveUpdateScreen } from './screens/LiveUpdateScreen';
-import { AdvancedToolsScreen } from './screens/AdvancedToolsScreen';
+
+const DiagnosticsScreen = lazy(() =>
+  import('./screens/DiagnosticsScreen').then((m) => ({ default: m.DiagnosticsScreen })),
+);
+const ImportScreen = lazy(() =>
+  import('./screens/ImportScreen').then((m) => ({ default: m.ImportScreen })),
+);
+const ProjectDetailScreen = lazy(() =>
+  import('./screens/ProjectDetailScreen').then((m) => ({ default: m.ProjectDetailScreen })),
+);
+const DecompilerScreen = lazy(() =>
+  import('./screens/DecompilerScreen').then((m) => ({ default: m.DecompilerScreen })),
+);
+const CodeExplorerScreen = lazy(() =>
+  import('./screens/CodeExplorerScreen').then((m) => ({ default: m.CodeExplorerScreen })),
+);
+const ReconstructedPreviewScreen = lazy(() =>
+  import('./screens/ReconstructedPreviewScreen').then((m) => ({
+    default: m.ReconstructedPreviewScreen,
+  })),
+);
+const ActualPreviewScreen = lazy(() =>
+  import('./screens/ActualPreviewScreen').then((m) => ({ default: m.ActualPreviewScreen })),
+);
+const RuntimeMonitorScreen = lazy(() =>
+  import('./screens/RuntimeMonitorScreen').then((m) => ({ default: m.RuntimeMonitorScreen })),
+);
+const CallGraphScreen = lazy(() =>
+  import('./screens/CallGraphScreen').then((m) => ({ default: m.CallGraphScreen })),
+);
+const CodeEditorScreen = lazy(() =>
+  import('./screens/CodeEditorScreen').then((m) => ({ default: m.CodeEditorScreen })),
+);
+const LiveUpdateScreen = lazy(() =>
+  import('./screens/LiveUpdateScreen').then((m) => ({ default: m.LiveUpdateScreen })),
+);
+const AdvancedToolsScreen = lazy(() =>
+  import('./screens/AdvancedToolsScreen').then((m) => ({ default: m.AdvancedToolsScreen })),
+);
+const ApkCompareScreen = lazy(() =>
+  import('./screens/ApkCompareScreen').then((m) => ({ default: m.ApkCompareScreen })),
+);
 
 type TopLevelTab = 'home' | 'projects' | 'workspace' | 'history' | 'settings';
 
@@ -48,11 +79,18 @@ function renderRoute(route: AppRoute) {
     case 'settings':
       return <SettingsScreen />;
     case 'diagnostics':
-      return <DiagnosticsScreen />;
+      return <DiagnosticsScreen initialTab={route.initialTab} />;
     case 'import':
       return <ImportScreen />;
     case 'project_detail':
       return <ProjectDetailScreen projectId={route.projectId} />;
+    case 'compare':
+      return (
+        <ApkCompareScreen
+          leftProjectId={route.leftProjectId}
+          rightProjectId={route.rightProjectId}
+        />
+      );
     case 'decompiler':
       return <DecompilerScreen projectId={route.projectId} />;
     case 'explorer':
@@ -108,6 +146,12 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-canvas text-ink-primary flex flex-col md:flex-row">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-lg focus:bg-primary focus:px-3.5 focus:py-2 focus:text-xs focus:font-semibold focus:text-on-primary focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
       {/* Side Navigation Rail (md+ / landscape) */}
       {isTopLevel && (
         <aside
@@ -152,8 +196,14 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 min-w-0 min-h-0 overflow-y-auto flex flex-col">
-        {renderRoute(route)}
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="flex-1 min-w-0 min-h-0 overflow-y-auto flex flex-col focus:outline-none"
+      >
+        <Suspense fallback={<LoadingIndicator caption="Loading module…" />}>
+          {renderRoute(route)}
+        </Suspense>
       </main>
 
       {/* Bottom Navigation Bar (mobile portrait) */}

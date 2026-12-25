@@ -36,6 +36,7 @@ const ORDERED_STAGES = Object.keys(IMPORT_STAGE_LABELS) as (keyof typeof IMPORT_
 export function ImportScreen() {
   const {
     settings,
+    projects,
     goBack,
     navigate,
     upsertProject,
@@ -50,13 +51,46 @@ export function ImportScreen() {
   const abortRef = useRef<AbortController | null>(null);
   const [phase, setPhase] = useState<ImportPhase>({ kind: 'ready' });
   const [lastFile, setLastFile] = useState<File | null>(null);
+  const [duplicateMatch, setDuplicateMatch] = useState<{
+    existingId: string;
+    existingName: string;
+    sha256: string;
+    result: ApkImportResult;
+  } | null>(null);
 
   const openFilePicker = () => {
     fileInputRef.current?.click();
   };
 
+  const commitImportResult = (result: ApkImportResult) => {
+    const { project, validationSummary } = result;
+    upsertProject(project);
+    recordJob({
+      jobId: `job_${Date.now().toString(36)}`,
+      projectId: project.id,
+      projectName: project.name,
+      sessionType: 'STATIC_ANALYSIS',
+      jobType: 'APK_IMPORT_VALIDATE',
+      stateKind: 'SUCCEEDED',
+      completedAtEpochMs: Date.now(),
+      createdAtEpochMs: project.createdAtEpochMs,
+      updatedAtEpochMs: Date.now(),
+    });
+    recordActivity(
+      'APK Imported',
+      `${project.name} (${validationSummary.containerType}, ${formatByteSize(project.fileMetadata.byteSize)}) validated.`,
+    );
+    appendLog(
+      'INFO',
+      'ApkImport',
+      `Imported ${project.name} pkg=${validationSummary.packageName ?? 'unknown'} status=${validationSummary.validationStatus}`,
+    );
+    setPhase({ kind: 'succeeded', result });
+  };
+
   const handleFile = async (file: File) => {
     setLastFile(file);
+    setDuplicateMatch(null);
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -71,29 +105,21 @@ export function ImportScreen() {
     );
 
     if (outcome.ok) {
-      const { project, validationSummary } = outcome.result;
-      upsertProject(project);
-      recordJob({
-        jobId: `job_${Date.now().toString(36)}`,
-        projectId: project.id,
-        projectName: project.name,
-        sessionType: 'STATIC_ANALYSIS',
-        jobType: 'APK_IMPORT_VALIDATE',
-        stateKind: 'SUCCEEDED',
-        completedAtEpochMs: Date.now(),
-        createdAtEpochMs: project.createdAtEpochMs,
-        updatedAtEpochMs: Date.now(),
-      });
-      recordActivity(
-        'APK Imported',
-        `${project.name} (${validationSummary.containerType}, ${formatByteSize(project.fileMetadata.byteSize)}) validated.`,
-      );
-      appendLog(
-        'INFO',
-        'ApkImport',
-        `Imported ${project.name} pkg=${validationSummary.packageName ?? 'unknown'} status=${validationSummary.validationStatus}`,
-      );
-      setPhase({ kind: 'succeeded', result: outcome.result });
+      const incomingSha = outcome.result.project.fileMetadata.sha256Hex;
+      const existing = incomingSha
+        ? projects.find((p) => p.fileMetadata.sha256Hex === incomingSha)
+        : undefined;
+      if (incomingSha && existing) {
+        setDuplicateMatch({
+          existingId: existing.id,
+          existingName: existing.name,
+          sha256: incomingSha,
+          result: outcome.result,
+        });
+        setPhase({ kind: 'ready' });
+        return;
+      }
+      commitImportResult(outcome.result);
     } else if (outcome.cancelled) {
       appendLog('INFO', 'ApkImport', `Import cancelled for ${file.name}`);
       setPhase({ kind: 'cancelled' });
@@ -136,6 +162,52 @@ export function ImportScreen() {
       />
 
       <div className="w-full max-w-[820px] mx-auto px-4 py-4 flex flex-col gap-4 pb-10">
+        {duplicateMatch && (
+          <div
+            role="alert"
+            className="rounded-xl border border-caution/50 bg-caution-container/35 p-4 flex flex-col gap-2.5"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1 text-xs text-ink-secondary">
+                <p className="font-semibold text-ink-primary">
+                  Identical APK already imported as &ldquo;{duplicateMatch.existingName}&rdquo;
+                </p>
+                <p className="mt-0.5 font-mono-code break-all">
+                  SHA-256: {duplicateMatch.sha256.slice(0, 24)}…
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={async () => {
+                  const { localStore } = await import('../core/storage');
+                  await localStore.deleteProjectCompletely(duplicateMatch.result.project.id).catch(() => undefined);
+                  const existingId = duplicateMatch.existingId;
+                  setDuplicateMatch(null);
+                  selectProject(existingId);
+                  navigate({ name: 'project_detail', projectId: existingId });
+                }}
+                className="h-9 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                Open Existing Project
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = duplicateMatch.result;
+                  setDuplicateMatch(null);
+                  commitImportResult(res);
+                }}
+                className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                Import as Separate Copy
+              </button>
+            </div>
+          </div>
+        )}
+
         {phase.kind === 'ready' && (
           <>
             <div className="rounded-2xl border border-outline-variant bg-surface-low p-5 flex flex-col gap-4">

@@ -1,13 +1,30 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
+  FlaskConical,
+  HardDrive,
+  Info,
+  Play,
+  RefreshCw,
   ShieldCheck,
   Terminal,
   Trash2,
+  XCircle,
 } from 'lucide-react';
-import type { LogLevel } from '../core/models';
-import { downloadTextFile, formatTimeMs } from '../core/format';
+import type { LogLevel, TestingLabCaseResult, TestingLabRunReport } from '../core/models';
+import { inspectCapabilities } from '../core/capabilities';
+import { downloadTextFile, formatByteSize, formatTimeMs } from '../core/format';
+import { APP_BUILD_INFO } from '../core/security';
+import { buildLocalDiagnosticBundle } from '../engines/reliabilityEngine';
+import {
+  buildTestingLabReportExport,
+  runTestingLabSuite,
+  TESTING_LAB_DISCLAIMER,
+} from '../engines/testingLabEngine';
 import { useAppState } from '../state/AppStateContext';
 import {
   ConfirmDialog,
@@ -17,7 +34,20 @@ import {
   SubScreenTopBar,
 } from '../components/WorkstationUI';
 
+type DiagnosticsTab = 'LOGS' | 'TESTING_LAB' | 'STORAGE';
+
+const DIAGNOSTICS_TABS: readonly {
+  id: DiagnosticsTab;
+  label: string;
+  icon: typeof Terminal;
+}[] = [
+  { id: 'LOGS', label: 'Logs & Crash', icon: Terminal },
+  { id: 'TESTING_LAB', label: 'Testing Lab', icon: FlaskConical },
+  { id: 'STORAGE', label: 'Storage & Cache', icon: HardDrive },
+];
+
 const LEVEL_FILTERS: ('ALL' | LogLevel)[] = ['ALL', 'DEBUG', 'INFO', 'WARN', 'ERROR'];
+const LAB_FILTERS: ('ALL' | 'PASS' | 'FAIL')[] = ['ALL', 'PASS', 'FAIL'];
 
 function levelTone(level: LogLevel): 'secondary' | 'info' | 'caution' | 'error' {
   switch (level) {
@@ -32,24 +62,57 @@ function levelTone(level: LogLevel): 'secondary' | 'info' | 'caution' | 'error' 
   }
 }
 
-export function DiagnosticsScreen() {
+export function DiagnosticsScreen({
+  initialTab = 'LOGS',
+}: {
+  initialTab?: DiagnosticsTab;
+}) {
   const {
     settings,
     logs,
     crashReport,
+    clearCrashReport,
+    lastOperation,
+    selectedProjectId,
+    storageSummary,
+    detailedStorageStats,
+    refreshStorage,
+    clearDerivedCaches,
     goBack,
     appendLog,
     clearLogs,
     showSnackbar,
   } = useAppState();
 
+  const [activeTab, setActiveTab] = useState<DiagnosticsTab>(initialTab);
+  const tabButtonRefs = useRef<Partial<Record<DiagnosticsTab, HTMLButtonElement | null>>>({});
   const [levelFilter, setLevelFilter] = useState<'ALL' | LogLevel>('ALL');
-  const [clearOpen, setClearOpen] = useState(false);
+  const [clearLogsOpen, setClearLogsOpen] = useState(false);
+  const [clearCacheOpen, setClearCacheOpen] = useState(false);
+  const [refreshingStats, setRefreshingStats] = useState(false);
 
-  const filtered = useMemo(
+  // Testing Lab state
+  const [labRunning, setLabRunning] = useState(false);
+  const [labReport, setLabReport] = useState<TestingLabRunReport | null>(null);
+  const [labFilter, setLabFilter] = useState<'ALL' | 'PASS' | 'FAIL'>('ALL');
+  const [expandedTestIds, setExpandedTestIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (activeTab === 'STORAGE') {
+      void refreshStorage();
+    }
+  }, [activeTab, refreshStorage]);
+
+  const filteredLogs = useMemo(
     () => (levelFilter === 'ALL' ? logs : logs.filter((l) => l.level === levelFilter)),
     [logs, levelFilter],
   );
+
+  const filteredLabResults = useMemo<TestingLabCaseResult[]>(() => {
+    if (!labReport) return [];
+    if (labFilter === 'ALL') return labReport.results;
+    return labReport.results.filter((r) => r.outcome === labFilter);
+  }, [labReport, labFilter]);
 
   const handleSelfCheck = () => {
     const entry = appendLog(
@@ -65,131 +128,586 @@ export function DiagnosticsScreen() {
     }
   };
 
-  const handleExport = () => {
-    const text = filtered
+  const handleExportLogs = () => {
+    const text = filteredLogs
       .map(
         (l) =>
           `[${formatTimeMs(l.timestampEpochMs)}] [${l.level}] [${l.tag}]${l.diagnosticId ? ` [${l.diagnosticId}]` : ''} ${l.message}${l.redactionsApplied > 0 ? ` (redacted×${l.redactionsApplied})` : ''}`,
       )
       .join('\n');
     downloadTextFile('apk_inspector_diagnostics.log', text);
-    showSnackbar(`Exported ${filtered.length} redacted log entries.`);
+    showSnackbar(`Exported ${filteredLogs.length} redacted log entries.`);
+  };
+
+  const handleExportBundle = () => {
+    const bundle = buildLocalDiagnosticBundle({
+      versionName: APP_BUILD_INFO.versionName,
+      versionCode: APP_BUILD_INFO.versionCode,
+      buildMode: 'production',
+      storageSummary: storageSummary ?? {
+        workspacePathLabel: 'IndexedDB / Local Browser Sandbox (local-only, no cloud sync)',
+        availableBytes: 0,
+        usedWorkspaceBytes: 0,
+        usedDiagnosticsBytes: 0,
+        isWritable: typeof indexedDB !== 'undefined',
+      },
+      capabilities: inspectCapabilities(),
+      logs,
+      recentError: crashReport?.redactedMessage ?? null,
+      lastOperation,
+      lastProjectId: selectedProjectId,
+      sourceBlobsBytes: detailedStorageStats?.sourceBlobsBytes,
+      derivedCacheBytes: detailedStorageStats?.derivedCacheBytes,
+      derivedCacheEntries: detailedStorageStats?.derivedCacheEntries,
+      crashReport: crashReport
+        ? {
+            diagnosticId: crashReport.diagnosticId,
+            exceptionType: crashReport.exceptionType,
+            errorCode: crashReport.errorCode,
+            sourceStage: crashReport.sourceStage,
+            redactedMessage: crashReport.redactedMessage,
+            redactedStack: crashReport.redactedStack,
+            timestampEpochMs: crashReport.timestampEpochMs,
+          }
+        : null,
+    });
+    downloadTextFile(
+      `rea_diagnostic_bundle_v${APP_BUILD_INFO.versionName}.json`,
+      JSON.stringify(bundle, null, 2),
+      'application/json',
+    );
+    showSnackbar('Exported redacted diagnostic bundle (JSON).');
+  };
+
+  const handleRunLab = async () => {
+    if (labRunning) return;
+    setLabRunning(true);
+    try {
+      const report = await runTestingLabSuite({ environment: 'BROWSER_WEB' });
+      setLabReport(report);
+      appendLog(
+        report.failedCount > 0 ? 'WARN' : 'INFO',
+        'TestingLab',
+        `Completed TEST_FIXTURE suite: ${report.passedCount} passed, ${report.failedCount} failed, ${report.skippedCount} skipped in ${report.totalDurationMs} ms.`,
+        `LAB-${Date.now().toString(36).toUpperCase()}`,
+      );
+      showSnackbar(
+        `Testing Lab finished: ${report.passedCount}/${report.results.length} fixture checks passed.`,
+      );
+    } finally {
+      setLabRunning(false);
+    }
+  };
+
+  const handleExportLabReport = () => {
+    if (!labReport) return;
+    downloadTextFile(
+      `rea_testing_lab_report_v${APP_BUILD_INFO.versionName}.json`,
+      buildTestingLabReportExport(labReport),
+      'application/json',
+    );
+    showSnackbar('Exported Testing Lab report (TEST_FIXTURE JSON).');
+  };
+
+  const handleRefreshStats = async () => {
+    setRefreshingStats(true);
+    try {
+      await refreshStorage();
+      showSnackbar('Storage statistics refreshed.');
+    } finally {
+      setRefreshingStats(false);
+    }
+  };
+
+  const toggleExpandTest = (testId: string) => {
+    setExpandedTestIds((prev) => ({ ...prev, [testId]: !prev[testId] }));
   };
 
   return (
-    <div className="min-h-full bg-canvas flex flex-col">
+    <div className="h-full min-h-0 bg-canvas flex flex-col overflow-hidden">
       <SubScreenTopBar
-        title="Diagnostics Console"
-        subtitle="Locally stored, automatically redacted operational logs"
+        title="Diagnostics & Testing Lab"
+        subtitle={`v${APP_BUILD_INFO.versionName} (${APP_BUILD_INFO.versionCode}) • Local-only redacted diagnostics & fixture runner`}
         onBack={goBack}
       />
 
-      <div className="flex-1 overflow-y-auto p-4 pb-24 max-w-4xl w-full mx-auto flex flex-col gap-3.5">
-        {!settings.loggingEnabled && (
-          <div className="rounded-xl border border-caution/40 bg-caution-container/30 px-3.5 py-2.5 flex items-center gap-2 text-xs text-caution">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>Local diagnostic logging is paused in Settings.</span>
-          </div>
-        )}
-
-        {crashReport && (
-          <div className="rounded-xl border border-error/45 bg-error-container p-3.5 flex flex-col gap-1 text-on-error-container">
-            <div className="flex items-center justify-between gap-2 text-xs font-mono-code font-semibold">
-              <span>Last Unhandled Error ({crashReport.exceptionType})</span>
-              <span>{crashReport.diagnosticId}</span>
-            </div>
-            <p className="text-xs font-mono-code">{crashReport.redactedMessage}</p>
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleSelfCheck}
-            className="h-9 px-3.5 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 flex items-center gap-1.5"
-          >
-            <ShieldCheck className="h-3.5 w-3.5" /> Run Self-Check
-          </button>
-          <button
-            type="button"
-            disabled={filtered.length === 0}
-            onClick={handleExport}
-            className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-40 flex items-center gap-1.5"
-          >
-            <Download className="h-3.5 w-3.5" /> Export Logs
-          </button>
-          <button
-            type="button"
-            disabled={logs.length === 0}
-            onClick={() => setClearOpen(true)}
-            className="h-9 px-3.5 rounded-lg border border-outline-variant text-xs font-medium text-ink-secondary hover:text-error hover:bg-error-container/30 disabled:opacity-40 flex items-center gap-1.5"
-          >
-            <Trash2 className="h-3.5 w-3.5" /> Clear
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          {LEVEL_FILTERS.map((lvl) => (
-            <FilterChip
-              key={lvl}
-              label={lvl}
-              selected={levelFilter === lvl}
-              onClick={() => setLevelFilter(lvl)}
-            />
-          ))}
-        </div>
-
-        {filtered.length === 0 ? (
-          <EmptyState
-            icon={<Terminal className="h-6 w-6" />}
-            title="No diagnostic entries"
-            body="Run the redaction self-check or perform an APK import/extraction to populate local diagnostic logs."
-          />
-        ) : (
-          <div className="flex flex-col gap-2">
-            {filtered.map((entry) => (
-              <div
-                key={entry.id}
-                className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-1.5"
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 pb-24 max-w-4xl w-full mx-auto flex flex-col gap-3.5">
+        {/* Tabs */}
+        <div
+          role="tablist"
+          aria-label="Diagnostics sections"
+          onKeyDown={(e) => {
+            const idx = DIAGNOSTICS_TABS.findIndex((t) => t.id === activeTab);
+            let nextIdx = -1;
+            if (e.key === 'ArrowRight') nextIdx = (idx + 1) % DIAGNOSTICS_TABS.length;
+            else if (e.key === 'ArrowLeft')
+              nextIdx = (idx - 1 + DIAGNOSTICS_TABS.length) % DIAGNOSTICS_TABS.length;
+            else if (e.key === 'Home') nextIdx = 0;
+            else if (e.key === 'End') nextIdx = DIAGNOSTICS_TABS.length - 1;
+            if (nextIdx >= 0) {
+              e.preventDefault();
+              const nextTab = DIAGNOSTICS_TABS[nextIdx].id;
+              setActiveTab(nextTab);
+              tabButtonRefs.current[nextTab]?.focus();
+            }
+          }}
+          className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-outline-variant/60"
+        >
+          {DIAGNOSTICS_TABS.map(({ id, label, icon: Icon }) => {
+            const selected = activeTab === id;
+            return (
+              <button
+                key={id}
+                ref={(el) => {
+                  tabButtonRefs.current[id] = el;
+                }}
+                id={`diag-tab-${id}`}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls={`diag-panel-${id}`}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setActiveTab(id)}
+                className={`h-9 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  selected
+                    ? 'bg-primary-container text-on-primary-container'
+                    : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
+                }`}
               >
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <StatusChip label={entry.level} tone={levelTone(entry.level)} />
-                    <span className="text-xs font-mono-code font-semibold text-ink-primary">
-                      {entry.tag}
-                    </span>
-                    {entry.diagnosticId && (
-                      <span className="text-[10px] font-mono-code text-ink-secondary">
-                        {entry.diagnosticId}
-                      </span>
-                    )}
-                    {entry.redactionsApplied > 0 && (
-                      <StatusChip label={`Redacted ×${entry.redactionsApplied}`} tone="ready" />
-                    )}
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* LOGS & CRASH TAB */}
+        {activeTab === 'LOGS' && (
+          <div
+            role="tabpanel"
+            id="diag-panel-LOGS"
+            aria-labelledby="diag-tab-LOGS"
+            className="flex flex-col gap-3.5"
+          >
+            {!settings.loggingEnabled && (
+              <div className="rounded-xl border border-caution/40 bg-caution-container/30 px-3.5 py-2.5 flex items-center gap-2 text-xs text-caution">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>Local diagnostic logging is paused in Settings.</span>
+              </div>
+            )}
+
+            {crashReport && (
+              <div className="rounded-xl border border-error/45 bg-error-container p-3.5 flex flex-col gap-2 text-on-error-container">
+                <div className="flex items-center justify-between gap-2 flex-wrap text-xs font-mono-code font-semibold">
+                  <span>
+                    Last Unhandled Error ({crashReport.exceptionType}
+                    {crashReport.errorCode ? ` • ${crashReport.errorCode}` : ''})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span>{crashReport.diagnosticId}</span>
+                    <button
+                      type="button"
+                      onClick={clearCrashReport}
+                      className="underline text-[11px] font-sans font-medium hover:opacity-80"
+                    >
+                      Dismiss
+                    </button>
                   </div>
-                  <span className="text-[10px] font-mono-code text-ink-secondary">
-                    {formatTimeMs(entry.timestampEpochMs)}
+                </div>
+                <p className="text-xs font-mono-code break-words">{crashReport.redactedMessage}</p>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] font-mono-code opacity-85">
+                  {crashReport.sourceStage && <span>stage={crashReport.sourceStage}</span>}
+                  {crashReport.appVersion && <span>app={crashReport.appVersion}</span>}
+                  {crashReport.projectId && <span>project={crashReport.projectId}</span>}
+                  {crashReport.lastOperation && <span>lastOp={crashReport.lastOperation}</span>}
+                  <span>{formatTimeMs(crashReport.timestampEpochMs)}</span>
+                </div>
+                {crashReport.redactedStack && (
+                  <details className="text-[10px] font-mono-code">
+                    <summary className="cursor-pointer font-sans font-medium">
+                      View redacted stack trace
+                    </summary>
+                    <pre className="mt-1.5 max-h-40 overflow-auto rounded-lg bg-canvas/40 p-2 whitespace-pre-wrap break-words">
+                      {crashReport.redactedStack}
+                    </pre>
+                  </details>
+                )}
+              </div>
+            )}
+
+            <div className="shrink-0 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSelfCheck}
+                className="h-9 px-3.5 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 flex items-center gap-1.5"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" /> Run Self-Check
+              </button>
+              <button
+                type="button"
+                onClick={handleExportBundle}
+                className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5"
+              >
+                <Download className="h-3.5 w-3.5" /> Export Bundle (JSON)
+              </button>
+              <button
+                type="button"
+                disabled={filteredLogs.length === 0}
+                onClick={handleExportLogs}
+                className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-40 flex items-center gap-1.5"
+              >
+                <Download className="h-3.5 w-3.5" /> Export Logs
+              </button>
+              <button
+                type="button"
+                disabled={logs.length === 0}
+                onClick={() => setClearLogsOpen(true)}
+                className="h-9 px-3.5 rounded-lg border border-outline-variant text-xs font-medium text-ink-secondary hover:text-error hover:bg-error-container/30 disabled:opacity-40 flex items-center gap-1.5"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Clear
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {LEVEL_FILTERS.map((lvl) => (
+                <FilterChip
+                  key={lvl}
+                  label={lvl}
+                  selected={levelFilter === lvl}
+                  onClick={() => setLevelFilter(lvl)}
+                />
+              ))}
+            </div>
+
+            {filteredLogs.length === 0 ? (
+              <EmptyState
+                icon={<Terminal className="h-6 w-6" />}
+                title="No diagnostic entries"
+                body="Run the redaction self-check, execute the Testing Lab, or perform an APK import/extraction to populate local diagnostic logs."
+              />
+            ) : (
+              <div className="flex flex-col gap-2">
+                {filteredLogs.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <StatusChip label={entry.level} tone={levelTone(entry.level)} />
+                        <span className="text-xs font-mono-code font-semibold text-ink-primary">
+                          {entry.tag}
+                        </span>
+                        {entry.diagnosticId && (
+                          <span className="text-[10px] font-mono-code text-ink-secondary">
+                            {entry.diagnosticId}
+                          </span>
+                        )}
+                        {entry.redactionsApplied > 0 && (
+                          <StatusChip label={`Redacted ×${entry.redactionsApplied}`} tone="ready" />
+                        )}
+                      </div>
+                      <span className="text-[10px] font-mono-code text-ink-secondary">
+                        {formatTimeMs(entry.timestampEpochMs)}
+                      </span>
+                    </div>
+                    <p className="text-xs font-mono-code text-ink-secondary break-words whitespace-pre-wrap">
+                      {entry.message}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TESTING LAB TAB */}
+        {activeTab === 'TESTING_LAB' && (
+          <div
+            role="tabpanel"
+            id="diag-panel-TESTING_LAB"
+            aria-labelledby="diag-tab-TESTING_LAB"
+            className="flex flex-col gap-3.5"
+          >
+            <div className="shrink-0 rounded-xl border border-caution/45 bg-caution-container/25 p-3.5 flex items-start gap-2.5 text-xs text-caution">
+              <Info className="h-4 w-4 shrink-0 mt-0.5" />
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-semibold">Deterministic Test Fixtures Only</span>
+                  <StatusChip label="TEST_FIXTURE" tone="caution" />
+                </div>
+                <p className="text-ink-primary/90 leading-relaxed">{TESTING_LAB_DISCLAIMER}</p>
+              </div>
+            </div>
+
+            <div className="shrink-0 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={labRunning}
+                onClick={handleRunLab}
+                className="h-9 px-3.5 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <Play className="h-3.5 w-3.5" />
+                {labRunning ? 'Running Suite…' : 'Run All Tests'}
+              </button>
+              <button
+                type="button"
+                disabled={!labReport}
+                onClick={handleExportLabReport}
+                className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-40 flex items-center gap-1.5"
+              >
+                <Download className="h-3.5 w-3.5" /> Export Report (JSON)
+              </button>
+            </div>
+
+            {labReport ? (
+              <>
+                <div className="shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-0.5">
+                    <span className="text-[10px] font-mono-code text-ink-secondary">PASSED</span>
+                    <span className="text-lg font-mono-code font-bold text-ready">
+                      {labReport.passedCount}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-0.5">
+                    <span className="text-[10px] font-mono-code text-ink-secondary">FAILED</span>
+                    <span
+                      className={`text-lg font-mono-code font-bold ${
+                        labReport.failedCount > 0 ? 'text-error' : 'text-ink-primary'
+                      }`}
+                    >
+                      {labReport.failedCount}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-0.5">
+                    <span className="text-[10px] font-mono-code text-ink-secondary">SKIPPED</span>
+                    <span className="text-lg font-mono-code font-bold text-ink-primary">
+                      {labReport.skippedCount}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-0.5">
+                    <span className="text-[10px] font-mono-code text-ink-secondary">DURATION</span>
+                    <span className="text-lg font-mono-code font-bold text-ink-primary">
+                      {labReport.totalDurationMs} ms
+                    </span>
+                  </div>
+                </div>
+
+                <div className="shrink-0 flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5">
+                    {LAB_FILTERS.map((f) => (
+                      <FilterChip
+                        key={f}
+                        label={f}
+                        selected={labFilter === f}
+                        onClick={() => setLabFilter(f)}
+                      />
+                    ))}
+                  </div>
+                  <span className="text-[11px] font-mono-code text-ink-secondary">
+                    Runner v{labReport.runnerVersion} • {labReport.environment}
                   </span>
                 </div>
-                <p className="text-xs font-mono-code text-ink-secondary break-words whitespace-pre-wrap">
-                  {entry.message}
+
+                <div className="flex flex-col gap-2">
+                  {filteredLabResults.map((res) => {
+                    const expanded = Boolean(expandedTestIds[res.testId]);
+                    const tone =
+                      res.outcome === 'PASS'
+                        ? 'ready'
+                        : res.outcome === 'FAIL'
+                        ? 'error'
+                        : 'secondary';
+                    return (
+                      <div
+                        key={res.testId}
+                        className="rounded-xl border border-outline-variant bg-surface-low overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          onClick={() => toggleExpandTest(res.testId)}
+                          className="w-full p-3 text-left flex items-center justify-between gap-2 hover:bg-surface-container/60 transition-colors"
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                            {res.outcome === 'PASS' ? (
+                              <CheckCircle2 className="h-4 w-4 text-ready shrink-0" />
+                            ) : (
+                              <XCircle className="h-4 w-4 text-error shrink-0" />
+                            )}
+                            <span className="text-xs font-semibold text-ink-primary">
+                              {res.title}
+                            </span>
+                            <StatusChip label={res.outcome} tone={tone} />
+                            <StatusChip label={res.evidenceType} tone="caution" />
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono-code text-ink-secondary">
+                            <span>{res.durationMs.toFixed(1)} ms</span>
+                            {expanded ? (
+                              <ChevronUp className="h-4 w-4" />
+                            ) : (
+                              <ChevronDown className="h-4 w-4" />
+                            )}
+                          </div>
+                        </button>
+                        {expanded && (
+                          <div className="px-3 pb-3 pt-2 border-t border-outline-variant/60 flex flex-col gap-1.5 text-[11px] font-mono-code text-ink-secondary">
+                            <div className="flex flex-wrap gap-x-4 gap-y-1">
+                              <span>id={res.testId}</span>
+                              <span>v{res.testVersion}</span>
+                              <span>category={res.category}</span>
+                              <span>env={res.environment}</span>
+                            </div>
+                            <div className="break-all">
+                              fixture={res.fixtureId} • sha256={res.fixtureSha256}
+                            </div>
+                            <div>
+                              started={res.startedAtIso} • ended={res.endedAtIso}
+                            </div>
+                            {res.diagnostic && (
+                              <div className="text-error break-words">
+                                diagnostic: {res.diagnostic}
+                              </div>
+                            )}
+                            <ul className="list-disc list-inside text-ink-primary/90 pt-0.5 space-y-0.5">
+                              {res.logs.map((line, i) => (
+                                <li key={i} className="break-words">
+                                  {line}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <EmptyState
+                icon={<FlaskConical className="h-6 w-6" />}
+                title="Testing Lab Ready"
+                body="Run the deterministic in-memory suite to verify path traversal caps, zip integrity, ELF/SQLite guards, secret redaction, SARIF 2.1.0 export, editor read-only rules, and native bridge fail-closed boundaries."
+              />
+            )}
+          </div>
+        )}
+
+        {/* STORAGE & CACHE TAB */}
+        {activeTab === 'STORAGE' && (
+          <div
+            role="tabpanel"
+            id="diag-panel-STORAGE"
+            aria-labelledby="diag-tab-STORAGE"
+            className="flex flex-col gap-3.5"
+          >
+            <div className="rounded-xl border border-caution/40 bg-caution-container/25 p-3.5 flex items-start gap-2.5 text-xs text-caution">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <p className="text-ink-primary/90 leading-relaxed">
+                {detailedStorageStats?.evictionWarning ??
+                  'Browser storage is local-only and can be cleared by the OS or browser under disk pressure. Export important reports and backups regularly.'}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-0.5">
+                <span className="text-[10px] font-mono-code text-ink-secondary">
+                  ORIGINAL APK BLOBS
+                </span>
+                <span className="text-base font-mono-code font-bold text-ink-primary">
+                  {formatByteSize(detailedStorageStats?.sourceBlobsBytes ?? 0)}
+                </span>
+                <span className="text-[11px] text-ink-secondary">
+                  {detailedStorageStats?.sourceBlobsCount ?? 0} archived source(s)
+                </span>
+              </div>
+              <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-0.5">
+                <span className="text-[10px] font-mono-code text-ink-secondary">
+                  DERIVED CACHES
+                </span>
+                <span className="text-base font-mono-code font-bold text-ink-primary">
+                  {formatByteSize(detailedStorageStats?.derivedCacheBytes ?? 0)}
+                </span>
+                <span className="text-[11px] text-ink-secondary">
+                  {detailedStorageStats?.derivedCacheEntries ?? 0} cached item(s)
+                </span>
+              </div>
+              <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-0.5">
+                <span className="text-[10px] font-mono-code text-ink-secondary">
+                  DIAGNOSTIC LOGS
+                </span>
+                <span className="text-base font-mono-code font-bold text-ink-primary">
+                  {formatByteSize(detailedStorageStats?.usedDiagnosticsBytes ?? 0)}
+                </span>
+                <span className="text-[11px] text-ink-secondary">
+                  {logs.length} stored log(s)
+                </span>
+              </div>
+              <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-0.5">
+                <span className="text-[10px] font-mono-code text-ink-secondary">
+                  EST. AVAILABLE QUOTA
+                </span>
+                <span className="text-base font-mono-code font-bold text-ready">
+                  {formatByteSize(detailedStorageStats?.availableBytes ?? 0)}
+                </span>
+                <span className="text-[11px] text-ink-secondary">
+                  {detailedStorageStats?.isWritable ? 'IndexedDB writable' : 'Storage unavailable'}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+              <div className="flex flex-col gap-1">
+                <div className="text-sm font-semibold text-ink-primary">Derived Cache Controls</div>
+                <p className="text-xs text-ink-secondary">
+                  Clears extracted artifacts and decompiler caches only. Original immutable APK archives, project metadata, editor working-copy revisions, settings, and logs stay untouched.
                 </p>
               </div>
-            ))}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={refreshingStats}
+                  onClick={handleRefreshStats}
+                  className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshingStats ? 'animate-spin' : ''}`} />
+                  Refresh Stats
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClearCacheOpen(true)}
+                  className="h-9 px-3.5 rounded-lg border border-caution/50 bg-caution-container/30 text-xs font-semibold text-caution hover:opacity-90 flex items-center gap-1.5"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Clear Derived Cache
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
 
       <ConfirmDialog
-        open={clearOpen}
+        open={clearLogsOpen}
         title="Clear Diagnostic Logs?"
-        body="This permanently removes all locally stored diagnostic log entries from this browser."
+        body="This permanently removes all locally stored diagnostic log entries and the saved crash report from this browser."
         confirmLabel="Clear Logs"
         onConfirm={() => {
-          setClearOpen(false);
+          setClearLogsOpen(false);
           clearLogs();
         }}
-        onCancel={() => setClearOpen(false)}
+        onCancel={() => setClearLogsOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={clearCacheOpen}
+        title="Clear Derived Caches?"
+        body="This clears cached extracted files and decompiler outputs to reclaim browser storage. Original imported APK archives, project records, editor working copies, and diagnostic logs remain untouched. Projects can be re-extracted anytime."
+        confirmLabel="Clear Cache"
+        onConfirm={async () => {
+          setClearCacheOpen(false);
+          await clearDerivedCaches();
+        }}
+        onCancel={() => setClearCacheOpen(false)}
       />
     </div>
   );

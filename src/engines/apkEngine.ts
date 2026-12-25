@@ -23,6 +23,12 @@ import {
   validateSingleEntrySize,
 } from '../core/security';
 import { parseStructuredManifest, readApkSigningInfo } from './binaryXmlDecoder';
+import {
+  computeCrc32,
+  inspectZipStructure,
+  validateSplitConsistency,
+  type SplitConsistencyInput,
+} from './archiveIntegrityEngine';
 import { localStore } from '../core/storage';
 
 export type ImportStage =
@@ -282,6 +288,11 @@ export async function runApkImport(
       totalBytes: bytes.byteLength,
     });
 
+    const structurePreflight = inspectZipStructure(bytes, limits, 'archive');
+    if (!structurePreflight.ok) {
+      return { ok: false, error: structurePreflight.error };
+    }
+
     let entries: Record<string, Uint8Array>;
     try {
       entries = unzipSync(bytes);
@@ -297,12 +308,32 @@ export async function runApkImport(
     }
 
     checkAbort();
+
+    // Verify IEEE 802.3 CRC-32 against central-directory metadata for every entry
+    const metaByName = new Map(structurePreflight.entries.map((m) => [m.fileName, m]));
+    for (const [entryName, entryData] of Object.entries(entries)) {
+      const meta = metaByName.get(entryName);
+      if (meta && meta.crc32 !== 0) {
+        const actualCrc = computeCrc32(entryData);
+        if (actualCrc !== meta.crc32) {
+          return {
+            ok: false,
+            error: makeAppError(
+              'CORRUPT_ARCHIVE',
+              `CRC-32 integrity mismatch for archive entry "${meta.normalizedPath}".`,
+              `entry=${meta.normalizedPath}, expected=${meta.crc32.toString(16)}, actual=${actualCrc.toString(16)}`,
+            ),
+          };
+        }
+      }
+    }
+
     const outerAudit = auditArchiveEntries(entries, bytes.byteLength, limits, 'archive');
     if (!outerAudit.ok) return { ok: false, error: outerAudit.error };
 
     const rawPaths = Object.keys(entries);
     const totalUncompressedBytes = outerAudit.totalUncompressedBytes;
-    const warnings: ImportWarning[] = [...outerAudit.warnings];
+    const warnings: ImportWarning[] = [...structurePreflight.warnings, ...outerAudit.warnings];
 
     onProgress({
       stage: 'PARSING_MANIFEST',
@@ -337,7 +368,40 @@ export async function runApkImport(
         };
       }
       const abiSet = new Set<string>();
-      const splitPackages: { path: string; pkg: string }[] = [];
+      const splitConsistencyInputs: SplitConsistencyInput[] = [];
+
+      // Validate XAPK manifest.json paths as untrusted metadata (never extract/write directly)
+      if (containerType === 'XAPK' && entries['manifest.json']) {
+        try {
+          const parsedXapk = JSON.parse(new TextDecoder('utf-8').decode(entries['manifest.json'])) as {
+            split_apks?: { file?: unknown }[];
+            expansions?: { file?: unknown; install_path?: unknown }[];
+          };
+          const refs: unknown[] = [
+            ...(parsedXapk.split_apks?.map((s) => s?.file) ?? []),
+            ...(parsedXapk.expansions?.map((e) => e?.file) ?? []),
+            ...(parsedXapk.expansions?.map((e) => e?.install_path) ?? []),
+          ];
+          for (const ref of refs) {
+            if (typeof ref === 'string') {
+              const check = validateSafeArchivePath(ref, limits);
+              if (!check.ok) {
+                warnings.push({
+                  code: 'UNSAFE_XAPK_MANIFEST_PATH',
+                  title: 'Unsafe path in XAPK manifest.json ignored',
+                  detail: `Untrusted manifest path rejected by safety validator (${check.error.userMessage}).`,
+                });
+              }
+            }
+          }
+        } catch {
+          warnings.push({
+            code: 'XAPK_MANIFEST_PARSE_ERROR',
+            title: 'Unreadable XAPK manifest.json',
+            detail: 'XAPK metadata JSON could not be parsed; continuing with safe archive entries only.',
+          });
+        }
+      }
 
       for (const apkPath of nestedApks) {
         const apkBytes = entries[apkPath];
@@ -349,9 +413,25 @@ export async function runApkImport(
           });
           continue;
         }
+        const splitPreflight = inspectZipStructure(apkBytes, limits, `split:${apkPath}`);
+        if (!splitPreflight.ok) {
+          warnings.push({
+            code: 'SPLIT_SAFETY_REJECTED',
+            title: `Unsafe split rejected: ${apkPath}`,
+            detail: splitPreflight.error.userMessage,
+          });
+          continue;
+        }
+        warnings.push(...splitPreflight.warnings);
+
         const splitSha = await sha256Hex(apkBytes);
+        const splitSigInfo = await readApkSigningInfo(apkBytes);
         let splitDex = 0;
         let splitAbis: string[] = [];
+        let splitPkg: string | null = null;
+        let splitVersionCode: number | null = null;
+        let markedAsBase = apkPath.toLowerCase().includes('base');
+
         try {
           const innerEntries = unzipSync(apkBytes);
           const innerAudit = auditArchiveEntries(innerEntries, apkBytes.byteLength, limits, `split:${apkPath}`);
@@ -381,17 +461,18 @@ export async function runApkImport(
           const splitManifest = innerEntries['AndroidManifest.xml'];
           if (splitManifest) {
             const parsedSplit = parseStructuredManifest(splitManifest);
-            if (parsedSplit.packageName) {
-              splitPackages.push({ path: apkPath, pkg: parsedSplit.packageName });
-            }
+            splitPkg = parsedSplit.packageName;
+            splitVersionCode = parsedSplit.versionCode;
           }
 
-          const isBase =
-            apkPath.toLowerCase().includes('base') ||
-            (manifestBytes === null && splitManifest != null);
-          if (isBase && splitManifest) {
-            manifestBytes = splitManifest;
-            signingBytes = apkBytes;
+          if ((markedAsBase || manifestBytes === null) && splitManifest) {
+            if (manifestBytes === null) {
+              manifestBytes = splitManifest;
+              signingBytes = apkBytes;
+            } else if (markedAsBase) {
+              manifestBytes = splitManifest;
+              signingBytes = apkBytes;
+            }
           }
         } catch {
           warnings.push({
@@ -402,14 +483,24 @@ export async function runApkImport(
         }
 
         const lowerSplit = apkPath.toLowerCase();
-        const artifactType: ProjectArtifactType = lowerSplit.includes('base')
+        const artifactType: ProjectArtifactType = markedAsBase
           ? 'BASE_APK'
           : lowerSplit.includes('config')
           ? 'CONFIG_SPLIT_APK'
           : 'FEATURE_SPLIT_APK';
+        const splitIdentifier = apkPath.split('/').pop() || apkPath;
+
+        splitConsistencyInputs.push({
+          archiveEntryName: apkPath,
+          splitIdentifier,
+          isBase: markedAsBase,
+          packageName: splitPkg,
+          versionCode: splitVersionCode,
+          signingBlockSha256: splitSigInfo.certSha256,
+        });
 
         splits.push({
-          splitIdentifier: apkPath.split('/').pop() || apkPath,
+          splitIdentifier,
           artifactType,
           byteSize: apkBytes.byteLength,
           dexCount: splitDex,
@@ -420,16 +511,7 @@ export async function runApkImport(
         dexCount += splitDex;
       }
 
-      if (splitPackages.length > 1) {
-        const distinctPkgs = new Set(splitPackages.map((s) => s.pkg));
-        if (distinctPkgs.size > 1) {
-          warnings.push({
-            code: 'SPLIT_PACKAGE_MISMATCH',
-            title: 'Inconsistent split package names',
-            detail: `Nested splits declare multiple package names: ${Array.from(distinctPkgs).join(', ')}.`,
-          });
-        }
-      }
+      warnings.push(...validateSplitConsistency(splitConsistencyInputs));
       nativeAbis = Array.from(abiSet).sort();
     }
 
@@ -535,7 +617,31 @@ export async function runApkImport(
       lastOpenedAtEpochMs: now,
     };
 
-    await localStore.saveProjectArchive(projectId, bytes);
+    try {
+      await localStore.saveProjectArchive(projectId, bytes);
+      const savedCopy = await localStore.getProjectArchive(projectId);
+      if (!savedCopy || savedCopy.byteLength !== bytes.byteLength) {
+        await localStore.deleteProjectCompletely(projectId);
+        return {
+          ok: false,
+          error: makeAppError(
+            'STORAGE_UNAVAILABLE',
+            'Stored archive verification failed after write; staging data was rolled back.',
+            `expectedBytes=${bytes.byteLength}, actualBytes=${savedCopy?.byteLength ?? 0}`,
+          ),
+        };
+      }
+    } catch (storageErr) {
+      await localStore.deleteProjectCompletely(projectId).catch(() => undefined);
+      return {
+        ok: false,
+        error: makeAppError(
+          'STORAGE_UNAVAILABLE',
+          'Could not persist the APK copy in browser storage (quota exceeded or IndexedDB unavailable).',
+          storageErr instanceof Error ? storageErr.message : String(storageErr),
+        ),
+      };
+    }
 
     const validationSummary: ApkValidationSummary = {
       containerType,
@@ -683,7 +789,8 @@ export async function runArtifactExtraction(
         cat === 'LAYOUTS' ||
         safe.normalizedPath === 'resources.arsc' ||
         (cat === 'RESOURCES' && (safe.normalizedPath.endsWith('.xml') || data.byteLength <= 256 * 1024)) ||
-        (cat === 'ASSETS' && data.byteLength <= 256 * 1024);
+        (cat === 'ASSETS' && data.byteLength <= 256 * 1024) ||
+        (cat === 'NATIVE_LIBS' && data.byteLength <= 2 * 1024 * 1024);
 
       let storedContent = false;
       if (shouldStorePayload && data.byteLength <= maxBinaryStoreSize && storedCount < 600) {

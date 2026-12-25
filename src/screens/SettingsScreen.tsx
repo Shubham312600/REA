@@ -263,17 +263,26 @@ export function SettingsScreen() {
               />
             ))}
           </div>
-          <div className="pt-1 border-t border-outline-variant/60 flex items-center justify-between gap-2">
+          <div className="pt-1 border-t border-outline-variant/60 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-ink-secondary">
               {logs.length} stored log {logs.length === 1 ? 'entry' : 'entries'}
             </span>
-            <button
-              type="button"
-              onClick={() => navigate({ name: 'diagnostics' })}
-              className="px-3.5 py-2 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 flex items-center gap-1.5"
-            >
-              <FileText className="h-3.5 w-3.5" /> Open Diagnostics Console
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => navigate({ name: 'diagnostics', initialTab: 'TESTING_LAB' })}
+                className="px-3 py-2 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" /> Testing Lab
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate({ name: 'diagnostics' })}
+                className="px-3.5 py-2 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 flex items-center gap-1.5"
+              >
+                <FileText className="h-3.5 w-3.5" /> Open Diagnostics Console
+              </button>
+            </div>
           </div>
         </div>
 

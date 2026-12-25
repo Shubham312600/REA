@@ -21,16 +21,27 @@ export type ErrorCategory =
   | 'INVALID_INPUT'
   | 'PERMISSION_DENIED'
   | 'STORAGE_UNAVAILABLE'
+  | 'QUOTA_EXCEEDED'
   | 'RESOURCE_LIMIT_EXCEEDED'
   | 'CORRUPT_ARCHIVE'
   | 'UNSUPPORTED_FORMAT'
+  | 'PARSER_FAILURE'
+  | 'BRIDGE_UNAVAILABLE'
+  | 'PROVIDER_UNAVAILABLE'
+  | 'SIGNING_FAILURE'
+  | 'INSTALL_FAILURE'
+  | 'INTEGRITY_MISMATCH'
   | 'CANCELLED'
   | 'INTERNAL';
 
 export interface AppError {
   category: ErrorCategory;
+  code?: string;
   userMessage: string;
   technicalDetail?: string;
+  retryable?: boolean;
+  remediation?: string;
+  sourceStage?: string;
   diagnosticId: string;
 }
 
@@ -193,8 +204,70 @@ export interface LogEntry {
 export interface CrashReport {
   diagnosticId: string;
   exceptionType: string;
+  errorCode?: string;
   redactedMessage: string;
+  redactedStack?: string;
+  componentStack?: string;
+  sourceStage?: string;
+  lastOperation?: string | null;
+  projectId?: string | null;
+  appVersion?: string;
   timestampEpochMs: number;
+}
+
+export interface DetailedStorageStats {
+  workspacePathLabel: string;
+  availableBytes: number;
+  usedWorkspaceBytes: number;
+  sourceBlobsBytes: number;
+  sourceBlobsCount: number;
+  derivedCacheBytes: number;
+  derivedCacheEntries: number;
+  usedDiagnosticsBytes: number;
+  isWritable: boolean;
+  evictionWarning: string;
+}
+
+export type TestingLabEvidenceType = 'TEST_FIXTURE';
+export type TestingLabOutcome = 'PASS' | 'FAIL' | 'SKIPPED';
+
+export interface TestingLabCaseResult {
+  testId: string;
+  testVersion: string;
+  title: string;
+  category:
+    | 'IMPORT_VALIDATION'
+    | 'ARCHIVE_INTEGRITY'
+    | 'PARSERS'
+    | 'SECURITY_RULES'
+    | 'EDITOR_SAFETY'
+    | 'BRIDGE_AND_CAPS'
+    | 'RELIABILITY';
+  fixtureId: string;
+  fixtureSha256: string;
+  environment: 'BROWSER_WEB' | 'NODE_TEST';
+  startedAtIso: string;
+  endedAtIso: string;
+  durationMs: number;
+  outcome: TestingLabOutcome;
+  evidenceType: TestingLabEvidenceType;
+  logs: string[];
+  diagnostic?: string;
+}
+
+export interface TestingLabRunReport {
+  schemaVersion: string;
+  runnerVersion: string;
+  evidenceType: TestingLabEvidenceType;
+  environment: 'BROWSER_WEB' | 'NODE_TEST';
+  startedAtIso: string;
+  endedAtIso: string;
+  totalDurationMs: number;
+  passedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  disclaimer: string;
+  results: TestingLabCaseResult[];
 }
 
 export interface WorkspaceStorageSummary {
@@ -1314,6 +1387,30 @@ export interface ElfSymbolInfo {
   size: number;
 }
 
+export interface ElfProgramHeaderInfo {
+  type: string;
+  flags: string[];
+  offset: number;
+  fileSize: number;
+  memSize: number;
+  align: number;
+}
+
+export interface ElfRelocationSectionInfo {
+  name: string;
+  type: string;
+  entryCount: number;
+}
+
+export interface ElfRiskIndicator {
+  id: string;
+  severity: 'INFO' | 'WARN' | 'HIGH';
+  title: string;
+  detail: string;
+  evidenceLocation: string;
+  limitation: string;
+}
+
 export interface ElfAnalysisResult {
   archivePath: string;
   abi: string;
@@ -1327,6 +1424,17 @@ export interface ElfAnalysisResult {
   machine: string;
   entryPointHex: string | null;
   soname: string | null;
+  rpath?: string | null;
+  runpath?: string | null;
+  buildIdHex?: string | null;
+  gnuProperties?: string[];
+  programHeaders?: ElfProgramHeaderInfo[];
+  hasRelro?: boolean;
+  hasExecutableStack?: boolean;
+  relocationCount?: number;
+  relocationSections?: ElfRelocationSectionInfo[];
+  riskIndicators?: ElfRiskIndicator[];
+  abiCompatibilityNote?: string;
   sectionCount: number;
   sections: ElfSectionInfo[];
   symbolsTruncated: boolean;
@@ -1369,6 +1477,11 @@ export interface NetworkSecurityConfigSummary {
   domainRules: { domain: string; includeSubdomains: boolean; cleartextPermitted: boolean | null }[];
   hasPinSet: boolean;
   pinDigestsCount: number;
+  pinAlgorithms?: string[];
+  pinExpiration?: string | null;
+  pinDigestsRedacted?: string[];
+  debugOverridesPresent?: boolean;
+  debugOverridesTrustsUserCerts?: boolean;
   trustsUserCertificates: boolean;
   trustsSystemCertificates: boolean;
   rawExcerptRedacted: string;
@@ -1382,6 +1495,10 @@ export interface NetworkStaticIndicator {
   evidence: EvidenceRef;
   confidence: ConfidenceLevel;
   note: string;
+  charOffset?: number | null;
+  scheme?: 'http' | 'https' | 'ws' | 'wss' | 'other';
+  isSampleOrTestHost?: boolean;
+  libraryName?: string;
 }
 
 export interface NetworkRuntimeObservation {
@@ -1425,6 +1542,25 @@ export interface DatabaseTableSchema {
   evidenceLocation: string;
 }
 
+export interface DatabaseSchemaObject {
+  objectType: 'view' | 'index' | 'trigger';
+  name: string;
+  tableName: string;
+  sqlRedacted: string;
+  evidenceLocation: string;
+}
+
+export interface DatabaseIntegrityCheckResult {
+  status: 'OK' | 'WARNING' | 'INVALID';
+  pageCountHeader: number | null;
+  computedPageCount: number | null;
+  freelistPageCount: number | null;
+  writeVersion: number | null;
+  readVersion: number | null;
+  applicationId: number | null;
+  notes: string[];
+}
+
 export interface DatabaseStaticFileInfo {
   archivePath: string;
   byteSize: number;
@@ -1434,6 +1570,15 @@ export interface DatabaseStaticFileInfo {
   textEncoding: string | null;
   userVersion: number | null;
   schemaVersion: number | null;
+  journalMode?: 'LEGACY_ROLLBACK' | 'WAL' | 'UNKNOWN';
+  walCompanionPresent?: boolean;
+  shmCompanionPresent?: boolean;
+  rollbackJournalPresent?: boolean;
+  integrity?: DatabaseIntegrityCheckResult;
+  views?: DatabaseSchemaObject[];
+  indexes?: DatabaseSchemaObject[];
+  triggers?: DatabaseSchemaObject[];
+  sourceClassification?: 'STATIC_PACKAGED_FILE' | 'LIVE_DEBUG_PROVIDER';
   parseStatus: 'PARSED' | 'HEADER_ONLY' | 'MALFORMED' | 'NOT_CACHED' | 'LIMIT_EXCEEDED';
   tables: DatabaseTableSchema[];
   warnings: string[];

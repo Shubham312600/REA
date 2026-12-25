@@ -407,6 +407,7 @@ export function createBoundedJobQueue(options: BoundedJobQueueOptions): BoundedJ
 }
 
 export interface LocalDiagnosticBundle {
+  schemaVersion: string;
   generatedAtIso: string;
   localOnly: true;
   telemetryEnabled: false;
@@ -416,11 +417,24 @@ export interface LocalDiagnosticBundle {
     versionCode: number;
     buildMode: 'development' | 'test' | 'production';
   };
+  environment: {
+    runtime: 'BROWSER_WEB' | 'NODE_TEST';
+    platform: string;
+    language: string;
+    hardwareConcurrency: number | null;
+  };
+  context: {
+    lastOperation: string | null;
+    lastProjectId: string | null;
+  };
   storage: {
     workspacePathLabel: string;
     availableBytes: number;
     usedWorkspaceBytes: number;
     usedDiagnosticsBytes: number;
+    sourceBlobsBytes?: number;
+    derivedCacheBytes?: number;
+    derivedCacheEntries?: number;
     isWritable: boolean;
   };
   capabilities: {
@@ -428,18 +442,28 @@ export interface LocalDiagnosticBundle {
     title: string;
     status: CapabilityItem['status'];
   }[];
+  crashReport: {
+    diagnosticId: string;
+    exceptionType: string;
+    errorCode?: string;
+    sourceStage?: string;
+    redactedMessage: string;
+    redactedStack?: string;
+    timestampEpochMs: number;
+  } | null;
   recentError: string | null;
   redactedLogs: {
     timestampEpochMs: number;
     level: LogEntry['level'];
     tag: string;
+    diagnosticId?: string;
     message: string;
   }[];
 }
 
 /**
  * Generates an inspectable, local-only diagnostic export containing zero APK bytes,
- * zero source code, zero credentials, and redacted log/error messages.
+ * zero source code, zero credentials, and redacted log/error/crash details.
  */
 export function buildLocalDiagnosticBundle(input: {
   versionName: string;
@@ -449,10 +473,26 @@ export function buildLocalDiagnosticBundle(input: {
   capabilities: CapabilityItem[];
   logs: LogEntry[];
   recentError?: string | null;
+  lastOperation?: string | null;
+  lastProjectId?: string | null;
+  sourceBlobsBytes?: number;
+  derivedCacheBytes?: number;
+  derivedCacheEntries?: number;
+  crashReport?: {
+    diagnosticId: string;
+    exceptionType: string;
+    errorCode?: string;
+    sourceStage?: string;
+    redactedMessage: string;
+    redactedStack?: string;
+    timestampEpochMs: number;
+  } | null;
   nowEpochMs?: number;
 }): LocalDiagnosticBundle {
   const ts = input.nowEpochMs ?? Date.now();
+  const isBrowser = typeof navigator !== 'undefined';
   return {
+    schemaVersion: '1.1',
     generatedAtIso: new Date(ts).toISOString(),
     localOnly: true,
     telemetryEnabled: false,
@@ -463,11 +503,31 @@ export function buildLocalDiagnosticBundle(input: {
       versionCode: input.versionCode,
       buildMode: input.buildMode,
     },
+    environment: {
+      runtime: isBrowser ? 'BROWSER_WEB' : 'NODE_TEST',
+      platform: isBrowser ? sanitizeRuntimeDetail(navigator.platform || 'unknown', 64).text : 'node',
+      language: isBrowser ? sanitizeRuntimeDetail(navigator.language || 'unknown', 32).text : 'en',
+      hardwareConcurrency:
+        isBrowser && typeof navigator.hardwareConcurrency === 'number'
+          ? navigator.hardwareConcurrency
+          : null,
+    },
+    context: {
+      lastOperation: input.lastOperation
+        ? sanitizeRuntimeDetail(input.lastOperation, 120).text
+        : null,
+      lastProjectId: input.lastProjectId ?? null,
+    },
     storage: {
       workspacePathLabel: input.storageSummary.workspacePathLabel,
       availableBytes: input.storageSummary.availableBytes,
       usedWorkspaceBytes: input.storageSummary.usedWorkspaceBytes,
       usedDiagnosticsBytes: input.storageSummary.usedDiagnosticsBytes,
+      ...(typeof input.sourceBlobsBytes === 'number' ? { sourceBlobsBytes: input.sourceBlobsBytes } : {}),
+      ...(typeof input.derivedCacheBytes === 'number' ? { derivedCacheBytes: input.derivedCacheBytes } : {}),
+      ...(typeof input.derivedCacheEntries === 'number'
+        ? { derivedCacheEntries: input.derivedCacheEntries }
+        : {}),
       isWritable: input.storageSummary.isWritable,
     },
     capabilities: input.capabilities.map((c) => ({
@@ -475,6 +535,19 @@ export function buildLocalDiagnosticBundle(input: {
       title: c.title,
       status: c.status,
     })),
+    crashReport: input.crashReport
+      ? {
+          diagnosticId: input.crashReport.diagnosticId,
+          exceptionType: sanitizeRuntimeDetail(input.crashReport.exceptionType, 64).text,
+          ...(input.crashReport.errorCode ? { errorCode: input.crashReport.errorCode } : {}),
+          ...(input.crashReport.sourceStage ? { sourceStage: input.crashReport.sourceStage } : {}),
+          redactedMessage: sanitizeRuntimeDetail(input.crashReport.redactedMessage, 320).text,
+          ...(input.crashReport.redactedStack
+            ? { redactedStack: sanitizeRuntimeDetail(input.crashReport.redactedStack, 1200).text }
+            : {}),
+          timestampEpochMs: input.crashReport.timestampEpochMs,
+        }
+      : null,
     recentError: input.recentError
       ? sanitizeRuntimeDetail(input.recentError, 320).text
       : null,
@@ -482,6 +555,7 @@ export function buildLocalDiagnosticBundle(input: {
       timestampEpochMs: entry.timestampEpochMs,
       level: entry.level,
       tag: entry.tag,
+      ...(entry.diagnosticId ? { diagnosticId: entry.diagnosticId } : {}),
       message: sanitizeRuntimeDetail(entry.message, 256).text,
     })),
   };
