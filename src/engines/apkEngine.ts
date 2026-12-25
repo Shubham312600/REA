@@ -103,6 +103,109 @@ function extractNativeAbisFromPaths(paths: string[]): string[] {
   return Array.from(abis).sort();
 }
 
+/**
+ * Verifies ZIP container signature magic bytes (PK\x03\x04, PK\x05\x06, or PK\x07\x08)
+ * so extension/MIME mismatches are caught before unpacking.
+ */
+export function hasZipMagicBytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 4) return false;
+  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return false;
+  const sig = (bytes[2] << 8) | bytes[3];
+  return sig === 0x0304 || sig === 0x0506 || sig === 0x0708;
+}
+
+export interface ArchiveAuditResult {
+  ok: true;
+  totalUncompressedBytes: number;
+  warnings: ImportWarning[];
+}
+
+/**
+ * Validates archive entries for count, path traversal, absolute/NUL paths,
+ * duplicate normalized paths, case-collision warnings, per-entry size,
+ * total extracted size, and expansion ratio.
+ */
+export function auditArchiveEntries(
+  entries: Record<string, Uint8Array>,
+  compressedByteLength: number,
+  limits: SecurityLimits,
+  contextLabel = 'archive',
+): ArchiveAuditResult | { ok: false; error: AppError } {
+  const rawPaths = Object.keys(entries);
+  if (rawPaths.length === 0) {
+    return {
+      ok: false,
+      error: makeAppError('CORRUPT_ARCHIVE', `The ${contextLabel} contains zero entries.`),
+    };
+  }
+  if (rawPaths.length > limits.maxExtractedEntries) {
+    return {
+      ok: false,
+      error: makeAppError(
+        'RESOURCE_LIMIT_EXCEEDED',
+        `The ${contextLabel} exceeds the configured maximum of ${limits.maxExtractedEntries} entries.`,
+        `context=${contextLabel}, entryCount=${rawPaths.length}`,
+      ),
+    };
+  }
+
+  let totalUncompressedBytes = 0;
+  const seenNormalized = new Set<string>();
+  const seenLower = new Map<string, string>();
+  const warnings: ImportWarning[] = [];
+
+  for (const p of rawPaths) {
+    const pathCheck = validateSafeArchivePath(p, limits);
+    if (!pathCheck.ok) return { ok: false, error: pathCheck.error };
+
+    const norm = pathCheck.normalizedPath;
+    if (seenNormalized.has(norm)) {
+      return {
+        ok: false,
+        error: makeAppError(
+          'CORRUPT_ARCHIVE',
+          `Duplicate normalized entry path detected in ${contextLabel}: ${norm}`,
+          `context=${contextLabel}, duplicate=${norm}`,
+        ),
+      };
+    }
+    seenNormalized.add(norm);
+
+    const lower = norm.toLowerCase();
+    const prevCase = seenLower.get(lower);
+    if (prevCase && prevCase !== norm) {
+      warnings.push({
+        code: 'CASE_COLLISION_PATH',
+        title: 'Case-colliding archive entry path',
+        detail: `${contextLabel} contains both "${prevCase}" and "${norm}", which collide on case-insensitive filesystems.`,
+      });
+    } else {
+      seenLower.set(lower, norm);
+    }
+
+    const data = entries[p];
+    const entryErr = validateSingleEntrySize(data.byteLength, limits);
+    if (entryErr) return { ok: false, error: entryErr };
+    totalUncompressedBytes += data.byteLength;
+  }
+
+  if (totalUncompressedBytes > limits.maxTotalExtractedBytes) {
+    return {
+      ok: false,
+      error: makeAppError(
+        'RESOURCE_LIMIT_EXCEEDED',
+        `Extracted ${contextLabel} size exceeds configured safety cap.`,
+        `context=${contextLabel}, total=${totalUncompressedBytes}`,
+      ),
+    };
+  }
+
+  const ratioErr = validateCompressionRatio(compressedByteLength, totalUncompressedBytes, limits);
+  if (ratioErr) return { ok: false, error: ratioErr };
+
+  return { ok: true, totalUncompressedBytes, warnings };
+}
+
 export async function runApkImport(
   file: File,
   limits: SecurityLimits,
@@ -145,6 +248,17 @@ export async function runApkImport(
     checkAbort();
     const bytes = new Uint8Array(buffer);
 
+    if (!hasZipMagicBytes(bytes)) {
+      return {
+        ok: false,
+        error: makeAppError(
+          'CORRUPT_ARCHIVE',
+          'File extension suggests a package archive, but ZIP magic bytes (PK) are missing.',
+          `fileName=${file.name}, mimeType=${file.type || 'unknown'}`,
+        ),
+      };
+    }
+
     onProgress({
       stage: 'HASHING',
       label: IMPORT_STAGE_LABELS.HASHING,
@@ -161,7 +275,7 @@ export async function runApkImport(
     onProgress({
       stage: 'SCANNING_ARCHIVE',
       label: IMPORT_STAGE_LABELS.SCANNING_ARCHIVE,
-      detail: 'Inspecting archive entries for path traversal and zip-bomb ratios.',
+      detail: 'Inspecting archive entries for path traversal, duplicates, and zip-bomb ratios.',
       progressPercent: 52,
       fileName: file.name,
       bytesProcessed: bytes.byteLength,
@@ -183,49 +297,12 @@ export async function runApkImport(
     }
 
     checkAbort();
+    const outerAudit = auditArchiveEntries(entries, bytes.byteLength, limits, 'archive');
+    if (!outerAudit.ok) return { ok: false, error: outerAudit.error };
+
     const rawPaths = Object.keys(entries);
-    if (rawPaths.length === 0) {
-      return {
-        ok: false,
-        error: makeAppError('CORRUPT_ARCHIVE', 'Archive contains zero entries.'),
-      };
-    }
-    if (rawPaths.length > limits.maxExtractedEntries) {
-      return {
-        ok: false,
-        error: makeAppError(
-          'RESOURCE_LIMIT_EXCEEDED',
-          `Archive exceeds the configured maximum of ${limits.maxExtractedEntries} entries.`,
-          `entryCount=${rawPaths.length}`,
-        ),
-      };
-    }
-
-    let totalUncompressedBytes = 0;
-    const warnings: ImportWarning[] = [];
-    for (const p of rawPaths) {
-      const pathCheck = validateSafeArchivePath(p, limits);
-      if (!pathCheck.ok) return { ok: false, error: pathCheck.error };
-      const data = entries[p];
-      const entryErr = validateSingleEntrySize(data.byteLength, limits);
-      if (entryErr) return { ok: false, error: entryErr };
-      totalUncompressedBytes += data.byteLength;
-    }
-
-    if (totalUncompressedBytes > limits.maxTotalExtractedBytes) {
-      return {
-        ok: false,
-        error: makeAppError(
-          'RESOURCE_LIMIT_EXCEEDED',
-          'Extracted archive size exceeds configured safety cap.',
-          `total=${totalUncompressedBytes}`,
-        ),
-      };
-    }
-
-    // Approximate archive-level compression ratio check
-    const ratioErr = validateCompressionRatio(bytes.byteLength, totalUncompressedBytes, limits);
-    if (ratioErr) return { ok: false, error: ratioErr };
+    const totalUncompressedBytes = outerAudit.totalUncompressedBytes;
+    const warnings: ImportWarning[] = [...outerAudit.warnings];
 
     onProgress({
       stage: 'PARSING_MANIFEST',
@@ -248,7 +325,7 @@ export async function runApkImport(
       dexCount = rawPaths.filter((p) => /^classes\d*\.dex$/i.test(p)).length;
       nativeAbis = extractNativeAbisFromPaths(rawPaths);
     } else {
-      // Split bundle (.apks / .xapk)
+      // Split bundle (.apks / .xapk) — enforce full entry safety audit inside each nested APK (max depth 1)
       const nestedApks = rawPaths.filter((p) => p.toLowerCase().endsWith('.apk'));
       if (nestedApks.length === 0) {
         return {
@@ -260,22 +337,60 @@ export async function runApkImport(
         };
       }
       const abiSet = new Set<string>();
+      const splitPackages: { path: string; pkg: string }[] = [];
+
       for (const apkPath of nestedApks) {
         const apkBytes = entries[apkPath];
+        if (!hasZipMagicBytes(apkBytes)) {
+          warnings.push({
+            code: 'SPLIT_READ_ERROR',
+            title: `Invalid split header: ${apkPath}`,
+            detail: 'Nested .apk entry lacks ZIP magic bytes (PK).',
+          });
+          continue;
+        }
         const splitSha = await sha256Hex(apkBytes);
         let splitDex = 0;
         let splitAbis: string[] = [];
         try {
           const innerEntries = unzipSync(apkBytes);
+          const innerAudit = auditArchiveEntries(innerEntries, apkBytes.byteLength, limits, `split:${apkPath}`);
+          if (!innerAudit.ok) {
+            warnings.push({
+              code: 'SPLIT_SAFETY_REJECTED',
+              title: `Unsafe split rejected: ${apkPath}`,
+              detail: innerAudit.error.userMessage,
+            });
+            continue;
+          }
+          warnings.push(...innerAudit.warnings);
+
           const innerPaths = Object.keys(innerEntries);
+          if (innerPaths.some((ip) => ip.toLowerCase().endsWith('.apk'))) {
+            warnings.push({
+              code: 'NESTED_ARCHIVE_DEPTH_EXCEEDED',
+              title: `Deeply nested APK skipped in ${apkPath}`,
+              detail: 'Nested APK recursion beyond depth 1 is not permitted.',
+            });
+          }
+
           splitDex = innerPaths.filter((p) => /^classes\d*\.dex$/i.test(p)).length;
           splitAbis = extractNativeAbisFromPaths(innerPaths);
           splitAbis.forEach((a) => abiSet.add(a));
+
+          const splitManifest = innerEntries['AndroidManifest.xml'];
+          if (splitManifest) {
+            const parsedSplit = parseStructuredManifest(splitManifest);
+            if (parsedSplit.packageName) {
+              splitPackages.push({ path: apkPath, pkg: parsedSplit.packageName });
+            }
+          }
+
           const isBase =
             apkPath.toLowerCase().includes('base') ||
-            (manifestBytes === null && innerEntries['AndroidManifest.xml'] != null);
-          if (isBase && innerEntries['AndroidManifest.xml']) {
-            manifestBytes = innerEntries['AndroidManifest.xml'];
+            (manifestBytes === null && splitManifest != null);
+          if (isBase && splitManifest) {
+            manifestBytes = splitManifest;
             signingBytes = apkBytes;
           }
         } catch {
@@ -303,6 +418,17 @@ export async function runApkImport(
           archiveEntryName: apkPath,
         });
         dexCount += splitDex;
+      }
+
+      if (splitPackages.length > 1) {
+        const distinctPkgs = new Set(splitPackages.map((s) => s.pkg));
+        if (distinctPkgs.size > 1) {
+          warnings.push({
+            code: 'SPLIT_PACKAGE_MISMATCH',
+            title: 'Inconsistent split package names',
+            detail: `Nested splits declare multiple package names: ${Array.from(distinctPkgs).join(', ')}.`,
+          });
+        }
       }
       nativeAbis = Array.from(abiSet).sort();
     }

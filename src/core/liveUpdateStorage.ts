@@ -98,3 +98,36 @@ export const liveUpdateStorage: LiveUpdateTransactionStore = {
     });
   },
 };
+
+export async function deleteProjectLiveUpdateData(projectId: string): Promise<void> {
+  const db = await openDb();
+  const prefix = `${projectId}::`;
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(Object.values(STORES), 'readwrite');
+    const txStore = tx.objectStore(STORES.transactions);
+    const req = txStore.openKeyCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      if (typeof cursor.key === 'string' && cursor.key.startsWith(prefix)) {
+        txStore.delete(cursor.key);
+      }
+      cursor.continue();
+    };
+    tx.objectStore(STORES.previewSync).delete(projectId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function clearAllLiveUpdateData(): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(Object.values(STORES), 'readwrite');
+    for (const storeName of Object.values(STORES)) {
+      tx.objectStore(storeName).clear();
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}

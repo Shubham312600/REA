@@ -66,6 +66,7 @@ interface AppStateContextValue {
   navigate: (next: AppRoute, options?: { replace?: boolean }) => void;
   goBack: () => void;
   settings: AppSettings;
+  resolvedTheme: 'DARK' | 'LIGHT';
   updateThemeMode: (mode: ThemeMode) => void;
   updateWorkspaceLayout: (mode: WorkspaceLayoutMode) => void;
   updateSecurityPreset: (preset: SecurityLimitPreset) => void;
@@ -97,12 +98,15 @@ interface AppStateContextValue {
 
 const AppStateContext = createContext<AppStateContextValue | null>(null);
 
-function applyThemeClass(mode: ThemeMode) {
+function applyThemeClass(mode: ThemeMode): 'DARK' | 'LIGHT' {
   const root = document.documentElement;
-  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const prefersDark =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
   const isDark = mode === 'DARK' || (mode === 'SYSTEM' && prefersDark);
-  if (isDark) root.classList.add('dark');
-  else root.classList.remove('dark');
+  root.classList.toggle('dark', isDark);
+  root.style.colorScheme = isDark ? 'dark' : 'light';
+  return isDark ? 'DARK' : 'LIGHT';
 }
 
 export function AppStateProvider({ children }: { children: React.ReactNode }) {
@@ -121,15 +125,23 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [storageSummary, setStorageSummary] = useState<WorkspaceStorageSummary | null>(null);
   const [snackbarMessage, setSnackbarMessage] = useState<string | null>(null);
 
+  const [resolvedTheme, setResolvedTheme] = useState<'DARK' | 'LIGHT'>(() =>
+    applyThemeClass(localStore.getSettings().themeMode),
+  );
+
   const route = navStack[navStack.length - 1];
 
   useEffect(() => {
-    applyThemeClass(settings.themeMode);
-    if (settings.themeMode === 'SYSTEM' && window.matchMedia) {
+    setResolvedTheme(applyThemeClass(settings.themeMode));
+    if (settings.themeMode === 'SYSTEM' && typeof window !== 'undefined' && window.matchMedia) {
       const mq = window.matchMedia('(prefers-color-scheme: dark)');
-      const handler = () => applyThemeClass('SYSTEM');
-      mq.addEventListener('change', handler);
-      return () => mq.removeEventListener('change', handler);
+      const handler = () => setResolvedTheme(applyThemeClass('SYSTEM'));
+      if (typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', handler);
+        return () => mq.removeEventListener('change', handler);
+      }
+      mq.addListener(handler);
+      return () => mq.removeListener(handler);
     }
   }, [settings.themeMode]);
 
@@ -389,6 +401,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       navigate,
       goBack,
       settings,
+      resolvedTheme,
       updateThemeMode,
       updateWorkspaceLayout,
       updateSecurityPreset,
@@ -423,6 +436,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       navigate,
       goBack,
       settings,
+      resolvedTheme,
       updateThemeMode,
       updateWorkspaceLayout,
       updateSecurityPreset,

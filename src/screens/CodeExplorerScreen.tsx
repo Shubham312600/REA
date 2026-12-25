@@ -414,6 +414,8 @@ export function CodeExplorerScreen({
                 ))}
                 <button
                   type="button"
+                  aria-label="Toggle case sensitivity"
+                  aria-pressed={caseSensitive}
                   onClick={() => setCaseSensitive((v) => !v)}
                   className={`px-2 py-1 rounded text-[10px] font-mono-code ${
                     caseSensitive ? 'bg-primary-container text-on-primary-container' : 'bg-surface-container text-ink-secondary'
@@ -447,6 +449,16 @@ export function CodeExplorerScreen({
               </div>
               {searchOutcome.error && (
                 <div className="text-[11px] text-error font-mono-code">{searchOutcome.error}</div>
+              )}
+              {query.trim().length > 0 && !searchOutcome.error && (
+                <div className="flex items-center justify-between text-[10px] font-mono-code text-ink-secondary">
+                  <span>
+                    {searchOutcome.truncated
+                      ? `Showing ${searchOutcome.results.length} of ${searchOutcome.totalMatched} (truncated)`
+                      : `${searchOutcome.totalMatched} match${searchOutcome.totalMatched === 1 ? '' : 'es'}`}
+                  </span>
+                  <span>{searchIndex.length} indexed</span>
+                </div>
               )}
               <div className="flex-1 overflow-y-auto flex flex-col gap-1">
                 {searchOutcome.results.map((r) => (
@@ -547,6 +559,7 @@ export function CodeExplorerScreen({
                   <button
                     type="button"
                     onClick={() => updatePrefs({ wordWrap: !prefs.wordWrap })}
+                    aria-label="Toggle word wrap"
                     title="Toggle word wrap"
                     className={`h-8 w-8 rounded-lg flex items-center justify-center ${
                       prefs.wordWrap ? 'bg-primary-container text-on-primary-container' : 'hover:bg-surface-container text-ink-secondary'
@@ -557,6 +570,8 @@ export function CodeExplorerScreen({
                   <button
                     type="button"
                     onClick={toggleBookmark}
+                    aria-label={isBookmarked ? 'Remove bookmark' : 'Add bookmark'}
+                    aria-pressed={isBookmarked}
                     title="Toggle bookmark"
                     className={`h-8 w-8 rounded-lg flex items-center justify-center ${
                       isBookmarked ? 'bg-primary-container text-primary' : 'hover:bg-surface-container text-ink-secondary'

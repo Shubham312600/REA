@@ -23,6 +23,7 @@
 }
 
 :root {
+  color-scheme: light;
   /* Crisp Technical Light Palette (Color.kt) */
   --canvas: #f4f6fb;
   --surface: #ffffff;
@@ -78,6 +79,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   /* Dark Navy / Charcoal Workstation Palette (Default, Color.kt) */
   --canvas: #0b1020;
   --surface: #101729;

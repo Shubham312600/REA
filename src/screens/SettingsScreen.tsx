@@ -5,9 +5,12 @@ import {
   HardDrive,
   Info,
   LayoutPanelLeft,
+  Monitor,
+  Moon,
   Palette,
   Shield,
   ShieldCheck,
+  Sun,
   Terminal,
   Trash2,
 } from 'lucide-react';
@@ -23,10 +26,15 @@ import {
   StatusChip,
 } from '../components/WorkstationUI';
 
-const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
-  { value: 'DARK', label: 'Dark Navy' },
-  { value: 'LIGHT', label: 'Light' },
-  { value: 'SYSTEM', label: 'System' },
+const THEME_OPTIONS: {
+  value: ThemeMode;
+  label: string;
+  description: string;
+  icon: typeof Sun;
+}[] = [
+  { value: 'LIGHT', label: 'Light', description: 'Crisp high-contrast day palette', icon: Sun },
+  { value: 'DARK', label: 'Dark', description: 'Dark navy workstation palette', icon: Moon },
+  { value: 'SYSTEM', label: 'System', description: 'Match your device appearance', icon: Monitor },
 ];
 
 const LAYOUT_OPTIONS: { value: WorkspaceLayoutMode; label: string }[] = [
@@ -46,6 +54,7 @@ const LOG_LEVELS: LogLevel[] = ['DEBUG', 'INFO', 'WARN', 'ERROR'];
 export function SettingsScreen() {
   const {
     settings,
+    resolvedTheme,
     updateThemeMode,
     updateWorkspaceLayout,
     updateSecurityPreset,
@@ -72,17 +81,52 @@ export function SettingsScreen() {
 
         {/* Appearance */}
         <SectionHeader title="Appearance" icon={<Palette className="h-4.5 w-4.5" />} />
-        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2.5">
-          <p className="text-xs text-ink-secondary">Select the workstation color palette.</p>
-          <div className="flex flex-wrap gap-2">
-            {THEME_OPTIONS.map((opt) => (
-              <FilterChip
-                key={opt.value}
-                label={opt.label}
-                selected={settings.themeMode === opt.value}
-                onClick={() => updateThemeMode(opt.value)}
-              />
-            ))}
+        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-ink-secondary">
+              Choose Light, Dark, or follow your device System setting.
+            </p>
+            {settings.themeMode === 'SYSTEM' && (
+              <span className="text-[11px] font-mono-code text-ink-secondary">
+                Active: {resolvedTheme === 'DARK' ? 'Dark' : 'Light'}
+              </span>
+            )}
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="Theme mode"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+          >
+            {THEME_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              const selected = settings.themeMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => updateThemeMode(opt.value)}
+                  className={`flex items-start gap-3 rounded-lg border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    selected
+                      ? 'border-primary bg-primary-container text-on-primary-container'
+                      : 'border-outline-variant bg-surface text-ink-primary hover:bg-surface-container'
+                  }`}
+                >
+                  <Icon className="h-4.5 w-4.5 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold">{opt.label}</div>
+                    <div
+                      className={`text-[11px] leading-snug ${
+                        selected ? 'text-on-primary-container/80' : 'text-ink-secondary'
+                      }`}
+                    >
+                      {opt.description}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -194,6 +238,7 @@ export function SettingsScreen() {
             <button
               type="button"
               role="switch"
+              aria-label="Toggle local diagnostic logging"
               aria-checked={settings.loggingEnabled}
               onClick={() => updateLoggingEnabled(!settings.loggingEnabled)}
               className={`h-6 w-11 rounded-full transition-colors p-0.5 shrink-0 ${
@@ -257,7 +302,7 @@ export function SettingsScreen() {
           <div>
             <div className="text-sm font-medium text-ink-primary">Clear Local Workstation Data</div>
             <div className="text-xs text-ink-secondary">
-              Removes imported APKs, extracted caches, decompiler results, screenshots, traces, and logs from this browser.
+              Removes imported APKs, extracted caches, decompiler results, working-copy revisions, live-update logs, advanced inspection snapshots, screenshots, traces, and logs from all 4 local databases.
             </div>
           </div>
           <button
@@ -292,7 +337,7 @@ export function SettingsScreen() {
       <ConfirmDialog
         open={clearDialogOpen}
         title="Clear All Local Data?"
-        body="This permanently deletes every imported APK, extraction cache, decompiled database, runtime trace, screenshot, and log stored in your browser. Settings will reset to defaults."
+        body="This permanently deletes every imported APK, extraction cache, decompiled database, working-copy revision, live-update transaction, advanced inspection snapshot, runtime trace, screenshot, and log stored in your browser. Settings will reset to defaults."
         confirmLabel="Clear Everything"
         onConfirm={async () => {
           setClearDialogOpen(false);

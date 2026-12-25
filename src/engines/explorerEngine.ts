@@ -217,9 +217,18 @@ export function buildSearchIndex(data: DecompilerProjectData): SearchIndexEntry[
 
 export function validateSafeRegex(pattern: string): string | null {
   if (pattern.length > 128) return 'Regex exceeds maximum safe length (128 chars).';
-  // Reject classic nested quantifier catastrophic backtracking patterns
-  if (/\([^)]*[+*][^)]*\)[+*]/.test(pattern)) {
+  // Reject classic nested quantifier catastrophic backtracking patterns (including brace repeats)
+  if (/\([^)]*[+*][^)]*\)(?:[+*]|\{\d)/.test(pattern)) {
     return 'Unsafe nested quantifier detected in regex pattern.';
+  }
+  // Reject excessively large bounded repetition quantifiers (e.g. a{1000}, a{1,9999})
+  const braceQuantifiers = pattern.matchAll(/\{(\d+)(?:,(\d*))?\}/g);
+  for (const m of braceQuantifiers) {
+    const min = Number(m[1]);
+    const max = m[2] ? Number(m[2]) : min;
+    if (min > 100 || max > 100) {
+      return 'Regex repetition bound exceeds safe limit (100).';
+    }
   }
   try {
     new RegExp(pattern);
@@ -237,21 +246,64 @@ export function executeIndexedSearch(
   caseSensitive: boolean,
   dexFilter: string | null,
   limit = 120,
-): { results: SearchIndexEntry[]; error: string | null; totalMatched: number } {
-  if (!query.trim()) return { results: [], error: null, totalMatched: 0 };
+  options?: { maxDurationMs?: number; signal?: AbortSignal },
+): {
+  results: SearchIndexEntry[];
+  error: string | null;
+  totalMatched: number;
+  truncated: boolean;
+  cancelled: boolean;
+  durationMs: number;
+} {
+  const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const elapsed = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs;
+
+  if (!query.trim()) {
+    return { results: [], error: null, totalMatched: 0, truncated: false, cancelled: false, durationMs: elapsed() };
+  }
+  if (options?.signal?.aborted) {
+    return { results: [], error: null, totalMatched: 0, truncated: false, cancelled: true, durationMs: elapsed() };
+  }
 
   let regex: RegExp | null = null;
   if (matchMode === 'REGEX') {
     const err = validateSafeRegex(query);
-    if (err) return { results: [], error: err, totalMatched: 0 };
+    if (err) {
+      return { results: [], error: err, totalMatched: 0, truncated: false, cancelled: false, durationMs: elapsed() };
+    }
     regex = new RegExp(query, caseSensitive ? '' : 'i');
   }
 
+  const maxDurationMs = options?.maxDurationMs ?? 250;
   const normQuery = caseSensitive ? query : query.toLowerCase();
   const matched: SearchIndexEntry[] = [];
   let totalMatched = 0;
 
-  for (const item of index) {
+  for (let i = 0; i < index.length; i++) {
+    if ((i & 63) === 0) {
+      if (options?.signal?.aborted) {
+        return {
+          results: matched,
+          error: null,
+          totalMatched,
+          truncated: totalMatched > matched.length,
+          cancelled: true,
+          durationMs: elapsed(),
+        };
+      }
+      if (elapsed() > maxDurationMs) {
+        return {
+          results: matched,
+          error: `Search paused after ${Math.round(maxDurationMs)}ms safety budget; narrow query or scope.`,
+          totalMatched,
+          truncated: true,
+          cancelled: false,
+          durationMs: elapsed(),
+        };
+      }
+    }
+
+    const item = index[i];
     if (scopes.size > 0 && !scopes.has(item.scope)) continue;
     if (dexFilter && item.dexFileName && item.dexFileName !== dexFilter) continue;
 
@@ -275,7 +327,14 @@ export function executeIndexedSearch(
     }
   }
 
-  return { results: matched, error: null, totalMatched };
+  return {
+    results: matched,
+    error: null,
+    totalMatched,
+    truncated: totalMatched > matched.length,
+    cancelled: false,
+    durationMs: elapsed(),
+  };
 }
 
 export type TokenKind = 'plain' | 'keyword' | 'type' | 'string' | 'number' | 'comment' | 'annotation' | 'opcode' | 'register';
@@ -344,4 +403,154 @@ export function tokenizeCodeLine(line: string, mode: 'java' | 'smali' | 'xml'): 
   }
   if (last < line.length) out.push({ text: line.slice(last), kind: 'plain' });
   return out;
+}
+
+export type CrossArtifactNodeKind =
+  | 'MANIFEST_COMPONENT'
+  | 'DEX_CLASS'
+  | 'DEX_METHOD'
+  | 'DEX_STRING'
+  | 'RESOURCE'
+  | 'NATIVE_LIB'
+  | 'ASSET';
+
+export type CrossArtifactConfidence = 'DECLARED' | 'STATIC_REFERENCE' | 'HEURISTIC_LINK';
+
+export interface CrossArtifactLink {
+  id: string;
+  sourceKind: CrossArtifactNodeKind;
+  sourceId: string;
+  targetKind: CrossArtifactNodeKind;
+  targetId: string;
+  relation:
+    | 'IMPLEMENTS_COMPONENT'
+    | 'DECLARES_METHOD'
+    | 'REFERENCES_STRING'
+    | 'REFERENCES_RESOURCE'
+    | 'BUNDLES_ASSET'
+    | 'BUNDLES_NATIVE_LIB';
+  confidence: CrossArtifactConfidence;
+  provenance: string;
+}
+
+/**
+ * Builds a project-scoped static cross-artifact index linking manifest components,
+ * DEX classes/methods/strings, resources, native libraries, and assets.
+ * Every link carries explicit provenance and confidence. Static relationships do
+ * NOT prove runtime execution.
+ */
+export function buildCrossArtifactIndex(params: {
+  manifestPackage?: string | null;
+  components?: { name: string; kind: string }[];
+  decompilerData?: DecompilerProjectData | null;
+  nativeLibPaths?: string[];
+  assetPaths?: string[];
+}): CrossArtifactLink[] {
+  const links: CrossArtifactLink[] = [];
+  const pkg = params.manifestPackage ?? '';
+  const data = params.decompilerData;
+  const classByFqn = new Map<string, string>();
+  const resourceNames = new Map<string, string>();
+
+  if (data) {
+    for (const res of data.resources) {
+      resourceNames.set(res.name, res.resourceIdHex);
+      resourceNames.set(`@${res.type}/${res.name}`, res.resourceIdHex);
+    }
+
+    for (const cls of data.classes) {
+      const fqn = cls.descriptor.startsWith('L') && cls.descriptor.endsWith(';')
+        ? cls.descriptor.slice(1, -1).replace(/\//g, '.')
+        : cls.effectiveDisplayName;
+      classByFqn.set(fqn, cls.descriptor);
+      for (const m of cls.methods) {
+        links.push({
+          id: `xl_m_${cls.descriptor}_${m.stableId}`,
+          sourceKind: 'DEX_CLASS',
+          sourceId: cls.descriptor,
+          targetKind: 'DEX_METHOD',
+          targetId: m.stableId,
+          relation: 'DECLARES_METHOD',
+          confidence: 'DECLARED',
+          provenance: `${cls.dexFileName}:class_data`,
+        });
+      }
+      for (const str of cls.stringConstants) {
+        links.push({
+          id: `xl_s_${cls.descriptor}_${str.slice(0, 24)}`,
+          sourceKind: 'DEX_CLASS',
+          sourceId: cls.descriptor,
+          targetKind: 'DEX_STRING',
+          targetId: str,
+          relation: 'REFERENCES_STRING',
+          confidence: 'STATIC_REFERENCE',
+          provenance: `${cls.dexFileName}:const-string`,
+        });
+        const resId = resourceNames.get(str);
+        if (resId) {
+          links.push({
+            id: `xl_r_${cls.descriptor}_${resId}`,
+            sourceKind: 'DEX_CLASS',
+            sourceId: cls.descriptor,
+            targetKind: 'RESOURCE',
+            targetId: resId,
+            relation: 'REFERENCES_RESOURCE',
+            confidence: 'HEURISTIC_LINK',
+            provenance: `${cls.dexFileName}:string-resource-match`,
+          });
+        }
+      }
+    }
+  }
+
+  for (const comp of params.components ?? []) {
+    const resolvedFqn = comp.name.startsWith('.')
+      ? `${pkg}${comp.name}`
+      : comp.name.includes('.')
+      ? comp.name
+      : pkg
+      ? `${pkg}.${comp.name}`
+      : comp.name;
+    const targetDesc = classByFqn.get(resolvedFqn);
+    if (targetDesc) {
+      links.push({
+        id: `xl_c_${comp.kind}_${resolvedFqn}`,
+        sourceKind: 'MANIFEST_COMPONENT',
+        sourceId: `${comp.kind}:${comp.name}`,
+        targetKind: 'DEX_CLASS',
+        targetId: targetDesc,
+        relation: 'IMPLEMENTS_COMPONENT',
+        confidence: 'DECLARED',
+        provenance: 'AndroidManifest.xml:component-name',
+      });
+    }
+  }
+
+  for (const libPath of params.nativeLibPaths ?? []) {
+    links.push({
+      id: `xl_n_${libPath}`,
+      sourceKind: 'MANIFEST_COMPONENT',
+      sourceId: pkg || 'package',
+      targetKind: 'NATIVE_LIB',
+      targetId: libPath,
+      relation: 'BUNDLES_NATIVE_LIB',
+      confidence: 'DECLARED',
+      provenance: 'archive:lib/',
+    });
+  }
+
+  for (const assetPath of params.assetPaths ?? []) {
+    links.push({
+      id: `xl_a_${assetPath}`,
+      sourceKind: 'MANIFEST_COMPONENT',
+      sourceId: pkg || 'package',
+      targetKind: 'ASSET',
+      targetId: assetPath,
+      relation: 'BUNDLES_ASSET',
+      confidence: 'DECLARED',
+      provenance: 'archive:assets/',
+    });
+  }
+
+  return links;
 }

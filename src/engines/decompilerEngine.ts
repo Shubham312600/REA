@@ -170,8 +170,31 @@ function disassembleCodeItem(
     const op = unit & 0xff;
     const addr = pc.toString(16).padStart(4, '0');
 
-    // Core Dalvik opcodes
-    if (op === 0x00) {
+    // Core Dalvik opcodes & pseudo-instruction payloads
+    if (unit === 0x0100 && pc + 2 <= maxWords) {
+      // packed-switch-payload: ident(1) + size(1) + first_key(2) + targets(size * 2)
+      const payloadSize = view.getUint16(pos + 2, true);
+      const unitLen = payloadSize * 2 + 4;
+      smaliLines.push(`    @${addr}: .packed-switch-payload (${payloadSize} entries, ${unitLen} units)`);
+      javaStatements.push(`/* packed-switch table (${payloadSize} entries) */`);
+      pc += Math.min(unitLen, maxWords - pc);
+    } else if (unit === 0x0200 && pc + 2 <= maxWords) {
+      // sparse-switch-payload: ident(1) + size(1) + keys(size * 2) + targets(size * 2)
+      const payloadSize = view.getUint16(pos + 2, true);
+      const unitLen = payloadSize * 4 + 2;
+      smaliLines.push(`    @${addr}: .sparse-switch-payload (${payloadSize} entries, ${unitLen} units)`);
+      javaStatements.push(`/* sparse-switch table (${payloadSize} entries) */`);
+      pc += Math.min(unitLen, maxWords - pc);
+    } else if (unit === 0x0300 && pc + 4 <= maxWords) {
+      // fill-array-data-payload: ident(1) + element_width(1) + size(2) + data((size * width + 1) / 2)
+      const elemWidth = view.getUint16(pos + 2, true);
+      const elemCount = view.getUint32(pos + 4, true);
+      const dataUnits = elemWidth > 0 ? Math.floor((elemCount * elemWidth + 1) / 2) : 0;
+      const unitLen = dataUnits + 4;
+      smaliLines.push(`    @${addr}: .fill-array-data-payload (width=${elemWidth}, count=${elemCount})`);
+      javaStatements.push(`/* fill-array-data payload (${elemCount} elements) */`);
+      pc += Math.min(Math.max(unitLen, 4), maxWords - pc);
+    } else if (op === 0x00) {
       smaliLines.push(`    @${addr}: nop`);
       pc += 1;
     } else if (op === 0x0e) {
@@ -367,6 +390,26 @@ export function parseDexFile(
   const classDefsSize = view.getUint32(96, true);
   const classDefsOff = view.getUint32(100, true);
 
+  // Explicit bounds diagnostics for malformed DEX headers
+  if (stringIdsSize > 0 && (stringIdsOff >= bytes.byteLength || stringIdsOff + stringIdsSize * 4 > bytes.byteLength)) {
+    warnings.push(`DEX_BOUNDS_WARNING: string_ids table exceeds ${dexFileName} size.`);
+  }
+  if (typeIdsSize > 0 && (typeIdsOff >= bytes.byteLength || typeIdsOff + typeIdsSize * 4 > bytes.byteLength)) {
+    warnings.push(`DEX_BOUNDS_WARNING: type_ids table exceeds ${dexFileName} size.`);
+  }
+  if (protoIdsSize > 0 && (protoIdsOff >= bytes.byteLength || protoIdsOff + protoIdsSize * 12 > bytes.byteLength)) {
+    warnings.push(`DEX_BOUNDS_WARNING: proto_ids table exceeds ${dexFileName} size.`);
+  }
+  if (fieldIdsSize > 0 && (fieldIdsOff >= bytes.byteLength || fieldIdsOff + fieldIdsSize * 8 > bytes.byteLength)) {
+    warnings.push(`DEX_BOUNDS_WARNING: field_ids table exceeds ${dexFileName} size.`);
+  }
+  if (methodIdsSize > 0 && (methodIdsOff >= bytes.byteLength || methodIdsOff + methodIdsSize * 8 > bytes.byteLength)) {
+    warnings.push(`DEX_BOUNDS_WARNING: method_ids table exceeds ${dexFileName} size.`);
+  }
+  if (classDefsSize > 0 && (classDefsOff >= bytes.byteLength || classDefsOff + 32 > bytes.byteLength)) {
+    warnings.push(`DEX_BOUNDS_WARNING: class_defs table exceeds ${dexFileName} size.`);
+  }
+
   // Parse Strings
   const strings: string[] = new Array(stringIdsSize);
   for (let i = 0; i < stringIdsSize; i++) {
@@ -499,6 +542,8 @@ export function parseDexFile(
 
     const flagsList = formatAccessFlags(accessFlags, true);
     const smaliOut: string[] = [
+      '# Disassembly (Smali bytecode representation — not original source)',
+      `# Origin: ${dexFileName} (DEX v${version})`,
       `.class ${flagsList.join(' ')} ${descriptor}`.replace(/\s+/g, ' '),
       superClassDescriptor ? `.super ${superClassDescriptor}` : '',
       ...interfaces.map((iface) => `.implements ${iface}`),

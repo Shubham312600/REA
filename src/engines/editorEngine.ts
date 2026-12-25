@@ -1576,6 +1576,17 @@ export async function prepareAtomicTransaction(
     }
 
     const parent = parentRevisionLookup(input.artifactId);
+    if (input.expectedParentRevisionId !== undefined) {
+      const actualParentId = parent?.revisionId ?? null;
+      if (actualParentId !== input.expectedParentRevisionId) {
+        return {
+          ok: false,
+          code: 'STALE_REVISION',
+          message: `Conflict detected for "${pathCheck.normalizedPath}": working copy changed elsewhere (expected base ${input.expectedParentRevisionId ?? 'original'}, found ${actualParentId ?? 'original'}). Reload before saving.`,
+          artifactPath: pathCheck.normalizedPath,
+        };
+      }
+    }
     const contentHash = await computeSha256Hex(input.newContent);
     const revisionId = makeId('rev');
 

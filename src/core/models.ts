@@ -270,10 +270,15 @@ export interface DecodedManifestOverview {
   versionCode: number | null;
   minSdkVersion: number | null;
   targetSdkVersion: number | null;
+  maxSdkVersion?: number | null;
   appLabel: string | null;
   debuggable: boolean;
+  allowBackup?: boolean | null;
+  usesCleartextTraffic?: boolean | null;
+  networkSecurityConfig?: string | null;
   resizeableActivity: boolean;
   permissions: string[];
+  features?: string[];
   components: ManifestComponentRecord[];
   decodedXml: string;
   isBinaryDecoded: boolean;
@@ -994,6 +999,7 @@ export interface EditorTransactionInput {
   changeType: RevisionChangeType;
   note?: string;
   restoredFromRevisionId?: string | null;
+  expectedParentRevisionId?: string | null;
 }
 
 export interface EditorTransactionResult {
@@ -1005,7 +1011,7 @@ export interface EditorTransactionResult {
 
 export interface EditorTransactionError {
   ok: false;
-  code: 'READ_ONLY_FORMAT' | 'VALIDATION_FAILED' | 'PATH_REJECTED' | 'SIZE_LIMIT_EXCEEDED' | 'PERSISTENCE_ERROR';
+  code: 'READ_ONLY_FORMAT' | 'VALIDATION_FAILED' | 'PATH_REJECTED' | 'SIZE_LIMIT_EXCEEDED' | 'STALE_REVISION' | 'PERSISTENCE_ERROR';
   message: string;
   artifactPath: string;
   diagnostics?: EditorDiagnostic[];

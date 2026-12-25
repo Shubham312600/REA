@@ -330,10 +330,16 @@ export function ConfirmDialog({
   onCancel: () => void;
 }) {
   if (!open) return null;
+  const titleId = `confirm-dialog-title-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}`;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="w-full max-w-md rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl">
-        <h3 className="font-display text-lg font-semibold text-ink-primary">{title}</h3>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="w-full max-w-md rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl"
+      >
+        <h3 id={titleId} className="font-display text-lg font-semibold text-ink-primary">{title}</h3>
         <p className="text-sm text-ink-secondary whitespace-pre-line">{body}</p>
         <div className="flex items-center justify-end gap-2 pt-2">
           <button

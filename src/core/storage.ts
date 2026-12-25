@@ -15,6 +15,9 @@ import type {
   WorkspaceStorageSummary,
 } from './models';
 import { createSecurityLimitsFromPreset } from './security';
+import { clearAllEditorData, deleteProjectEditorData } from './editorStorage';
+import { clearAllLiveUpdateData, deleteProjectLiveUpdateData } from './liveUpdateStorage';
+import { advancedStorage, clearAllAdvancedData } from './advancedStorage';
 
 const DB_NAME = 'apk_inspector_studio_db';
 const DB_VERSION = 1;
@@ -31,9 +34,19 @@ const STORES = {
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDb(): Promise<IDBDatabase> {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.reject(new DOMException('IndexedDB is unavailable in this environment.', 'InvalidStateError'));
+  }
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    let req: IDBOpenDBRequest;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      dbPromise = null;
+      reject(err);
+      return;
+    }
     req.onupgradeneeded = () => {
       const db = req.result;
       for (const storeName of Object.values(STORES)) {
@@ -42,8 +55,22 @@ function openDb(): Promise<IDBDatabase> {
         }
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onblocked = () => {
+      dbPromise = null;
+      reject(new DOMException('IndexedDB upgrade blocked by another open tab.', 'AbortError'));
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error ?? new Error('Failed to open IndexedDB.'));
+    };
   });
   return dbPromise;
 }
@@ -54,7 +81,8 @@ async function idbPut<T>(storeName: string, key: string, value: T): Promise<void
     const tx = db.transaction(storeName, 'readwrite');
     tx.objectStore(storeName).put(value, key);
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed.'));
+    tx.onabort = () => reject(tx.error ?? new DOMException('IndexedDB write transaction aborted.', 'AbortError'));
   });
 }
 
@@ -64,7 +92,8 @@ async function idbGet<T>(storeName: string, key: string): Promise<T | undefined>
     const tx = db.transaction(storeName, 'readonly');
     const req = tx.objectStore(storeName).get(key);
     req.onsuccess = () => resolve(req.result as T | undefined);
-    req.onerror = () => reject(req.error);
+    req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed.'));
+    tx.onabort = () => reject(tx.error ?? new DOMException('IndexedDB read transaction aborted.', 'AbortError'));
   });
 }
 
@@ -74,7 +103,8 @@ async function idbDelete(storeName: string, key: string): Promise<void> {
     const tx = db.transaction(storeName, 'readwrite');
     tx.objectStore(storeName).delete(key);
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB delete failed.'));
+    tx.onabort = () => reject(tx.error ?? new DOMException('IndexedDB delete transaction aborted.', 'AbortError'));
   });
 }
 
@@ -93,7 +123,8 @@ async function idbDeleteByPrefix(storeName: string, prefix: string): Promise<voi
       cursor.continue();
     };
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB prefix delete failed.'));
+    tx.onabort = () => reject(tx.error ?? new DOMException('IndexedDB prefix delete transaction aborted.', 'AbortError'));
   });
 }
 
@@ -105,7 +136,8 @@ async function idbClearAll(): Promise<void> {
       tx.objectStore(storeName).clear();
     }
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB clear failed.'));
+    tx.onabort = () => reject(tx.error ?? new DOMException('IndexedDB clear transaction aborted.', 'AbortError'));
   });
 }
 
@@ -304,9 +336,12 @@ export const localStore = {
   },
 
   async deleteProjectCompletely(projectId: string): Promise<void> {
-    await Promise.all([
+    await Promise.allSettled([
       idbDelete(STORES.blobs, projectId),
       this.deleteProjectWorkingData(projectId),
+      deleteProjectEditorData(projectId),
+      deleteProjectLiveUpdateData(projectId),
+      advancedStorage.deleteProjectAdvancedData(projectId),
     ]);
     const expAll = lsRead<Record<string, ExplorerProjectState>>(LS_KEYS.explorerStates, {});
     delete expAll[projectId];
@@ -325,7 +360,12 @@ export const localStore = {
     for (const key of Object.values(LS_KEYS)) {
       localStorage.removeItem(key);
     }
-    await idbClearAll();
+    await Promise.allSettled([
+      idbClearAll(),
+      clearAllEditorData(),
+      clearAllLiveUpdateData(),
+      clearAllAdvancedData(),
+    ]);
   },
 
   async estimateStorageSummary(): Promise<WorkspaceStorageSummary> {
@@ -347,11 +387,11 @@ export const localStore = {
     }
 
     return {
-      workspacePathLabel: 'IndexedDB / App-Private Sandbox',
+      workspacePathLabel: 'IndexedDB / Local Browser Sandbox (local-only, no cloud sync)',
       availableBytes,
       usedWorkspaceBytes,
       usedDiagnosticsBytes,
-      isWritable: true,
+      isWritable: typeof indexedDB !== 'undefined',
     };
   },
 };

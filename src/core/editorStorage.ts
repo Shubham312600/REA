@@ -282,3 +282,15 @@ export async function deleteProjectEditorData(projectId: string): Promise<void> 
     tx.onerror = () => reject(tx.error);
   });
 }
+
+export async function clearAllEditorData(): Promise<void> {
+  const db = await openEditorDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(Object.values(EDITOR_STORES), 'readwrite');
+    for (const storeName of Object.values(EDITOR_STORES)) {
+      tx.objectStore(storeName).clear();
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}

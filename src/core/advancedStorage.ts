@@ -102,3 +102,15 @@ export const advancedStorage: AdvancedInspectionStore = {
     ]);
   },
 };
+
+export async function clearAllAdvancedData(): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(Object.values(STORES), 'readwrite');
+    for (const storeName of Object.values(STORES)) {
+      tx.objectStore(storeName).clear();
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}

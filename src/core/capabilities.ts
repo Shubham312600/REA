@@ -89,6 +89,14 @@ export function inspectCapabilities(): CapabilityItem[] {
       status: 'READY',
     },
     {
+      id: 'cap_rebuild_sign_pipeline',
+      title: 'APK Rebuild, Signing & Install Pipeline (Part 14)',
+      summary:
+        '10-stage preflight contract and secret-hygiene validation are active. Actual APK compilation, alignment, signing, and PackageInstaller deployment require an isolated JVM/Android host and remain unavailable in this browser-only build.',
+      category: 'RUNTIME_ISOLATION',
+      status: 'UNAVAILABLE',
+    },
+    {
       id: 'cap_static_engine',
       title: 'Reconstructed UI Preview Engine',
       summary:
@@ -106,9 +114,9 @@ export function inspectCapabilities(): CapabilityItem[] {
     },
     {
       id: 'cap_runtime_instrumentation',
-      title: 'Runtime Instrumentation Engine',
+      title: 'Runtime Instrumentation & Evidence Engine',
       summary:
-        'Capability-gated authorized self-test probe collection with bounded drop accounting and automatic privacy redaction. External release APK method hooks remain honestly marked unavailable.',
+        'Bounded, privacy-redacting parser for user-attached logcat/JSONL test sessions, exception grouping, and session comparison are active. Live external app hooking, privileged debugging, and device-wide traffic capture are blocked in the browser sandbox.',
       category: 'RUNTIME_ISOLATION',
       status: 'READY',
     },

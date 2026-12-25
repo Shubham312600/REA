@@ -235,21 +235,25 @@ export function decodeBinaryXmlToString(
       }
 
       const attrBase = pos + 16 + attrStart;
-      for (let i = 0; i < attrCount; i++) {
-        const aPos = attrBase + i * attrSize;
-        if (aPos + 20 > pos + chunkSize) break;
-        const aNsIdx = view.getInt32(aPos, true);
-        const aNameIdx = view.getInt32(aPos + 4, true);
-        const aRawIdx = view.getInt32(aPos + 8, true);
-        const aType = bytes[aPos + 15];
-        const aData = view.getUint32(aPos + 16, true);
+      if (attrCount > 0 && attrSize < 20) {
+        warnings.push(`Invalid attribute entry size (${attrSize}) at offset 0x${pos.toString(16)}; skipping attributes.`);
+      } else {
+        for (let i = 0; i < attrCount; i++) {
+          const aPos = attrBase + i * attrSize;
+          if (aPos + 20 > pos + chunkSize) break;
+          const aNsIdx = view.getInt32(aPos, true);
+          const aNameIdx = view.getInt32(aPos + 4, true);
+          const aRawIdx = view.getInt32(aPos + 8, true);
+          const aType = bytes[aPos + 15];
+          const aData = view.getUint32(aPos + 16, true);
 
-        const aName = aNameIdx >= 0 ? strings[aNameIdx] ?? `attr_${i}` : `attr_${i}`;
-        const aNsUri = aNsIdx >= 0 ? strings[aNsIdx] ?? '' : '';
-        const aPrefix = aNsUri ? nsPrefixMap.get(aNsUri) || (aNsUri.includes('android') ? 'android' : '') : '';
-        const fullAttr = aPrefix ? `${aPrefix}:${aName}` : aName;
-        const val = formatTypedValue(aType, aData, aRawIdx, strings, resIdLookup);
-        attrs.push(`${fullAttr}="${escapeXml(val)}"`);
+          const aName = aNameIdx >= 0 ? strings[aNameIdx] ?? `attr_${i}` : `attr_${i}`;
+          const aNsUri = aNsIdx >= 0 ? strings[aNsIdx] ?? '' : '';
+          const aPrefix = aNsUri ? nsPrefixMap.get(aNsUri) || (aNsUri.includes('android') ? 'android' : '') : '';
+          const fullAttr = aPrefix ? `${aPrefix}:${aName}` : aName;
+          const val = formatTypedValue(aType, aData, aRawIdx, strings, resIdLookup);
+          attrs.push(`${fullAttr}="${escapeXml(val)}"`);
+        }
       }
 
       const pad = '  '.repeat(indent);
@@ -332,8 +336,10 @@ export function parseStructuredManifest(
     if (usesSdk) {
       const minSdk = usesSdk.getAttribute('android:minSdkVersion');
       const targetSdk = usesSdk.getAttribute('android:targetSdkVersion');
+      const maxSdk = usesSdk.getAttribute('android:maxSdkVersion');
       if (minSdk && !Number.isNaN(Number(minSdk))) overview.minSdkVersion = Number(minSdk);
       if (targetSdk && !Number.isNaN(Number(targetSdk))) overview.targetSdkVersion = Number(targetSdk);
+      if (maxSdk && !Number.isNaN(Number(maxSdk))) overview.maxSdkVersion = Number(maxSdk);
     }
 
     const appEl = doc.getElementsByTagName('application')[0];
@@ -341,6 +347,18 @@ export function parseStructuredManifest(
       const label = appEl.getAttribute('android:label');
       if (label && !label.startsWith('@0x')) overview.appLabel = label;
       overview.debuggable = appEl.getAttribute('android:debuggable') === 'true';
+      const backupAttr = appEl.getAttribute('android:allowBackup');
+      if (backupAttr === 'true' || backupAttr === 'false') {
+        overview.allowBackup = backupAttr === 'true';
+      }
+      const cleartextAttr = appEl.getAttribute('android:usesCleartextTraffic');
+      if (cleartextAttr === 'true' || cleartextAttr === 'false') {
+        overview.usesCleartextTraffic = cleartextAttr === 'true';
+      }
+      const nscAttr = appEl.getAttribute('android:networkSecurityConfig');
+      if (nscAttr) {
+        overview.networkSecurityConfig = nscAttr;
+      }
       if (appEl.getAttribute('android:resizeableActivity') === 'false') {
         overview.resizeableActivity = false;
       }
@@ -353,6 +371,16 @@ export function parseStructuredManifest(
       if (name) permSet.add(name);
     }
     overview.permissions = Array.from(permSet).sort();
+
+    const featNodes = doc.getElementsByTagName('uses-feature');
+    const featSet = new Set<string>();
+    for (let i = 0; i < featNodes.length; i++) {
+      const name = featNodes[i].getAttribute('android:name');
+      if (name) featSet.add(name);
+    }
+    if (featSet.size > 0) {
+      overview.features = Array.from(featSet).sort();
+    }
 
     const componentKinds: ManifestComponentRecord['kind'][] = [
       'activity',
