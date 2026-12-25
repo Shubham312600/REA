@@ -25,6 +25,7 @@ export const REA_PLUGIN_CLASSES = [
 const GRADLE_MARKER = '// REA_KOTLIN_PLUGINS_CONFIG';
 const REGISTER_MARKER = '// REA_NATIVE_PLUGIN_REGISTRATION';
 const MANIFEST_MARKER = '<!-- REA_LEAST_PRIVILEGE_DECLARATIONS -->';
+const RECEIVER_MARKER = '<!-- REA_INSTALL_STATUS_RECEIVER -->';
 
 export function detectJavaVersion(appGradleText, capacitorBuildGradleText = '') {
   const combined = `${appGradleText}\n${capacitorBuildGradleText}`;
@@ -212,32 +213,47 @@ export function patchMainActivityKotlin(content) {
 }
 
 export function patchAndroidManifest(content) {
-  if (content.includes(MANIFEST_MARKER)) {
-    return content;
-  }
-  const appTagPattern = /(<application\b)/;
-  if (!appTagPattern.test(content)) {
-    throw new Error('Could not locate <application> tag in AndroidManifest.xml.');
-  }
+  let updated = content;
+  if (!updated.includes(MANIFEST_MARKER)) {
+    const appTagPattern = /(<application\b)/;
+    if (!appTagPattern.test(updated)) {
+      throw new Error('Could not locate <application> tag in AndroidManifest.xml.');
+    }
 
-  const additions = [
-    `    ${MANIFEST_MARKER}`,
-    content.includes('REQUEST_INSTALL_PACKAGES')
-      ? null
-      : `    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />`,
-    content.includes('<queries>')
-      ? null
-      : `    <queries>
+    const additions = [
+      `    ${MANIFEST_MARKER}`,
+      updated.includes('REQUEST_INSTALL_PACKAGES')
+        ? null
+        : `    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />`,
+      updated.includes('<queries>')
+        ? null
+        : `    <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
 
-  return content.replace(appTagPattern, `${additions}\n\n    $1`);
+    updated = updated.replace(appTagPattern, `${additions}\n\n    $1`);
+  }
+
+  if (!updated.includes(RECEIVER_MARKER) && !updated.includes('ReaPackageInstallerReceiver')) {
+    const appClosePattern = /(<\/application>)/;
+    if (!appClosePattern.test(updated)) {
+      throw new Error('Could not locate </application> closing tag in AndroidManifest.xml.');
+    }
+    const receiverBlock = `        ${RECEIVER_MARKER}
+        <receiver
+            android:name=".receivers.ReaPackageInstallerReceiver"
+            android:exported="false" />
+    `;
+    updated = updated.replace(appClosePattern, `${receiverBlock}$1`);
+  }
+
+  return updated;
 }
 
 export function injectAndroidPlugins(repoRoot = process.cwd()) {
@@ -262,6 +278,21 @@ export function injectAndroidPlugins(repoRoot = process.cwd()) {
   }
   for (const file of pluginFiles) {
     copyFileSync(join(sourceDir, file), join(destPluginsDir, file));
+  }
+
+  // Optional non-exported native receivers (e.g. ReaPackageInstallerReceiver)
+  const receiversSourceDir = join(repoRoot, 'native', 'android', 'receivers');
+  const copiedReceivers = [];
+  if (existsSync(receiversSourceDir)) {
+    const receiverFiles = readdirSync(receiversSourceDir).filter((name) => name.endsWith('.kt'));
+    if (receiverFiles.length > 0) {
+      const destReceiversDir = join(appDir, 'src', 'main', 'java', packagePath, 'receivers');
+      mkdirSync(destReceiversDir, { recursive: true });
+      for (const file of receiverFiles) {
+        copyFileSync(join(receiversSourceDir, file), join(destReceiversDir, file));
+        copiedReceivers.push(file);
+      }
+    }
   }
 
   // Root & app Gradle configuration for Kotlin plugins
@@ -310,6 +341,7 @@ export function injectAndroidPlugins(repoRoot = process.cwd()) {
 
   return {
     copiedFiles: pluginFiles.sort(),
+    copiedReceivers: copiedReceivers.sort(),
     javaVersion,
     destPluginsDir,
   };

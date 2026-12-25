@@ -18,9 +18,23 @@ import {
 } from 'lucide-react';
 import type { CompatibilityCheckItem, CompatibilityReport, RuntimeScreenshotRecord } from '../core/models';
 import { formatByteSize, formatTimestamp } from '../core/format';
+import { installSessionStore } from '../core/installSessionStore';
+import { nativeStagingStore } from '../core/nativeStagingStore';
+import { getActiveNativeProvider, type InstallSessionStatusSnapshot, type PackageInstallVerification } from '../core/providers';
 import { localStore } from '../core/storage';
 import { readApkSigningInfo } from '../engines/binaryXmlDecoder';
 import { buildCompatibilityReport } from '../engines/previewEngine';
+import {
+  buildInstallConfirmationDetails,
+  evaluateInstallPreflight,
+  evaluatePostInstallVerification,
+  isPendingInstallState,
+  isRetryableFailure,
+  mapNativeStatusToInstallOutcome,
+  transitionInstallState,
+  type InstallReceipt,
+  type InstallSessionRecord,
+} from '../features/install/installLifecycle';
 import { useAppState } from '../state/AppStateContext';
 import {
   EmptyState,
@@ -67,8 +81,23 @@ const STRATEGY_B_OPTIONS = [
 ];
 
 export function ActualPreviewScreen({ projectId }: { projectId: string }) {
-  const { projects, navigate, goBack, showSnackbar, recordActivity, nativeHandshake } = useAppState();
+  const {
+    projects,
+    navigate,
+    goBack,
+    showSnackbar,
+    recordActivity,
+    nativeHandshake,
+    pluginHealth,
+    refreshPluginHealth,
+  } = useAppState();
   const project = projects.find((p) => p.id === projectId) ?? null;
+  const installerHealth = pluginHealth?.plugins.ReaPackageInstaller ?? null;
+  const workspaceHealth = pluginHealth?.plugins.ReaWorkspace ?? null;
+
+  useEffect(() => {
+    void refreshPluginHealth({ force: false });
+  }, [refreshPluginHealth]);
 
   const [report, setReport] = useState<CompatibilityReport | null>(null);
   const [signingInfo, setSigningInfo] = useState<{ schemeLabel: string | null; certSha256: string | null }>({
@@ -78,7 +107,188 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
   const [screenshots, setScreenshots] = useState<RuntimeScreenshotRecord[]>([]);
   const [feasibilityOpen, setFeasibilityOpen] = useState(false);
   const [lightboxShot, setLightboxShot] = useState<RuntimeScreenshotRecord | null>(null);
+  const [confirmInstallOpen, setConfirmInstallOpen] = useState(false);
+  const [installBusy, setInstallBusy] = useState(false);
+  const [existingPkg, setExistingPkg] = useState<PackageInstallVerification | null>(null);
+  const [installSession, setInstallSession] = useState<InstallSessionRecord | null>(() =>
+    installSessionStore.getSession(projectId),
+  );
+  const [latestReceipt, setLatestReceipt] = useState<InstallReceipt | null>(() =>
+    installSessionStore.getLatestReceipt(projectId),
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const stagedArtifact = nativeStagingStore.getLatestReadyArtifact(projectId);
+
+  const preflight = project
+    ? evaluateInstallPreflight({
+        projectId,
+        handshake: nativeHandshake,
+        installerHealth,
+        workspaceHealth,
+        stagedArtifact,
+        appLabel: project.appLabel ?? project.name,
+        packageName: report?.packageName ?? project.packageNameHint,
+        versionName: project.versionName ?? report?.versionLabel ?? null,
+        versionCode: project.versionCode,
+        minSdk: project.minSdkVersion ?? report?.minSdk ?? null,
+        targetSdk: project.targetSdkVersion ?? report?.targetSdk ?? null,
+        signingCertSha256: signingInfo.certSha256,
+        splitPaths: stagedArtifact ? [stagedArtifact.relativePath] : undefined,
+        allSplitsValidated: project.splitCount <= 1,
+        existingInstalledPackage: existingPkg,
+      })
+    : null;
+
+  const confirmDetails =
+    project && preflight
+      ? buildInstallConfirmationDetails(
+          {
+            projectId,
+            handshake: nativeHandshake,
+            installerHealth,
+            workspaceHealth,
+            stagedArtifact,
+            appLabel: project.appLabel ?? project.name,
+            packageName: report?.packageName ?? project.packageNameHint,
+            versionName: project.versionName ?? report?.versionLabel ?? null,
+            versionCode: project.versionCode,
+            minSdk: project.minSdkVersion ?? report?.minSdk ?? null,
+            targetSdk: project.targetSdkVersion ?? report?.targetSdk ?? null,
+            signingCertSha256: signingInfo.certSha256,
+          },
+          preflight,
+        )
+      : null;
+
+  const persistSession = (record: InstallSessionRecord) => {
+    installSessionStore.saveSession(record);
+    setInstallSession(record);
+  };
+
+  const runPostInstallVerification = async (base: InstallSessionRecord) => {
+    const provider = getActiveNativeProvider();
+    if (!base.packageName) {
+      const unverifiedReceipt: InstallReceipt = {
+        receiptId: `rcpt_${Date.now().toString(36)}`,
+        projectId,
+        packageName: 'unknown',
+        sessionId: base.sessionId ?? -1,
+        verificationState: 'INSTALLED_UNVERIFIED',
+        observedVersionName: null,
+        observedVersionCode: null,
+        observedCertSha256: null,
+        expectedVersionCode: base.expectedVersionCode,
+        expectedCertSha256: base.expectedCertSha256,
+        mismatches: ['Package ID was not available before installation.'],
+        note: 'Android reported success, but PackageManager verification requires a parsed package ID.',
+        verifiedAtMs: Date.now(),
+        evidenceType: 'OBSERVED_DEVICE',
+      };
+      installSessionStore.saveReceipt(unverifiedReceipt);
+      setLatestReceipt(unverifiedReceipt);
+      persistSession({
+        ...base,
+        state: 'INSTALLED_UNVERIFIED',
+        message: unverifiedReceipt.note,
+        retryable: false,
+        hasPendingConfirmationIntent: false,
+        updatedAtMs: Date.now(),
+        receipt: unverifiedReceipt,
+      });
+      return;
+    }
+
+    const res = await provider.verifyInstalledPackage(base.packageName);
+    const outcome = evaluatePostInstallVerification(
+      {
+        packageName: base.packageName,
+        expectedVersionCode: base.expectedVersionCode,
+        expectedCertSha256: base.expectedCertSha256,
+      },
+      res.ok ? res.data : null,
+      { visibilityRestricted: !res.ok },
+    );
+
+    if (outcome.state === 'FAILED') {
+      persistSession({
+        ...base,
+        state: 'FAILED',
+        message: outcome.note,
+        reasonCode: 'POST_INSTALL_NOT_FOUND',
+        retryable: true,
+        hasPendingConfirmationIntent: false,
+        updatedAtMs: Date.now(),
+      });
+      showSnackbar(outcome.note);
+      return;
+    }
+
+    const receipt: InstallReceipt = {
+      receiptId: `rcpt_${Date.now().toString(36)}`,
+      projectId,
+      packageName: base.packageName,
+      sessionId: base.sessionId ?? -1,
+      verificationState: outcome.state,
+      observedVersionName: res.ok ? res.data.versionName ?? null : null,
+      observedVersionCode: res.ok ? res.data.versionCode ?? null : null,
+      observedCertSha256: res.ok ? res.data.signingCertSha256 ?? null : null,
+      expectedVersionCode: base.expectedVersionCode,
+      expectedCertSha256: base.expectedCertSha256,
+      mismatches: outcome.mismatches,
+      note: outcome.note,
+      verifiedAtMs: Date.now(),
+      evidenceType: 'OBSERVED_DEVICE',
+    };
+    installSessionStore.saveReceipt(receipt);
+    setLatestReceipt(receipt);
+    persistSession({
+      ...base,
+      state: outcome.state,
+      message: outcome.note,
+      reasonCode: outcome.state,
+      retryable: false,
+      hasPendingConfirmationIntent: false,
+      updatedAtMs: Date.now(),
+      receipt,
+    });
+    recordActivity(
+      outcome.state === 'INSTALLED_VERIFIED' ? 'Install Verified' : 'Install Unverified',
+      `${base.packageName}: ${outcome.note}`,
+    );
+    showSnackbar(outcome.note);
+  };
+
+  const applyNativeInstallStatus = async (event: InstallSessionStatusSnapshot) => {
+    const current = installSessionStore.getSession(projectId);
+    if (!current || (current.sessionId !== null && current.sessionId !== event.sessionId)) return;
+    const outcome = mapNativeStatusToInstallOutcome(event.statusCode, event.message);
+    let nextState = outcome.nextState;
+    try {
+      nextState = transitionInstallState(current.state, outcome.event);
+    } catch {
+      nextState = outcome.nextState;
+    }
+    const updated: InstallSessionRecord = {
+      ...current,
+      sessionId: event.sessionId,
+      state: nextState,
+      statusCode: event.statusCode,
+      reasonCode: outcome.reasonCode,
+      message: outcome.userMessage,
+      retryable: outcome.retryable,
+      hasPendingConfirmationIntent: event.hasPendingConfirmationIntent,
+      updatedAtMs: Date.now(),
+    };
+    persistSession(updated);
+    if (nextState === 'VERIFYING') {
+      await runPostInstallVerification(updated);
+    }
+  };
+
+  useEffect(() => {
+    setInstallSession(installSessionStore.getSession(projectId));
+    setLatestReceipt(installSessionStore.getLatestReceipt(projectId));
+  }, [projectId]);
 
   useEffect(() => {
     if (!project) return;
@@ -109,16 +319,197 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
   }, [project, projectId]);
 
   useEffect(() => {
-    if (!feasibilityOpen && !lightboxShot) return;
+    if (
+      !nativeHandshake?.nativeHostAvailable ||
+      installerHealth?.state !== 'READY' ||
+      !(report?.packageName ?? project?.packageNameHint)
+    ) {
+      setExistingPkg(null);
+      return;
+    }
+    const pkgName = report?.packageName ?? project?.packageNameHint;
+    if (!pkgName) return;
+    let active = true;
+    void getActiveNativeProvider()
+      .verifyInstalledPackage(pkgName)
+      .then((res) => {
+        if (active && res.ok) setExistingPkg(res.data);
+      });
+    return () => {
+      active = false;
+    };
+  }, [nativeHandshake?.nativeHostAvailable, installerHealth?.state, report?.packageName, project?.packageNameHint]);
+
+  // Subscribe to native status callbacks and re-check pending session on resume.
+  useEffect(() => {
+    if (!nativeHandshake?.nativeHostAvailable) return;
+    const provider = getActiveNativeProvider();
+    const unsubscribe = provider.onInstallStatus
+      ? provider.onInstallStatus((event) => {
+          void applyNativeInstallStatus(event);
+        })
+      : () => undefined;
+
+    const recheckPending = async () => {
+      const pending = installSessionStore.getSession(projectId);
+      if (!pending || pending.sessionId === null || !isPendingInstallState(pending.state)) return;
+      const res = await provider.getInstallSessionStatus(pending.sessionId);
+      if (res.ok && res.data.found) {
+        await applyNativeInstallStatus(res.data);
+      }
+    };
+
+    void recheckPending();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void recheckPending();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nativeHandshake?.nativeHostAvailable, projectId]);
+
+  useEffect(() => {
+    if (!feasibilityOpen && !lightboxShot && !confirmInstallOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (lightboxShot) setLightboxShot(null);
+        else if (confirmInstallOpen) setConfirmInstallOpen(false);
         else if (feasibilityOpen) setFeasibilityOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [feasibilityOpen, lightboxShot]);
+  }, [feasibilityOpen, lightboxShot, confirmInstallOpen]);
+
+  const handleConfirmInstall = async () => {
+    if (!project || !preflight || !preflight.canInstall || !stagedArtifact) return;
+    setConfirmInstallOpen(false);
+    setInstallBusy(true);
+    const provider = getActiveNativeProvider();
+    const now = Date.now();
+    const packageName = report?.packageName ?? project.packageNameHint ?? '';
+
+    const creating: InstallSessionRecord = {
+      projectId,
+      artifactId: stagedArtifact.artifactId,
+      sessionId: null,
+      packageName,
+      appLabel: project.appLabel ?? project.name,
+      expectedVersionCode: project.versionCode,
+      expectedCertSha256: signingInfo.certSha256,
+      state: 'SESSION_CREATED',
+      statusCode: null,
+      reasonCode: null,
+      message: 'Creating Android PackageInstaller session and verifying staged digest…',
+      retryable: false,
+      hasPendingConfirmationIntent: false,
+      startedAtMs: now,
+      updatedAtMs: now,
+      receipt: null,
+    };
+    persistSession(creating);
+
+    try {
+      const res = await provider.commitWorkspaceInstallSession(preflight.apkRelativePaths, {
+        projectId,
+        expectedSha256s: preflight.expectedSha256s,
+      });
+      if (!res.ok) {
+        persistSession({
+          ...creating,
+          state: 'FAILED',
+          reasonCode: res.error.code,
+          message: res.error.message,
+          retryable: res.error.code !== 'PERMISSION_DENIED',
+          updatedAtMs: Date.now(),
+        });
+        showSnackbar(res.error.message);
+        return;
+      }
+
+      const submitted: InstallSessionRecord = {
+        ...creating,
+        sessionId: res.data.sessionId,
+        state: 'COMMIT_SUBMITTED',
+        message: 'Session submitted. Waiting for Android PackageInstaller status and user confirmation.',
+        updatedAtMs: Date.now(),
+      };
+      persistSession(submitted);
+      recordActivity('Install Session Submitted', `Submitted PackageInstaller session #${res.data.sessionId} for ${packageName || project.name}.`);
+
+      // Check immediately if Android already posted PENDING_USER_ACTION.
+      const statusRes = await provider.getInstallSessionStatus(res.data.sessionId);
+      if (statusRes.ok && statusRes.data.found) {
+        await applyNativeInstallStatus(statusRes.data);
+        if (statusRes.data.statusCode === 'PENDING_USER_ACTION' && statusRes.data.hasPendingConfirmationIntent) {
+          await provider.launchPendingConfirmation(res.data.sessionId);
+        }
+      }
+    } finally {
+      setInstallBusy(false);
+    }
+  };
+
+  const handleResumeConfirmation = async () => {
+    if (!installSession || installSession.sessionId === null) return;
+    setInstallBusy(true);
+    try {
+      const res = await getActiveNativeProvider().launchPendingConfirmation(installSession.sessionId);
+      if (!res.ok) {
+        showSnackbar(res.error.message);
+      } else if (!res.data.launched) {
+        showSnackbar(res.data.reason ?? 'Confirmation prompt is no longer available.');
+      }
+    } finally {
+      setInstallBusy(false);
+    }
+  };
+
+  const handleRecheckInstallStatus = async () => {
+    if (!installSession || installSession.sessionId === null) return;
+    setInstallBusy(true);
+    try {
+      const provider = getActiveNativeProvider();
+      const statusRes = await provider.getInstallSessionStatus(installSession.sessionId);
+      if (statusRes.ok && statusRes.data.found) {
+        await applyNativeInstallStatus(statusRes.data);
+      } else if (installSession.packageName) {
+        await runPostInstallVerification(installSession);
+      }
+    } finally {
+      setInstallBusy(false);
+    }
+  };
+
+  const handleAbandonInstallSession = async () => {
+    if (!installSession || installSession.sessionId === null) return;
+    setInstallBusy(true);
+    try {
+      const res = await getActiveNativeProvider().abandonInstallSession(installSession.sessionId);
+      persistSession({
+        ...installSession,
+        state: 'CANCELLED',
+        reasonCode: 'USER_ABANDONED',
+        message: res.ok && res.data.abandoned ? 'Install session cancelled.' : 'Session closed locally; Android may have already processed it.',
+        retryable: true,
+        hasPendingConfirmationIntent: false,
+        updatedAtMs: Date.now(),
+      });
+    } finally {
+      setInstallBusy(false);
+    }
+  };
+
+  const handleOpenInstallPermission = async () => {
+    const res = await getActiveNativeProvider().openUnknownSourcesSettings();
+    if (!res.ok) showSnackbar(res.error.message);
+    else showSnackbar('Opened Android "Install unknown apps" settings. Return and refresh health checks.');
+  };
 
   const handleAttachScreenshot = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -229,26 +620,70 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
               <span className="font-display text-sm font-semibold text-ink-primary">Strategy A: OS Install</span>
               <StatusChip
                 label={
-                  nativeHandshake?.nativeHostAvailable ? 'PLUGIN READY' : 'UNAVAILABLE'
+                  installSession && isPendingInstallState(installSession.state)
+                    ? installSession.state.replace(/_/g, ' ')
+                    : installerHealth?.state ?? 'CHECKING'
                 }
-                tone={nativeHandshake?.nativeHostAvailable ? 'info' : 'error'}
+                tone={
+                  installSession && isPendingInstallState(installSession.state)
+                    ? 'caution'
+                    : preflight?.canInstall
+                      ? 'ready'
+                      : installerHealth?.state === 'PERMISSION_REQUIRED' ||
+                          installerHealth?.state === 'DEGRADED'
+                        ? 'caution'
+                        : 'error'
+                }
               />
             </div>
             <p className="text-xs text-ink-secondary flex-1">
               User-confirmed native <code className="font-mono-code">PackageInstaller</code> session
-              via <code className="font-mono-code">ReaPackageInstallerPlugin</code>. Requires
-              Android OS runtime and explicit user consent; unavailable in web browsers.
+              via <code className="font-mono-code">ReaPackageInstallerPlugin</code>.{' '}
+              {preflight?.disabledReason ??
+                'Verified staged APK is ready for user-confirmed Android installation.'}
             </p>
-            <button
-              type="button"
-              disabled
-              className="mt-1 h-9 rounded-lg border border-outline-variant text-xs font-medium text-ink-secondary opacity-50 flex items-center justify-center gap-1.5 cursor-not-allowed"
-            >
-              <Lock className="h-3.5 w-3.5" />{' '}
-              {nativeHandshake?.nativeHostAvailable
-                ? 'Awaiting Workspace APK Staging'
-                : 'Unavailable in Browser'}
-            </button>
+            {stagedArtifact && (
+              <div className="text-[11px] font-mono-code text-ink-secondary bg-surface-container rounded-lg px-2 py-1 truncate">
+                Staged: {stagedArtifact.sha256.slice(0, 16)}… ({formatByteSize(stagedArtifact.sizeBytes)})
+              </div>
+            )}
+            {preflight?.requiresPermissionGrant ? (
+              <button
+                type="button"
+                onClick={() => void handleOpenInstallPermission()}
+                className="mt-1 h-9 rounded-lg border border-caution/50 bg-surface-container text-xs font-semibold text-caution hover:opacity-90 flex items-center justify-center gap-1.5"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" /> Grant Install Permission
+              </button>
+            ) : preflight?.canInstall ? (
+              <button
+                type="button"
+                disabled={installBusy || (installSession !== null && isPendingInstallState(installSession.state))}
+                onClick={() => setConfirmInstallOpen(true)}
+                className="mt-1 h-9 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 disabled:opacity-50 flex items-center justify-center gap-1.5"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />{' '}
+                {installSession && isPendingInstallState(installSession.state)
+                  ? 'Install Session Pending'
+                  : preflight.isUpdate
+                    ? 'Update via PackageInstaller'
+                    : 'Install via PackageInstaller'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled
+                aria-disabled="true"
+                className="mt-1 h-9 rounded-lg border border-outline-variant text-xs font-medium text-ink-secondary opacity-60 flex items-center justify-center gap-1.5 cursor-not-allowed"
+              >
+                <Lock className="h-3.5 w-3.5" />{' '}
+                {installerHealth?.state === 'UNSUPPORTED_PLATFORM'
+                  ? 'Unavailable in Browser'
+                  : installerHealth?.state === 'READY'
+                    ? 'Staged APK Required'
+                    : 'Installer Unavailable'}
+              </button>
+            )}
           </div>
 
           {/* Strategy B */}
@@ -289,6 +724,97 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
             </button>
           </div>
         </div>
+
+        {/* Active Install Session & Post-Install Verification Receipt (P0-03) */}
+        {(installSession || latestReceipt) && (
+          <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-display text-sm font-semibold text-ink-primary">
+                PackageInstaller Lifecycle
+              </span>
+              <StatusChip
+                label={(installSession?.state ?? latestReceipt?.verificationState ?? 'IDLE').replace(/_/g, ' ')}
+                tone={
+                  installSession?.state === 'INSTALLED_VERIFIED' ||
+                  (!installSession && latestReceipt?.verificationState === 'INSTALLED_VERIFIED')
+                    ? 'ready'
+                    : installSession?.state === 'FAILED'
+                      ? 'error'
+                      : 'caution'
+                }
+              />
+            </div>
+            {installSession && (
+              <>
+                <p className="text-xs text-ink-secondary">{installSession.message}</p>
+                <div className="flex flex-wrap gap-2">
+                  {installSession.sessionId !== null && installSession.hasPendingConfirmationIntent && (
+                    <button
+                      type="button"
+                      disabled={installBusy}
+                      onClick={() => void handleResumeConfirmation()}
+                      className="h-8 px-3 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90"
+                    >
+                      Open Android Confirmation
+                    </button>
+                  )}
+                  {installSession.sessionId !== null && isPendingInstallState(installSession.state) && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={installBusy}
+                        onClick={() => void handleRecheckInstallStatus()}
+                        className="h-8 px-3 rounded-lg border border-outline-variant bg-surface-container text-xs font-medium text-ink-primary"
+                      >
+                        Check Status
+                      </button>
+                      <button
+                        type="button"
+                        disabled={installBusy}
+                        onClick={() => void handleAbandonInstallSession()}
+                        className="h-8 px-3 rounded-lg border border-error/40 text-xs font-medium text-error"
+                      >
+                        Cancel Session
+                      </button>
+                    </>
+                  )}
+                  {isRetryableFailure(installSession) && preflight?.canInstall && (
+                    <button
+                      type="button"
+                      disabled={installBusy}
+                      onClick={() => setConfirmInstallOpen(true)}
+                      className="h-8 px-3 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold"
+                    >
+                      Retry Install
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+            {latestReceipt && (
+              <div className="rounded-lg bg-surface-container p-2.5 text-[11px] text-ink-secondary flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-semibold text-ink-primary">
+                    Verification Receipt ({latestReceipt.verificationState})
+                  </span>
+                  <StatusChip label={latestReceipt.evidenceType.replace(/_/g, ' ')} tone="info" />
+                </div>
+                <div className="font-mono-code">
+                  Package: {latestReceipt.packageName} • Observed v{latestReceipt.observedVersionName ?? 'unknown'} (
+                  {latestReceipt.observedVersionCode ?? 'n/a'})
+                </div>
+                {latestReceipt.observedCertSha256 && (
+                  <div className="font-mono-code break-all">
+                    Signer SHA-256: {latestReceipt.observedCertSha256}
+                  </div>
+                )}
+                {latestReceipt.mismatches.length > 0 && (
+                  <div className="text-caution">{latestReceipt.mismatches.join(' ')}</div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Live Update Readiness (Part 13) */}
         <div className="rounded-xl border border-info/35 bg-surface-low p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -593,6 +1119,93 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
               alt={lightboxShot.fileName}
               className="max-h-[82vh] w-auto rounded-xl border border-white/15 object-contain mx-auto"
             />
+          </div>
+        </div>
+      )}
+      {/* Install Confirmation Modal (P0-03) */}
+      {confirmInstallOpen && confirmDetails && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setConfirmInstallOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="install-confirm-title"
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 id="install-confirm-title" className="font-display text-lg font-semibold text-ink-primary">
+                Confirm Android Installation
+              </h3>
+              <button
+                type="button"
+                aria-label="Close install confirmation dialog"
+                onClick={() => setConfirmInstallOpen(false)}
+                className="p-1.5 rounded-lg text-ink-secondary hover:text-ink-primary"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="rounded-xl border border-outline-variant bg-surface-low p-3 text-xs flex flex-col gap-1.5">
+              <div className="flex justify-between gap-2">
+                <span className="text-ink-secondary">App Label</span>
+                <span className="font-semibold text-ink-primary">{confirmDetails.appLabel}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-ink-secondary">Package Name</span>
+                <span className="font-mono-code text-ink-primary">{confirmDetails.packageName}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-ink-secondary">Version</span>
+                <span className="font-mono-code text-ink-primary">
+                  {confirmDetails.versionLabel} (code {confirmDetails.versionCode ?? 'n/a'})
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-ink-secondary">Staged Size / Splits</span>
+                <span className="font-mono-code text-ink-primary">
+                  {formatByteSize(confirmDetails.sizeBytes)} • {confirmDetails.splitCount} file(s)
+                </span>
+              </div>
+              <div className="pt-1 border-t border-outline-variant/60">
+                <div className="text-ink-secondary mb-0.5">Staged APK SHA-256</div>
+                <div className="font-mono-code text-[11px] text-ink-primary break-all">{confirmDetails.sha256}</div>
+              </div>
+              {confirmDetails.signerFingerprint && (
+                <div className="pt-1 border-t border-outline-variant/60">
+                  <div className="text-ink-secondary mb-0.5">Signing Block Digest</div>
+                  <div className="font-mono-code text-[11px] text-ink-primary break-all">
+                    {confirmDetails.signerFingerprint}
+                  </div>
+                </div>
+              )}
+            </div>
+            {confirmDetails.warnings.length > 0 && (
+              <div className="rounded-xl border border-caution/40 bg-surface-container p-3 flex flex-col gap-1 text-xs text-caution">
+                {confirmDetails.warnings.map((w) => (
+                  <p key={w}>{w}</p>
+                ))}
+              </div>
+            )}
+            <p className="text-xs text-ink-secondary">{confirmDetails.androidConfirmationNotice}</p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmInstallOpen(false)}
+                className="px-4 py-2 rounded-lg border border-outline-variant text-xs font-medium text-ink-primary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmInstall()}
+                className="px-4 py-2 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90"
+              >
+                Submit Install Session
+              </button>
+            </div>
           </div>
         </div>
       )}

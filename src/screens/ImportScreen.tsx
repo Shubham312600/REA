@@ -14,7 +14,10 @@ import {
 } from 'lucide-react';
 import type { ApkImportResult, AppError } from '../core/models';
 import { formatByteSize, formatSdkRange, formatVersionDisplay } from '../core/format';
-import { formatMegabytes } from '../core/security';
+import { getActiveNativeProvider } from '../core/providers';
+import { nativeStagingStore } from '../core/nativeStagingStore';
+import { makeAppError, formatMegabytes } from '../core/security';
+import { classifyPackageFormat } from '../features/workspace/workspaceJournal';
 import { IMPORT_STAGE_LABELS, runApkImport, type ImportProgress } from '../engines/apkEngine';
 import { useAppState } from '../state/AppStateContext';
 import {
@@ -45,12 +48,16 @@ export function ImportScreen() {
     recordActivity,
     appendLog,
     showSnackbar,
+    pluginHealth,
+    refreshPluginHealth,
   } = useAppState();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const activeNativeOpRef = useRef<string | null>(null);
   const [phase, setPhase] = useState<ImportPhase>({ kind: 'ready' });
   const [lastFile, setLastFile] = useState<File | null>(null);
+  const [nativeStagingBusy, setNativeStagingBusy] = useState(false);
   const [duplicateMatch, setDuplicateMatch] = useState<{
     existingId: string;
     existingName: string;
@@ -58,8 +65,138 @@ export function ImportScreen() {
     result: ApkImportResult;
   } | null>(null);
 
+  const pickerReady = pluginHealth?.plugins.ReaDocumentPicker?.state === 'READY';
+  const workspaceReady = pluginHealth?.plugins.ReaWorkspace?.state === 'READY';
+  const nativeStageReady = pickerReady && workspaceReady;
+
   const openFilePicker = () => {
     fileInputRef.current?.click();
+  };
+
+  const handleNativeSafStage = async () => {
+    await refreshPluginHealth({ force: false });
+    const provider = getActiveNativeProvider();
+    if (provider.kind !== 'NATIVE_ANDROID_HOST' || !nativeStageReady) {
+      showSnackbar('Native SAF staging requires Android host with ReaDocumentPicker & ReaWorkspace ready.');
+      return;
+    }
+
+    setNativeStagingBusy(true);
+    setDuplicateMatch(null);
+    const projectId = `proj_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 6)}`;
+    const artifactId = `art_${Date.now().toString(36)}`;
+    const operationId = `op_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 6)}`;
+    activeNativeOpRef.current = operationId;
+
+    try {
+      const picked = await provider.pickDocument({
+        mimeTypes: ['application/vnd.android.package-archive', 'application/zip', 'application/octet-stream'],
+        persistGrant: false,
+      });
+      if (!picked.ok) {
+        if (picked.error.message.toUpperCase().includes('CANCEL')) {
+          setPhase({ kind: 'cancelled' });
+        } else {
+          setPhase({
+            kind: 'failed',
+            error: makeAppError('INVALID_INPUT', picked.error.message, picked.error.code),
+          });
+        }
+        return;
+      }
+
+      const formatInfo = classifyPackageFormat(picked.data.displayName);
+      appendLog(
+        'INFO',
+        'NativeStage',
+        `Streaming SAF document "${picked.data.displayName}" (${formatByteSize(Math.max(0, picked.data.byteSize))}) into workspace.`,
+      );
+
+      const staged = await provider.stageDocument({
+        uri: picked.data.uri,
+        projectId,
+        artifactId,
+        displayName: picked.data.displayName,
+        operationId,
+        expectedMaxBytes: settings.securityLimits.maxApkSizeBytes,
+      });
+
+      if (!staged.ok) {
+        if (staged.error.message.toUpperCase().includes('CANCEL')) {
+          setPhase({ kind: 'cancelled' });
+        } else {
+          setPhase({
+            kind: 'failed',
+            error: makeAppError('STORAGE_UNAVAILABLE', staged.error.message, staged.error.code),
+          });
+        }
+        return;
+      }
+
+      nativeStagingStore.saveArtifact({
+        projectId,
+        artifactId,
+        displayName: picked.data.displayName,
+        relativePath: staged.data.relativePath,
+        sizeBytes: staged.data.sizeBytes,
+        sha256: staged.data.sha256,
+        importedAt: new Date(staged.data.verifiedAtMs).toISOString(),
+        stagingState: 'READY',
+        integrity: 'VERIFIED',
+        verifiedAt: new Date(staged.data.verifiedAtMs).toISOString(),
+        sourceContainerType: formatInfo.format,
+        installable: formatInfo.directlyInstallable,
+      });
+
+      const containerType =
+        formatInfo.format === 'APK' || formatInfo.format === 'APKS' || formatInfo.format === 'XAPK'
+          ? formatInfo.format
+          : 'UNKNOWN';
+
+      upsertProject({
+        id: projectId,
+        name: picked.data.displayName.replace(/\.(apk|apks|xapk|apkm)$/i, '') || picked.data.displayName,
+        packageNameHint: null,
+        versionName: null,
+        versionCode: null,
+        minSdkVersion: null,
+        targetSdkVersion: null,
+        appLabel: null,
+        containerType,
+        internalSourceCopyPath: staged.data.relativePath,
+        dexCount: 0,
+        nativeAbis: [],
+        splitCount: 0,
+        validationStatus: formatInfo.directlyInstallable ? 'VALID_WITH_WARNINGS' : 'UNVALIDATED',
+        warningsSummary: formatInfo.note,
+        projectState: 'IMPORTED',
+        analysisStatus: 'NOT_ANALYZED',
+        latestExtractionStatus: null,
+        latestExtractionVersion: 0,
+        fileMetadata: {
+          displayName: picked.data.displayName,
+          byteSize: staged.data.sizeBytes,
+          mimeType: picked.data.mimeType,
+          sha256Hex: staged.data.sha256,
+          sourceUriReference: 'android-saf-staged-copy',
+          importedAtEpochMs: staged.data.verifiedAtMs,
+          isReadOnlySource: true,
+        },
+        workspaceRelativePath: `projects/${projectId}`,
+        createdAtEpochMs: staged.data.verifiedAtMs,
+        lastOpenedAtEpochMs: staged.data.verifiedAtMs,
+      });
+      recordActivity(
+        'APK Staged Natively',
+        `Verified ${picked.data.displayName} (SHA-256 ${staged.data.sha256.slice(0, 12)}…) in app-private workspace.`,
+      );
+      showSnackbar('APK streamed, hashed, and verified in native workspace.');
+      selectProject(projectId);
+      navigate({ name: 'actual_preview', projectId });
+    } finally {
+      activeNativeOpRef.current = null;
+      setNativeStagingBusy(false);
+    }
   };
 
   const commitImportResult = (result: ApkImportResult) => {
@@ -236,12 +373,27 @@ export function ImportScreen() {
               >
                 <Upload className="h-4.5 w-4.5" /> Select APK / APKS / XAPK
               </button>
+              <button
+                type="button"
+                disabled={!nativeStageReady || nativeStagingBusy}
+                onClick={() => void handleNativeSafStage()}
+                className="w-full h-10 rounded-xl border border-outline-variant bg-surface text-xs font-semibold text-ink-primary flex items-center justify-center gap-2 hover:bg-surface-container disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <HardDrive className="h-4 w-4" />
+                {nativeStagingBusy
+                  ? 'Staging via Android SAF…'
+                  : nativeStageReady
+                    ? 'Import & Stage via Android SAF (Native Verified)'
+                    : 'Native SAF Staging Unavailable in Browser Mode'}
+              </button>
             </div>
 
             <div className="rounded-xl border border-outline-variant bg-surface-container p-4 flex flex-col gap-1.5">
               <SectionHeader title="Storage Strategy" icon={<HardDrive className="h-4 w-4" />} />
               <p className="text-xs text-ink-secondary">
-                Validated packages are stored inside an isolated IndexedDB origin sandbox. Your original file on disk is never modified.
+                {nativeStageReady
+                  ? 'Native Android host ready: SAF files stream into app-private rea_workspace/ with dual-pass SHA-256 verification and atomic journal recovery. Originals are never modified.'
+                  : 'Browser sandbox mode: validated packages are stored inside IndexedDB. Native rea_workspace/ staging and PackageInstaller paths require the Android APK runtime.'}
               </p>
             </div>
 

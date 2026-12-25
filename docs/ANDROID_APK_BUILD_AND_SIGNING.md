@@ -5,8 +5,8 @@
 REA is currently a React 19 + TypeScript + Vite application. This branch adds a Capacitor 9.1.1 Android shell around the existing built web application.
 
 - Android application ID: `com.aistudio.apkinspector.vkmqtr`
-- Web application version: `1.32.1`
-- Android version code: `39`
+- Web application version: `1.42.0`
+- Android version code: `49`
 - Minimum Android version from the Capacitor 9 platform line: Android 8 / API 26
 - Build output: APK (not an Android App Bundle)
 - Web assets are bundled locally in the APK; the app does not require a hosted web server to open its main UI.
@@ -43,20 +43,26 @@ cd android
 
 Expected output: `android/app/build/outputs/apk/debug/app-debug.apk`.
 
-## GitHub Actions build
+## GitHub Actions workflows (separated by safety tier)
 
-Workflow: `.github/workflows/android-apk.yml`.
+All workflows use the repository's single authoritative frozen lockfile (`bun.lock` via `bun install --frozen-lockfile`) and enforce `scripts/verify-release-policy.mjs`:
 
-It builds the web app, generates the Capacitor Android project, builds and verifies a debug APK, then uploads it as the `REA-debug-apk` workflow artifact.
+1. **CI (`.github/workflows/ci.yml`):** Runs on PRs and pushes (`main`, `release/**`, `android/**`) with `contents: read` only. Runs secret-material scan, typecheck, lint, tests, web build, and a **debug-only** Android APK build (`REA-debug-apk`, 14-day retention). Never touches production signing secrets or creates releases.
+2. **Signed Candidate (`.github/workflows/android-candidate.yml`):** Runs on prerelease tags (`v*-rc.*`, `v*-beta.*`, `v*-alpha.*`) or manual dispatch inside the protected `android-signing` environment. Builds and verifies a signed candidate APK, checks optional `vars.EXPECTED_CERT_SHA256`, writes `candidate-manifest.json` and SHA-256 checksum, cleans temporary signing files (`if: always()`), and uploads `REA-signed-candidate-apk` without creating a public release.
+3. **Public Release (`.github/workflows/android-apk.yml`):** Runs **only** on stable `vX.Y.Z` tag pushes (ignoring `v*-*`) or manual dispatch with `confirm_public_release: true` (default `false`). Validates tag matches `package.json` version, requires all four signing secrets inside `android-signing`, publishes inside `production-release`, re-verifies `sha256sum -c`, and **refuses to overwrite existing releases** (no `--clobber`).
 
-A signed release APK is built only when all four repository Actions secrets are present:
+Required repository Actions secrets for candidate/release signing:
 
 - `ANDROID_KEYSTORE_BASE64`
 - `ANDROID_KEYSTORE_PASSWORD`
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
 
-The workflow never creates a throwaway release key. If signing secrets are absent, it skips the release signing stage and still publishes the debug APK artifact.
+Optional repository variable for signer pinning:
+
+- `EXPECTED_CERT_SHA256` (64 hex chars; colons allowed) — fails the build if the APK signing certificate digest differs.
+
+The workflows never create a throwaway release key.
 
 ## Create the permanent release keystore
 
@@ -112,16 +118,15 @@ Download the signed release artifact from the successful workflow run. Verify th
 
 ## Release versioning
 
-The Android package dynamically reads `versionName` from `package.json` and `versionCode` from `src/core/security.ts` (currently `1.32.1` / `versionCode 39`). Every subsequent distributed Android update must increase `versionCode`. Keep the application ID unchanged.
+The Android package dynamically reads `versionName` from `package.json` and `versionCode` from `src/core/security.ts` (currently `1.42.0` / `versionCode 49`). Every subsequent distributed Android update must increase `versionCode`. Keep the application ID unchanged.
 
-## Publish to GitHub Releases automatically
+## Publish to GitHub Releases safely
 
-The `publish-release` job in `.github/workflows/android-apk.yml` automatically publishes `app-release.apk` and `app-release.apk.sha256` to **GitHub Releases** whenever you:
-- Push to `main` with the four Android signing secrets configured (defaults tag to `v<package.json version>`, e.g., `v1.32.1`),
-- Run the **Android APK** workflow manually in GitHub Actions (`publish_release` defaults to `true`), or
-- Push a `v*` tag (for example `git tag v1.0.0 && git push origin v1.0.0`).
+The `publish-release` job in `.github/workflows/android-apk.yml` publishes `app-release.apk`, `app-release.apk.sha256`, and `release-manifest.json` to **GitHub Releases** only when you:
+- Push a stable version tag matching `package.json` (for example `git tag v1.42.0 && git push origin v1.42.0`), or
+- Manually dispatch **Public Android Release** with `release_tag` set to `v<package.json version>` and `confirm_public_release` checked.
 
-If the signing secrets are missing on a `main` push, publishing is skipped safely; on a tag push or manual release run, it fails rather than publishing an unsigned/debug APK. Note that GitHub Mobile hides the **Releases** row until the first release is created.
+Pushing to `main` never publishes a public release. Existing releases are never overwritten; bump the version and tag a new release instead.
 
 ## Troubleshooting release signing
 

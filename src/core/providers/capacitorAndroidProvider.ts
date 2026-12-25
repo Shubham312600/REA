@@ -1,15 +1,32 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import type { NativeBridgeError } from '../nativeBridge';
 import { browserProvider } from './browserProvider';
+import {
+  createBrowserUnavailableHealth,
+  createBrowserUnavailableRegistry,
+  DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS,
+  probeAllNativePlugins,
+  probeSinglePlugin,
+  type PluginProbeFn,
+} from './pluginHealth';
 import type {
+  ActiveInstallSessionInfo,
+  CommitInstallSessionOptions,
+  InstallSessionStatusSnapshot,
   NativeCapabilityHandshake,
   NativeDiagnosticsSnapshot,
+  NativeJournalRecoveryResult,
+  NativeQuarantineEntry,
   PackageInstallCommitResult,
   PackageInstallVerification,
   PersistedUriGrant,
+  PluginHealthProbeResponse,
   ProviderResult,
+  ReaNativePluginId,
   ReaNativeProvider,
   SafPickResult,
+  StageDocumentRequest,
+  StageDocumentResult,
   VisibleInstalledApp,
   WorkspaceStorageSnapshot,
 } from './providerContracts';
@@ -42,12 +59,34 @@ interface ReaDocumentPickerNativePlugin {
 
 interface ReaWorkspaceNativePlugin {
   getStorageStatus(): Promise<WorkspaceStorageSnapshot>;
+  stageDocument(opts: StageDocumentRequest): Promise<StageDocumentResult>;
+  cancelStage(opts: { operationId: string }): Promise<{ cancellationRequested: boolean; operationId: string }>;
+  recoverWorkspaceJournal(): Promise<NativeJournalRecoveryResult>;
+  listQuarantineEntries(): Promise<{ entries: NativeQuarantineEntry[] }>;
+  deleteProjectScoped(opts: { projectId: string }): Promise<{ projectId: string; deleted: boolean }>;
 }
 
 interface ReaPackageInstallerNativePlugin {
+  openUnknownSourcesSettings(): Promise<{ opened: boolean }>;
   commitWorkspaceInstallSession(opts: {
     apkRelativePaths: string[];
+    projectId?: string;
+    expectedSha256s?: Record<string, string>;
   }): Promise<PackageInstallCommitResult>;
+  getInstallSessionStatus(opts: {
+    sessionId: number;
+  }): Promise<InstallSessionStatusSnapshot>;
+  launchPendingConfirmation(opts: {
+    sessionId: number;
+  }): Promise<{ sessionId: number; launched: boolean; reason?: string }>;
+  abandonInstallSession(opts: {
+    sessionId: number;
+  }): Promise<{ sessionId: number; abandoned: boolean; note?: string }>;
+  listActiveSessions(): Promise<{ sessions: ActiveInstallSessionInfo[] }>;
+  addListener?(
+    eventName: 'installStatus',
+    listenerFunc: (event: InstallSessionStatusSnapshot) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
   verifyInstalledPackage(opts: { packageName: string }): Promise<PackageInstallVerification>;
 }
 
@@ -60,6 +99,11 @@ interface ReaInstalledAppsNativePlugin {
 
 interface ReaDiagnosticsNativePlugin {
   getNativeDiagnosticsSnapshot(): Promise<NativeDiagnosticsSnapshot>;
+  checkHealth(): Promise<PluginHealthProbeResponse>;
+}
+
+interface HealthCheckableNativePlugin {
+  checkHealth(): Promise<PluginHealthProbeResponse>;
 }
 
 const DEFAULT_TIMEOUT_MS = 6000;
@@ -220,6 +264,30 @@ export const capacitorAndroidProvider: ReaNativeProvider = {
     }
   },
 
+  async checkPluginHealth(pluginId: ReaNativePluginId, timeoutMs = DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS) {
+    if (!isCapacitorAndroidRuntime()) {
+      return createBrowserUnavailableHealth(pluginId);
+    }
+    const probe: PluginProbeFn = () =>
+      registerPlugin<HealthCheckableNativePlugin>(pluginId).checkHealth();
+    return probeSinglePlugin(pluginId, probe, { timeoutMs });
+  },
+
+  async checkAllPluginHealth(timeoutMs = DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS) {
+    if (!isCapacitorAndroidRuntime()) {
+      return createBrowserUnavailableRegistry();
+    }
+    const probes: Record<ReaNativePluginId, PluginProbeFn> = {
+      ReaCapabilities: () => registerPlugin<HealthCheckableNativePlugin>('ReaCapabilities').checkHealth(),
+      ReaDocumentPicker: () => registerPlugin<HealthCheckableNativePlugin>('ReaDocumentPicker').checkHealth(),
+      ReaWorkspace: () => registerPlugin<HealthCheckableNativePlugin>('ReaWorkspace').checkHealth(),
+      ReaPackageInstaller: () => registerPlugin<HealthCheckableNativePlugin>('ReaPackageInstaller').checkHealth(),
+      ReaInstalledApps: () => registerPlugin<HealthCheckableNativePlugin>('ReaInstalledApps').checkHealth(),
+      ReaDiagnostics: () => registerPlugin<HealthCheckableNativePlugin>('ReaDiagnostics').checkHealth(),
+    };
+    return probeAllNativePlugins(probes, { timeoutMs });
+  },
+
   pickDocument(options = {}) {
     return invokeSafe('ReaDocumentPicker.pickDocument', () =>
       getPickerPlugin().pickDocument({
@@ -249,12 +317,114 @@ export const capacitorAndroidProvider: ReaNativeProvider = {
     );
   },
 
-  commitWorkspaceInstallSession(apkRelativePaths: string[]) {
+  stageDocument(request: StageDocumentRequest) {
+    return invokeSafe(
+      'ReaWorkspace.stageDocument',
+      () => getWorkspacePlugin().stageDocument(request),
+      120_000,
+    );
+  },
+
+  cancelStage(operationId: string) {
+    return invokeSafe('ReaWorkspace.cancelStage', () =>
+      getWorkspacePlugin().cancelStage({ operationId }),
+    );
+  },
+
+  recoverWorkspaceJournal() {
+    return invokeSafe('ReaWorkspace.recoverWorkspaceJournal', () =>
+      getWorkspacePlugin().recoverWorkspaceJournal(),
+    );
+  },
+
+  listQuarantineEntries() {
+    return invokeSafe('ReaWorkspace.listQuarantineEntries', async () => {
+      const res = await getWorkspacePlugin().listQuarantineEntries();
+      return Array.isArray(res.entries) ? res.entries : [];
+    });
+  },
+
+  deleteProjectScoped(projectId: string) {
+    return invokeSafe('ReaWorkspace.deleteProjectScoped', () =>
+      getWorkspacePlugin().deleteProjectScoped({ projectId }),
+    );
+  },
+
+  openUnknownSourcesSettings() {
+    return invokeSafe('ReaPackageInstaller.openUnknownSourcesSettings', () =>
+      getInstallerPlugin().openUnknownSourcesSettings(),
+    );
+  },
+
+  commitWorkspaceInstallSession(
+    apkRelativePaths: string[],
+    options?: CommitInstallSessionOptions,
+  ) {
     return invokeSafe(
       'ReaPackageInstaller.commitWorkspaceInstallSession',
-      () => getInstallerPlugin().commitWorkspaceInstallSession({ apkRelativePaths }),
+      () =>
+        getInstallerPlugin().commitWorkspaceInstallSession({
+          apkRelativePaths,
+          projectId: options?.projectId,
+          expectedSha256s: options?.expectedSha256s,
+        }),
       30_000,
     );
+  },
+
+  getInstallSessionStatus(sessionId: number) {
+    return invokeSafe('ReaPackageInstaller.getInstallSessionStatus', () =>
+      getInstallerPlugin().getInstallSessionStatus({ sessionId }),
+    );
+  },
+
+  launchPendingConfirmation(sessionId: number) {
+    return invokeSafe('ReaPackageInstaller.launchPendingConfirmation', () =>
+      getInstallerPlugin().launchPendingConfirmation({ sessionId }),
+    );
+  },
+
+  abandonInstallSession(sessionId: number) {
+    return invokeSafe('ReaPackageInstaller.abandonInstallSession', () =>
+      getInstallerPlugin().abandonInstallSession({ sessionId }),
+    );
+  },
+
+  listActiveInstallSessions() {
+    return invokeSafe('ReaPackageInstaller.listActiveSessions', async () => {
+      const res = await getInstallerPlugin().listActiveSessions();
+      return Array.isArray(res.sessions) ? res.sessions : [];
+    });
+  },
+
+  onInstallStatus(handler: (event: InstallSessionStatusSnapshot) => void) {
+    if (!isCapacitorAndroidRuntime()) {
+      return () => undefined;
+    }
+    let removed = false;
+    let handle: { remove: () => Promise<void> } | null = null;
+    const plugin = getInstallerPlugin();
+    if (typeof plugin.addListener === 'function') {
+      void plugin
+        .addListener('installStatus', (event) => {
+          if (!removed) handler(event);
+        })
+        .then((listenerHandle) => {
+          if (removed) {
+            void listenerHandle.remove();
+          } else {
+            handle = listenerHandle;
+          }
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      removed = true;
+      if (handle) {
+        void handle.remove();
+        handle = null;
+      }
+    };
   },
 
   verifyInstalledPackage(packageName: string) {

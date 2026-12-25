@@ -714,6 +714,15 @@ export type RuntimeEventCategory =
 
 export type RuntimeProvenance = 'OBSERVED' | 'SAMPLED' | 'UNAVAILABLE';
 
+export type EvidenceOrigin =
+  | 'DEVICE_COMPANION'
+  | 'IMPORTED_LOG'
+  | 'STATIC_ANALYSIS'
+  | 'REA_SELF_TEST'
+  | 'SYNTHETIC_FIXTURE';
+
+export type EvidenceConfidence = 'HIGH' | 'MEDIUM' | 'LOW';
+
 export type RuntimeDiagnosticFlag =
   | 'PRIVACY_REDACTED'
   | 'DROPPED_OVERFLOW_SUMMARY'
@@ -742,6 +751,12 @@ export interface RuntimeEvent {
   providerId: string;
   providerVersion: string;
   provenance: RuntimeProvenance;
+  evidenceOrigin?: EvidenceOrigin;
+  confidence?: EvidenceConfidence;
+  sourceLineNumber?: number | null;
+  sourceFileName?: string | null;
+  sourceFileHash?: string | null;
+  parserVersion?: string | null;
   droppedSincePrevious: number;
   diagnosticFlags: RuntimeDiagnosticFlag[];
   parentEventId?: string | null;

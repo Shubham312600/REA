@@ -142,4 +142,37 @@ class ReaDocumentPickerPlugin : Plugin() {
             call.reject("URI grant is already revoked or unavailable.", "URI_GRANT_REVOKED")
         }
     }
+
+    @PluginMethod
+    fun checkHealth(call: PluginCall) {
+        try {
+            val resolverAvailable = context.contentResolver != null
+            val supported = JSArray().apply {
+                put("pickDocument")
+                put("listPersistedGrants")
+                put("releasePersistedGrant")
+                put("checkHealth")
+            }
+            call.resolve(
+                JSObject().apply {
+                    put("pluginId", "ReaDocumentPicker")
+                    put("pluginVersion", "1.1.0")
+                    put("contractVersion", 1)
+                    put("state", if (resolverAvailable) "READY" else "ERROR")
+                    put(
+                        "safeMessage",
+                        if (resolverAvailable) {
+                            "SAF document picker plugin registered (no picker launched)."
+                        } else {
+                            "Android ContentResolver is unavailable."
+                        }
+                    )
+                    put("supportedOperations", supported)
+                    put("evidenceType", "OBSERVED_DEVICE")
+                }
+            )
+        } catch (err: Exception) {
+            call.reject("ReaDocumentPicker health check failed: ${err.javaClass.simpleName}", "HEALTH_CHECK_FAILED")
+        }
+    }
 }

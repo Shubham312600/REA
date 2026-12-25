@@ -55,6 +55,9 @@ const AdvancedToolsScreen = lazy(() =>
 const ApkCompareScreen = lazy(() =>
   import('./screens/ApkCompareScreen').then((m) => ({ default: m.ApkCompareScreen })),
 );
+const InstalledAppsScreen = lazy(() =>
+  import('./screens/InstalledAppsScreen').then((m) => ({ default: m.InstalledAppsScreen })),
+);
 
 type TopLevelTab = 'home' | 'projects' | 'workspace' | 'history' | 'settings';
 
@@ -91,6 +94,8 @@ function renderRoute(route: AppRoute) {
           rightProjectId={route.rightProjectId}
         />
       );
+    case 'installed_apps':
+      return <InstalledAppsScreen />;
     case 'decompiler':
       return <DecompilerScreen projectId={route.projectId} />;
     case 'explorer':

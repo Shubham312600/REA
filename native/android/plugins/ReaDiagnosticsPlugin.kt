@@ -50,4 +50,27 @@ class ReaDiagnosticsPlugin : Plugin() {
             call.reject("Native diagnostics snapshot failed: ${err.javaClass.simpleName}", "INTERNAL")
         }
     }
+
+    @PluginMethod
+    fun checkHealth(call: PluginCall) {
+        try {
+            val supported = com.getcapacitor.JSArray().apply {
+                put("getNativeDiagnosticsSnapshot")
+                put("checkHealth")
+            }
+            call.resolve(
+                JSObject().apply {
+                    put("pluginId", "ReaDiagnostics")
+                    put("pluginVersion", "1.1.0")
+                    put("contractVersion", 1)
+                    put("state", "READY")
+                    put("safeMessage", "Safe device and JVM memory diagnostics available (no secrets or system logcat collected).")
+                    put("supportedOperations", supported)
+                    put("evidenceType", "OBSERVED_DEVICE")
+                }
+            )
+        } catch (err: Exception) {
+            call.reject("ReaDiagnostics health check failed: ${err.javaClass.simpleName}", "HEALTH_CHECK_FAILED")
+        }
+    }
 }

@@ -138,4 +138,39 @@ class ReaInstalledAppsPlugin : Plugin() {
         context.startActivity(intent)
         call.resolve(JSObject().apply { put("requestedSystemPrompt", true) })
     }
+
+    @PluginMethod
+    fun checkHealth(call: PluginCall) {
+        try {
+            val pmAvailable = context.packageManager != null
+            val supported = JSArray().apply {
+                put("listVisibleApps")
+                put("openAppDetails")
+                put("launchApp")
+                put("requestUninstall")
+                put("checkHealth")
+            }
+            call.resolve(
+                JSObject().apply {
+                    put("pluginId", "ReaInstalledApps")
+                    put("pluginVersion", "1.1.0")
+                    put("contractVersion", 1)
+                    put("state", if (pmAvailable) "DEGRADED" else "UNAVAILABLE")
+                    put("reasonCode", if (pmAvailable) "PACKAGE_VISIBILITY_FILTERED" else "PACKAGE_MANAGER_UNAVAILABLE")
+                    put(
+                        "safeMessage",
+                        if (pmAvailable) {
+                            "Available with Android <queries> launcher visibility only (broad all-packages permission is intentionally not requested)."
+                        } else {
+                            "Android PackageManager is unavailable."
+                        }
+                    )
+                    put("supportedOperations", supported)
+                    put("evidenceType", "OBSERVED_DEVICE")
+                }
+            )
+        } catch (err: Exception) {
+            call.reject("ReaInstalledApps health check failed: ${err.javaClass.simpleName}", "HEALTH_CHECK_FAILED")
+        }
+    }
 }

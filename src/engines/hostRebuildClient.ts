@@ -448,3 +448,74 @@ export function createHostRebuildAdapter(
     },
   };
 }
+
+export type DownloadedArtifactVerification =
+  | { ok: true; actualSha256Hex: string; actualByteSize: number }
+  | {
+      ok: false;
+      code: 'EMPTY_ARTIFACT' | 'INVALID_EXPECTED_HASH' | 'SIZE_MISMATCH' | 'SHA256_MISMATCH';
+      message: string;
+      actualSha256Hex?: string;
+      actualByteSize: number;
+    };
+
+/**
+ * Independently verifies downloaded rebuilt APK bytes against the expected
+ * SHA-256 digest and byte size reported by the host rebuild service before
+ * finalizing locally. Rejects tampered, truncated, or empty outputs.
+ */
+export async function verifyDownloadedRebuildArtifact(
+  bytes: Uint8Array,
+  expected: Pick<RebuildArtifactMetadata, 'sha256Hex' | 'byteSize'>,
+): Promise<DownloadedArtifactVerification> {
+  if (!bytes || bytes.byteLength === 0) {
+    return {
+      ok: false,
+      code: 'EMPTY_ARTIFACT',
+      message: 'Downloaded rebuild artifact is empty.',
+      actualByteSize: 0,
+    };
+  }
+  const expectedHash = String(expected.sha256Hex ?? '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(expectedHash)) {
+    return {
+      ok: false,
+      code: 'INVALID_EXPECTED_HASH',
+      message: 'Expected SHA-256 digest from rebuild host is missing or malformed.',
+      actualByteSize: bytes.byteLength,
+    };
+  }
+  if (bytes.byteLength !== expected.byteSize) {
+    return {
+      ok: false,
+      code: 'SIZE_MISMATCH',
+      message: `Downloaded artifact size (${bytes.byteLength} bytes) does not match expected size (${expected.byteSize} bytes).`,
+      actualByteSize: bytes.byteLength,
+    };
+  }
+  const digestInput =
+    bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? (bytes.buffer as ArrayBuffer)
+      : bytes.slice().buffer;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', digestInput);
+  const actualSha256Hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+  if (actualSha256Hex !== expectedHash) {
+    return {
+      ok: false,
+      code: 'SHA256_MISMATCH',
+      message: 'Downloaded artifact SHA-256 does not match the expected rebuild digest (possible tampering or corruption).',
+      actualSha256Hex,
+      actualByteSize: bytes.byteLength,
+    };
+  }
+
+  return {
+    ok: true,
+    actualSha256Hex,
+    actualByteSize: bytes.byteLength,
+  };
+}
+

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cpu,
   Download,
   FlaskConical,
   HardDrive,
@@ -16,6 +17,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { LogLevel, TestingLabCaseResult, TestingLabRunReport } from '../core/models';
+import {
+  REA_NATIVE_PLUGIN_IDS,
+  summarizePluginHealth,
+  type CapabilityState,
+  type ReaNativePluginId,
+} from '../core/providers';
 import { inspectCapabilities } from '../core/capabilities';
 import { downloadTextFile, formatByteSize, formatTimeMs } from '../core/format';
 import { APP_BUILD_INFO } from '../core/security';
@@ -34,7 +41,7 @@ import {
   SubScreenTopBar,
 } from '../components/WorkstationUI';
 
-type DiagnosticsTab = 'LOGS' | 'TESTING_LAB' | 'STORAGE';
+type DiagnosticsTab = 'LOGS' | 'TESTING_LAB' | 'STORAGE' | 'NATIVE_PLUGINS';
 
 const DIAGNOSTICS_TABS: readonly {
   id: DiagnosticsTab;
@@ -42,9 +49,27 @@ const DIAGNOSTICS_TABS: readonly {
   icon: typeof Terminal;
 }[] = [
   { id: 'LOGS', label: 'Logs & Crash', icon: Terminal },
+  { id: 'NATIVE_PLUGINS', label: 'Native Plugins', icon: Cpu },
   { id: 'TESTING_LAB', label: 'Testing Lab', icon: FlaskConical },
   { id: 'STORAGE', label: 'Storage & Cache', icon: HardDrive },
 ];
+
+function pluginStateTone(state: CapabilityState): 'ready' | 'caution' | 'error' | 'info' | 'secondary' {
+  switch (state) {
+    case 'READY':
+      return 'ready';
+    case 'DEGRADED':
+    case 'PERMISSION_REQUIRED':
+      return 'caution';
+    case 'CHECKING':
+      return 'info';
+    case 'ERROR':
+    case 'UNAVAILABLE':
+      return 'error';
+    case 'UNSUPPORTED_PLATFORM':
+      return 'secondary';
+  }
+}
 
 const LEVEL_FILTERS: ('ALL' | LogLevel)[] = ['ALL', 'DEBUG', 'INFO', 'WARN', 'ERROR'];
 const LAB_FILTERS: ('ALL' | 'PASS' | 'FAIL')[] = ['ALL', 'PASS', 'FAIL'];
@@ -82,6 +107,10 @@ export function DiagnosticsScreen({
     appendLog,
     clearLogs,
     showSnackbar,
+    pluginHealth,
+    pluginHealthChecking,
+    refreshPluginHealth,
+    retryPluginHealth,
   } = useAppState();
 
   const [activeTab, setActiveTab] = useState<DiagnosticsTab>(initialTab);
@@ -97,11 +126,27 @@ export function DiagnosticsScreen({
   const [labFilter, setLabFilter] = useState<'ALL' | 'PASS' | 'FAIL'>('ALL');
   const [expandedTestIds, setExpandedTestIds] = useState<Record<string, boolean>>({});
 
+  const [retryingPluginId, setRetryingPluginId] = useState<ReaNativePluginId | null>(null);
+
   useEffect(() => {
     if (activeTab === 'STORAGE') {
       void refreshStorage();
+    } else if (activeTab === 'NATIVE_PLUGINS') {
+      void refreshPluginHealth({ force: false });
     }
-  }, [activeTab, refreshStorage]);
+  }, [activeTab, refreshStorage, refreshPluginHealth]);
+
+  const pluginSummary = useMemo(() => summarizePluginHealth(pluginHealth), [pluginHealth]);
+
+  const handleRetryPlugin = async (pluginId: ReaNativePluginId) => {
+    setRetryingPluginId(pluginId);
+    try {
+      await retryPluginHealth(pluginId);
+      showSnackbar(`Rechecked ${pluginId}.`);
+    } finally {
+      setRetryingPluginId(null);
+    }
+  };
 
   const filteredLogs = useMemo(
     () => (levelFilter === 'ALL' ? logs : logs.filter((l) => l.level === levelFilter)),
@@ -418,6 +463,121 @@ export function DiagnosticsScreen({
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {/* NATIVE PLUGINS TAB */}
+        {activeTab === 'NATIVE_PLUGINS' && (
+          <div
+            role="tabpanel"
+            id="diag-panel-NATIVE_PLUGINS"
+            aria-labelledby="diag-tab-NATIVE_PLUGINS"
+            className="flex flex-col gap-3.5"
+          >
+            <div className="rounded-xl border border-caution/40 bg-caution-container/25 p-3.5 flex items-start gap-2.5 text-xs text-caution">
+              <Info className="h-4 w-4 shrink-0 mt-0.5" />
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-semibold">
+                    {pluginHealth?.activeEngine === 'NATIVE_ANDROID_HOST'
+                      ? 'Independent Native Android Plugin Probes'
+                      : 'Browser Sandbox Mode — Native Plugins Unavailable'}
+                  </span>
+                  <StatusChip
+                    label={pluginHealth?.activeEngine ?? 'CHECKING'}
+                    tone={pluginHealth?.activeEngine === 'NATIVE_ANDROID_HOST' ? 'ready' : 'secondary'}
+                  />
+                </div>
+                <p className="text-ink-primary/90 leading-relaxed">
+                  Each Capacitor plugin is checked independently with its own read-only{' '}
+                  <code className="font-mono-code">checkHealth()</code> probe and timeout. A generic host
+                  handshake never marks unprobed plugins as ready.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono-code text-ink-secondary">
+                <span>READY: {pluginSummary.ready}</span>
+                <span>DEGRADED: {pluginSummary.degraded}</span>
+                <span>PERM: {pluginSummary.permissionRequired}</span>
+                <span>UNAVAILABLE: {pluginSummary.unavailable}</span>
+                <span>ERROR: {pluginSummary.error}</span>
+              </div>
+              <button
+                type="button"
+                disabled={pluginHealthChecking}
+                onClick={() => void refreshPluginHealth({ force: true })}
+                className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${pluginHealthChecking ? 'animate-spin' : ''}`} />
+                {pluginHealthChecking ? 'Checking…' : 'Refresh All'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {REA_NATIVE_PLUGIN_IDS.map((pluginId) => {
+                const health = pluginHealth?.plugins[pluginId];
+                const state: CapabilityState = health?.state ?? 'CHECKING';
+                const isRetrying = retryingPluginId === pluginId;
+                return (
+                  <div
+                    key={pluginId}
+                    className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-mono-code text-xs font-semibold text-ink-primary truncate">
+                          {pluginId}
+                        </div>
+                        <div className="text-[10px] font-mono-code text-ink-secondary">
+                          {health?.pluginVersion ? `v${health.pluginVersion}` : 'version n/a'}
+                          {health?.contractVersion ? ` • contract v${health.contractVersion}` : ''}
+                          {health?.durationMs !== null && health?.durationMs !== undefined
+                            ? ` • ${health.durationMs}ms`
+                            : ''}
+                        </div>
+                      </div>
+                      <StatusChip label={state} tone={pluginStateTone(state)} />
+                    </div>
+                    <p className="text-xs text-ink-secondary leading-relaxed">
+                      {health?.safeMessage ?? 'Waiting for initial plugin health probe.'}
+                    </p>
+                    {health?.reasonCode && (
+                      <div className="text-[10px] font-mono-code text-caution">
+                        reason={health.reasonCode}
+                      </div>
+                    )}
+                    {health && health.supportedOperations.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {health.supportedOperations.map((op) => (
+                          <span
+                            key={op}
+                            className="px-1.5 py-0.5 rounded bg-surface-container text-[10px] font-mono-code text-ink-secondary"
+                          >
+                            {op}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-outline-variant/50 mt-auto">
+                      <span className="text-[10px] font-mono-code text-ink-secondary truncate">
+                        {health?.checkedAtEpochMs ? formatTimeMs(health.checkedAtEpochMs) : 'Not checked'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isRetrying || pluginHealthChecking}
+                        onClick={() => void handleRetryPlugin(pluginId)}
+                        className="h-8 px-2.5 rounded-lg border border-outline-variant text-[11px] font-medium text-ink-primary hover:bg-surface-container disabled:opacity-45 flex items-center gap-1"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${isRetrying ? 'animate-spin' : ''}`} />
+                        Retry
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 

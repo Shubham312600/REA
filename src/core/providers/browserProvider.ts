@@ -1,6 +1,11 @@
+import {
+  createBrowserUnavailableHealth,
+  createBrowserUnavailableRegistry,
+} from './pluginHealth';
 import type {
   NativeCapabilityHandshake,
   ProviderResult,
+  ReaNativePluginId,
   ReaNativeProvider,
 } from './providerContracts';
 
@@ -42,6 +47,14 @@ export const browserProvider: ReaNativeProvider = {
     };
   },
 
+  async checkPluginHealth(pluginId: ReaNativePluginId) {
+    return createBrowserUnavailableHealth(pluginId);
+  },
+
+  async checkAllPluginHealth() {
+    return createBrowserUnavailableRegistry();
+  },
+
   async pickDocument() {
     return unavailable('Native SAF document picker is unavailable in browser mode. Use the standard web file picker.');
   },
@@ -58,8 +71,48 @@ export const browserProvider: ReaNativeProvider = {
     return unavailable('Native app-private StatFs workspace inspection is unavailable in browser mode.');
   },
 
+  async stageDocument() {
+    return unavailable('Native SAF streaming staging into rea_workspace is unavailable in browser mode.');
+  },
+
+  async cancelStage() {
+    return unavailable('Native staging cancellation is unavailable in browser mode.');
+  },
+
+  async recoverWorkspaceJournal() {
+    return unavailable('Native workspace journal recovery is unavailable in browser mode.');
+  },
+
+  async listQuarantineEntries() {
+    return unavailable('Native workspace quarantine inspection is unavailable in browser mode.');
+  },
+
+  async deleteProjectScoped() {
+    return unavailable('Native scoped project deletion is unavailable in browser mode.');
+  },
+
+  async openUnknownSourcesSettings() {
+    return unavailable('Android unknown-sources install settings are unavailable inside a web browser sandbox.');
+  },
+
   async commitWorkspaceInstallSession() {
     return unavailable('Android PackageInstaller sessions are unavailable inside a web browser sandbox.');
+  },
+
+  async getInstallSessionStatus() {
+    return unavailable('Android PackageInstaller session status queries are unavailable inside a web browser sandbox.');
+  },
+
+  async launchPendingConfirmation() {
+    return unavailable('Android PackageInstaller confirmation dialogs are unavailable inside a web browser sandbox.');
+  },
+
+  async abandonInstallSession() {
+    return unavailable('Android PackageInstaller session cancellation is unavailable inside a web browser sandbox.');
+  },
+
+  async listActiveInstallSessions() {
+    return unavailable('Android PackageInstaller session listing is unavailable inside a web browser sandbox.');
   },
 
   async verifyInstalledPackage() {

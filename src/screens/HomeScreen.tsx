@@ -127,20 +127,27 @@ export function HomeScreen() {
         />
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-3 gap-2.5">
         <button
           type="button"
           onClick={() => navigate({ name: 'projects' })}
-          className="h-12 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-2 hover:opacity-90 transition-opacity"
+          className="min-h-14 sm:min-h-12 rounded-xl bg-primary-container text-on-primary-container text-[11px] sm:text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 hover:opacity-90 transition-opacity px-1.5 py-2 leading-tight text-center"
         >
-          <FolderOpen className="h-4 w-4" /> Browse Projects
+          <FolderOpen className="h-4 w-4 shrink-0" /> <span>Projects</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate({ name: 'installed_apps' })}
+          className="min-h-14 sm:min-h-12 rounded-xl bg-primary-container text-on-primary-container text-[11px] sm:text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 hover:opacity-90 transition-opacity px-1.5 py-2 leading-tight text-center"
+        >
+          <Smartphone className="h-4 w-4 shrink-0" /> <span>Installed Apps</span>
         </button>
         <button
           type="button"
           onClick={() => navigate({ name: 'history' })}
-          className="h-12 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-2 hover:opacity-90 transition-opacity"
+          className="min-h-14 sm:min-h-12 rounded-xl bg-primary-container text-on-primary-container text-[11px] sm:text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 hover:opacity-90 transition-opacity px-1.5 py-2 leading-tight text-center"
         >
-          <History className="h-4 w-4" /> View History
+          <History className="h-4 w-4 shrink-0" /> <span>History</span>
         </button>
       </div>
 

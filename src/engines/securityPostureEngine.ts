@@ -657,15 +657,126 @@ export function buildCombinedSecurityAnalysis(params: {
   };
 }
 
+function escapeCsvCell(raw: string): string {
+  const redacted = redact(String(raw ?? ''));
+  const neutralized = /^[=+\-@\t\r]/.test(redacted) ? `'${redacted}` : redacted;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
+function escapeHtml(raw: string): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /**
- * Exports static security findings as redacted JSON, Markdown, or SARIF 2.1.0.
+ * Exports static security findings as a redacted, formula-injection-safe CSV table.
+ */
+export function exportSecurityReportCsv(analysis: StaticSecurityAnalysisResult): string {
+  const header = [
+    'ruleId',
+    'ruleVersion',
+    'severity',
+    'confidence',
+    'suppressed',
+    'affectedComponent',
+    'title',
+    'explanation',
+    'artifactPath',
+    'remediation',
+  ].join(',');
+
+  const rows = analysis.findings.map((f) =>
+    [
+      escapeCsvCell(f.ruleId),
+      escapeCsvCell(f.ruleVersion),
+      escapeCsvCell(f.severity),
+      escapeCsvCell(f.confidence),
+      escapeCsvCell(f.suppressed ? 'true' : 'false'),
+      escapeCsvCell(f.affectedComponent),
+      escapeCsvCell(f.title),
+      escapeCsvCell(f.explanation),
+      escapeCsvCell(f.evidence[0]?.artifactPath ?? ''),
+      escapeCsvCell(f.remediation),
+    ].join(','),
+  );
+  return [header, ...rows].join('\n');
+}
+
+/**
+ * Exports static security findings as a self-contained, zero-script, strictly escaped HTML report.
+ */
+export function exportSecurityReportHtml(
+  analysis: StaticSecurityAnalysisResult,
+  options: { sourceSha256?: string | null; parserVersion?: string } = {},
+): string {
+  const sanitizedFindings = analysis.findings.map((f) => ({
+    ...f,
+    explanation: redact(f.explanation),
+    evidence: f.evidence.map((e) => ({ ...e, snippet: redact(e.snippet) })),
+  }));
+  const summary = summarizeSecurityPosture(sanitizedFindings, analysis.missingEvidence);
+  const generatedIso = new Date(analysis.analyzedAtEpochMs).toISOString();
+
+  const rowsHtml =
+    sanitizedFindings.length === 0
+      ? '<tr><td colspan="5">No static indicators matched the loaded artifacts.</td></tr>'
+      : sanitizedFindings
+          .map(
+            (f) =>
+              `<tr>` +
+              `<td><code>${escapeHtml(f.ruleId)}</code> v${escapeHtml(f.ruleVersion)}</td>` +
+              `<td>${escapeHtml(f.severity)} / ${escapeHtml(f.confidence)}${f.suppressed ? ' [SUPPRESSED]' : ''}</td>` +
+              `<td><code>${escapeHtml(f.affectedComponent)}</code></td>` +
+              `<td><strong>${escapeHtml(f.title)}</strong><br/>${escapeHtml(f.explanation)}</td>` +
+              `<td>${escapeHtml(f.remediation)}</td>` +
+              `</tr>`,
+          )
+          .join('\n');
+
+  const gapsHtml =
+    analysis.missingEvidence.length === 0
+      ? ''
+      : `<section><h2>Missing Evidence</h2><ul>${analysis.missingEvidence
+          .map((g) => `<li>${escapeHtml(g)}</li>`)
+          .join('')}</ul></section>`;
+
+  return [
+    '<!doctype html>',
+    '<html lang="en"><head><meta charset="utf-8"/>',
+    '<title>REA Static Security Posture Report</title>',
+    '<style>body{font-family:system-ui,sans-serif;margin:2rem;color:#111;background:#fff}table{border-collapse:collapse;width:100%;margin-top:1rem}th,td{border:1px solid #d1d5db;padding:.5rem;text-align:left;vertical-align:top;font-size:.875rem}th{background:#f3f4f6}code{background:#f3f4f6;padding:.1rem .25rem;border-radius:3px}.caveat{background:#fef3c7;border:1px solid #f59e0b;padding:.75rem;border-radius:6px}</style>',
+    '</head><body>',
+    '<h1>REA Static Security Posture Report</h1>',
+    `<p class="caveat">${escapeHtml(analysis.caveat)}</p>`,
+    `<p><strong>REA Version:</strong> ${escapeHtml(APP_BUILD_INFO.versionName)} • <strong>Parser:</strong> ${escapeHtml(options.parserVersion ?? 'static-v1')} • <strong>Generated:</strong> ${escapeHtml(generatedIso)}${options.sourceSha256 ? ` • <strong>Source SHA-256:</strong> <code>${escapeHtml(options.sourceSha256)}</code>` : ''}</p>`,
+    `<p><strong>Active:</strong> ${summary.totalActive} • <strong>Suppressed:</strong> ${summary.totalSuppressed} • <strong>HIGH:</strong> ${summary.bySeverity.HIGH} • <strong>MEDIUM:</strong> ${summary.bySeverity.MEDIUM} • <strong>LOW:</strong> ${summary.bySeverity.LOW} • <strong>Missing Evidence:</strong> ${summary.missingEvidenceCount}</p>`,
+    gapsHtml,
+    '<table><thead><tr><th>Rule</th><th>Severity / Confidence</th><th>Component</th><th>Finding</th><th>Remediation</th></tr></thead><tbody>',
+    rowsHtml,
+    '</tbody></table>',
+    '</body></html>',
+  ].join('\n');
+}
+
+/**
+ * Exports static security findings as redacted JSON, Markdown, SARIF 2.1.0, CSV, or HTML.
  */
 export function exportSecurityReport(
   analysis: StaticSecurityAnalysisResult,
-  format: 'json' | 'markdown' | 'sarif',
+  format: 'json' | 'markdown' | 'sarif' | 'csv' | 'html',
 ): string {
   if (format === 'sarif') {
     return exportSecurityReportSarif(analysis);
+  }
+  if (format === 'csv') {
+    return exportSecurityReportCsv(analysis);
+  }
+  if (format === 'html') {
+    return exportSecurityReportHtml(analysis);
   }
 
   const sanitizedFindings = analysis.findings.map((f) => ({

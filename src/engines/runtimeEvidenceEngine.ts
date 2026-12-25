@@ -1,9 +1,27 @@
 import type {
+  EvidenceOrigin,
   RuntimeDiagnosticFlag,
   RuntimeEvent,
   RuntimeEventCategory,
 } from '../core/models';
 import { sanitizeRuntimeDetail } from '../core/logger';
+import {
+  createAnalysisLimits,
+  createDeadlineGuard,
+  sliceBoundedLogLines,
+  type AnalysisLimits,
+} from '../core/analysisLimits';
+
+export const RUNTIME_LOG_PARSER_VERSION = '1.2.0';
+export const MAX_MALFORMED_SAMPLES = 5;
+
+export async function computeTextSha256Hex(rawText: string): Promise<string> {
+  const bytes = new TextEncoder().encode(rawText);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 export interface BoundedBufferSnapshot {
   events: RuntimeEvent[];
@@ -109,14 +127,27 @@ export function createBoundedEventBuffer(maxCapacity = 500) {
   };
 }
 
+export interface MalformedLogLineRef {
+  lineNumber: number;
+  preview: string;
+}
+
+export type DetectedLogFormat = 'LOGCAT_THREADTIME' | 'JSONL' | 'MIXED' | 'UNKNOWN';
+
 export interface ImportedRuntimeLogResult {
   events: RuntimeEvent[];
   parsedCount: number;
+  ignoredCount: number;
   malformedCount: number;
   droppedCount: number;
   redactedCount: number;
   cancelled: boolean;
   warnings: string[];
+  detectedFormat: DetectedLogFormat;
+  parserVersion: string;
+  sourceFileName: string | null;
+  sourceFileHash: string | null;
+  malformedSamples: MalformedLogLineRef[];
 }
 
 const VALID_CATEGORIES = new Set<RuntimeEventCategory>([
@@ -167,44 +198,126 @@ export function parseImportedRuntimeLog(
     maxEvents?: number;
     signal?: AbortSignal;
     referenceYear?: number;
+    sourceFileName?: string | null;
+    sourceFileHash?: string | null;
+    evidenceOrigin?: EvidenceOrigin;
+    limits?: Pick<AnalysisLimits, 'maxLogLines' | 'maxLogLineLength' | 'maxParserTimeMs'>;
   },
 ): ImportedRuntimeLogResult {
+  const analysisLimits = options.limits ?? createAnalysisLimits('STANDARD');
   const maxEvents = options.maxEvents ?? 500;
   const year = options.referenceYear ?? new Date().getUTCFullYear();
+  const origin: EvidenceOrigin = options.evidenceOrigin ?? 'IMPORTED_LOG';
+  const sourceFileName = options.sourceFileName ?? null;
+  const sourceFileHash = options.sourceFileHash ?? null;
   const buffer = createBoundedEventBuffer(maxEvents);
   const warnings: string[] = [];
+  const malformedSamples: MalformedLogLineRef[] = [];
   let parsedCount = 0;
+  let ignoredCount = 0;
   let malformedCount = 0;
+  let sawJsonl = false;
+  let sawLogcat = false;
+
+  const recordMalformed = (lineNumber: number, rawLine: string) => {
+    malformedCount++;
+    if (malformedSamples.length < MAX_MALFORMED_SAMPLES) {
+      malformedSamples.push({
+        lineNumber,
+        preview: sanitizeRuntimeDetail(rawLine.slice(0, 140)).text,
+      });
+    }
+  };
+
+  const resolveFormat = (): DetectedLogFormat => {
+    if (sawJsonl && sawLogcat) return 'MIXED';
+    if (sawJsonl) return 'JSONL';
+    if (sawLogcat) return 'LOGCAT_THREADTIME';
+    return 'UNKNOWN';
+  };
 
   if (options.signal?.aborted) {
     return {
       events: [],
       parsedCount: 0,
+      ignoredCount: 0,
       malformedCount: 0,
       droppedCount: 0,
       redactedCount: 0,
       cancelled: true,
       warnings: ['Import cancelled before reading log lines.'],
+      detectedFormat: 'UNKNOWN',
+      parserVersion: RUNTIME_LOG_PARSER_VERSION,
+      sourceFileName,
+      sourceFileHash,
+      malformedSamples: [],
     };
   }
 
-  const lines = rawText.split(/\r?\n/);
+  const deadline = createDeadlineGuard(analysisLimits.maxParserTimeMs, options.signal);
+  const sliced = sliceBoundedLogLines(rawText, analysisLimits, options.signal);
+  if (sliced.cancelled) {
+    return {
+      events: [],
+      parsedCount: 0,
+      ignoredCount: 0,
+      malformedCount: 0,
+      droppedCount: 0,
+      redactedCount: 0,
+      cancelled: true,
+      warnings: [...warnings, 'Import cancelled while slicing log lines.'],
+      detectedFormat: 'UNKNOWN',
+      parserVersion: RUNTIME_LOG_PARSER_VERSION,
+      sourceFileName,
+      sourceFileHash,
+      malformedSamples: [],
+    };
+  }
+  if (sliced.truncatedLineCount > 0) {
+    warnings.push(
+      `${sliced.truncatedLineCount} oversized log line(s) exceeded ${analysisLimits.maxLogLineLength} chars and were truncated safely.`,
+    );
+  }
+  if (sliced.droppedExcessLines > 0) {
+    warnings.push(
+      `${sliced.droppedExcessLines} excess line(s) exceeded the ${analysisLimits.maxLogLines.toLocaleString()}-line safety cap and were skipped.`,
+    );
+  }
+
+  const lines = sliced.lines;
   for (let i = 0; i < lines.length; i++) {
-    if ((i & 63) === 0 && options.signal?.aborted) {
-      const snap = buffer.snapshot();
-      return {
-        events: snap.events,
-        parsedCount,
-        malformedCount,
-        droppedCount: snap.droppedCount,
-        redactedCount: snap.redactedCount,
-        cancelled: true,
-        warnings: [...warnings, `Cancelled at line ${i + 1} of ${lines.length}.`],
-      };
+    if ((i & 63) === 0) {
+      const check = deadline.check();
+      if (!check.ok) {
+        const snap = buffer.snapshot();
+        return {
+          events: snap.events,
+          parsedCount,
+          ignoredCount,
+          malformedCount,
+          droppedCount: snap.droppedCount,
+          redactedCount: snap.redactedCount,
+          cancelled: check.code === 'OPERATION_CANCELLED',
+          warnings: [
+            ...warnings,
+            check.code === 'OPERATION_CANCELLED'
+              ? `Cancelled at line ${i + 1} of ${lines.length}.`
+              : check.userMessage,
+          ],
+          detectedFormat: resolveFormat(),
+          parserVersion: RUNTIME_LOG_PARSER_VERSION,
+          sourceFileName,
+          sourceFileHash,
+          malformedSamples,
+        };
+      }
     }
 
     const line = lines[i].trim();
-    if (!line || line.startsWith('--------- beginning of')) continue;
+    if (!line || line.startsWith('--------- beginning of')) {
+      ignoredCount++;
+      continue;
+    }
 
     // 1) Try structured JSONL probe line
     if (line.startsWith('{')) {
@@ -248,17 +361,24 @@ export function parseImportedRuntimeLog(
           exceptionType: typeof obj.exceptionType === 'string' ? obj.exceptionType : null,
           sanitizedDetail: detail,
           providerId: 'user_imported_jsonl',
-          providerVersion: '1.0',
+          providerVersion: RUNTIME_LOG_PARSER_VERSION,
           provenance: 'OBSERVED',
+          evidenceOrigin: origin,
+          confidence: 'MEDIUM',
+          sourceLineNumber: i + 1,
+          sourceFileName,
+          sourceFileHash,
+          parserVersion: RUNTIME_LOG_PARSER_VERSION,
           droppedSincePrevious: 0,
           diagnosticFlags: [],
           parentEventId: typeof obj.parentEventId === 'string' ? obj.parentEventId : null,
         };
         buffer.push(ev);
         parsedCount++;
+        sawJsonl = true;
         continue;
       } catch {
-        malformedCount++;
+        recordMalformed(i + 1, line);
         continue;
       }
     }
@@ -286,23 +406,30 @@ export function parseImportedRuntimeLog(
         exceptionType,
         sanitizedDetail: msg,
         providerId: 'user_imported_logcat',
-        providerVersion: '1.0',
+        providerVersion: RUNTIME_LOG_PARSER_VERSION,
         provenance: 'OBSERVED',
+        evidenceOrigin: origin,
+        confidence: 'MEDIUM',
+        sourceLineNumber: i + 1,
+        sourceFileName,
+        sourceFileHash,
+        parserVersion: RUNTIME_LOG_PARSER_VERSION,
         droppedSincePrevious: 0,
         diagnosticFlags: [],
         processName: `pid:${pid}`,
       };
       buffer.push(ev);
       parsedCount++;
+      sawLogcat = true;
       continue;
     }
 
-    malformedCount++;
+    recordMalformed(i + 1, line);
   }
 
   const snap = buffer.snapshot();
   if (malformedCount > 0) {
-    warnings.push(`${malformedCount} unrecognized or malformed line(s) skipped safely.`);
+    warnings.push(`${malformedCount} unrecognized or malformed line(s) recorded and skipped safely.`);
   }
   if (snap.droppedCount > 0) {
     warnings.push(`${snap.droppedCount} older event(s) evicted to enforce ${maxEvents}-event buffer cap.`);
@@ -314,11 +441,17 @@ export function parseImportedRuntimeLog(
   return {
     events: snap.events,
     parsedCount,
+    ignoredCount,
     malformedCount,
     droppedCount: snap.droppedCount,
     redactedCount: snap.redactedCount,
     cancelled: false,
     warnings,
+    detectedFormat: resolveFormat(),
+    parserVersion: RUNTIME_LOG_PARSER_VERSION,
+    sourceFileName,
+    sourceFileHash,
+    malformedSamples,
   };
 }
 

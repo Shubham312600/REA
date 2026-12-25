@@ -12,10 +12,12 @@ import {
   ShieldCheck,
   Square,
   Trash2,
+  Upload,
   X,
   Zap,
 } from 'lucide-react';
 import type {
+  EvidenceOrigin,
   RuntimeEvent,
   RuntimeEventCategory,
   RuntimeProvenance,
@@ -25,6 +27,18 @@ import type {
 import { downloadTextFile, formatTimeMs } from '../core/format';
 import { sanitizeRuntimeDetail } from '../core/logger';
 import { localStore } from '../core/storage';
+import {
+  computeTextSha256Hex,
+  parseImportedRuntimeLog,
+  type ImportedRuntimeLogResult,
+} from '../engines/runtimeEvidenceEngine';
+import {
+  countEventsByOrigin,
+  EVIDENCE_ORIGIN_META,
+  isLiveProviderConnected,
+  NO_LIVE_PROVIDER_MESSAGE,
+  resolveEventOrigin,
+} from '../features/runtime/evidenceProvenance';
 import { useAppState } from '../state/AppStateContext';
 import {
   ConfirmDialog,
@@ -36,6 +50,7 @@ import {
 } from '../components/WorkstationUI';
 
 const QUEUE_CAPACITY = 256;
+const MAX_LOG_IMPORT_BYTES = 5 * 1024 * 1024;
 const PROVIDER_ID = 'sandbox-self-test-demo';
 const PROVIDER_NAME = 'Sandbox Self-Test Demo (Not Target APK)';
 const PROVIDER_VERSION = '1.0.0-web';
@@ -44,7 +59,7 @@ interface CapabilityMatrixRow {
   category: RuntimeEventCategory;
   label: string;
   externalApk: RuntimeProvenance;
-  selfTest: RuntimeProvenance;
+  selfTestOrigin: EvidenceOrigin;
   note: string;
 }
 
@@ -53,49 +68,49 @@ const CAPABILITY_MATRIX: CapabilityMatrixRow[] = [
     category: 'SESSION_LIFECYCLE',
     label: 'Session Lifecycle',
     externalApk: 'UNAVAILABLE',
-    selfTest: 'OBSERVED',
-    note: 'Real session start, pause, resume, and stop transitions.',
+    selfTestOrigin: 'REA_SELF_TEST',
+    note: 'REA tests its own browser session lifecycle, never your imported APK.',
   },
   {
     category: 'UI_CALLBACK',
     label: 'UI Callbacks & Timing',
     externalApk: 'UNAVAILABLE',
-    selfTest: 'OBSERVED',
-    note: 'Self-test button and interaction callbacks measured with performance.now().',
+    selfTestOrigin: 'REA_SELF_TEST',
+    note: 'Local self-test button callbacks only — not target APK UI events.',
   },
   {
     category: 'METHOD_TRACE',
     label: 'Method Tracing',
     externalApk: 'UNAVAILABLE',
-    selfTest: 'SAMPLED',
-    note: 'Release APK method hooking is prohibited without root/instrumentation.',
+    selfTestOrigin: 'REA_SELF_TEST',
+    note: 'Release APK method hooking is prohibited without root/authorized companion.',
   },
   {
     category: 'EXCEPTION',
     label: 'Caught Exceptions',
     externalApk: 'UNAVAILABLE',
-    selfTest: 'OBSERVED',
-    note: 'Captured exception type and redacted diagnostic context.',
+    selfTestOrigin: 'REA_SELF_TEST',
+    note: 'Controlled self-test exception in browser sandbox; imported logs use IMPORTED LOG.',
   },
   {
     category: 'NETWORK_METADATA',
     label: 'Network Metadata',
     externalApk: 'UNAVAILABLE',
-    selfTest: 'OBSERVED',
-    note: 'Query strings, Bearer tokens, and JWTs automatically scrubbed.',
+    selfTestOrigin: 'REA_SELF_TEST',
+    note: 'Redaction check with synthetic URL tokens — not live traffic interception.',
   },
   {
     category: 'FILE_DATABASE_METADATA',
     label: 'Cache / Storage I/O',
     externalApk: 'UNAVAILABLE',
-    selfTest: 'SAMPLED',
+    selfTestOrigin: 'REA_SELF_TEST',
     note: 'Local sandbox demo event only — does not inspect target APK private storage.',
   },
   {
     category: 'CUSTOM_PROBE',
     label: 'Custom Probe & Burst',
     externalApk: 'UNAVAILABLE',
-    selfTest: 'OBSERVED',
+    selfTestOrigin: 'REA_SELF_TEST',
     note: 'Supports malformed-payload recovery and bounded 256-slot burst checks.',
   },
 ];
@@ -110,6 +125,14 @@ const CATEGORY_LABELS: Record<RuntimeEventCategory | 'ALL', string> = {
   FILE_DATABASE_METADATA: 'Storage I/O',
   CUSTOM_PROBE: 'Custom Probe',
 };
+
+const ORIGIN_FILTER_OPTIONS: Array<{ value: EvidenceOrigin | 'ALL'; label: string }> = [
+  { value: 'ALL', label: 'All Origins' },
+  { value: 'DEVICE_COMPANION', label: 'Device Companion' },
+  { value: 'IMPORTED_LOG', label: 'Imported Log' },
+  { value: 'REA_SELF_TEST', label: 'REA Self-Test' },
+  { value: 'SYNTHETIC_FIXTURE', label: 'Synthetic Fixture' },
+];
 
 function provenanceTone(p: RuntimeProvenance): 'ready' | 'caution' | 'error' {
   if (p === 'OBSERVED') return 'ready';
@@ -154,8 +177,14 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
   const [clearOpen, setClearOpen] = useState(false);
   const [demoModeEnabled, setDemoModeEnabled] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<RuntimeEventCategory | 'ALL'>('ALL');
+  const [selectedOrigin, setSelectedOrigin] = useState<EvidenceOrigin | 'ALL'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedEvent, setSelectedEvent] = useState<RuntimeEvent | null>(null);
+  const [lastImportSummary, setLastImportSummary] = useState<ImportedRuntimeLogResult | null>(null);
+  const [importingLog, setImportingLog] = useState(false);
+  const logInputRef = useRef<HTMLInputElement | null>(null);
+
+  const companionConnected = isLiveProviderConnected(null);
 
   const seqRef = useRef(0);
   const pendingDroppedRef = useRef(0);
@@ -226,7 +255,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
       sequenceNumber: seqRef.current,
       monotonicNanos: Math.round(performance.now() * 1_000_000),
       wallClockEpochMs: now,
-      packageName: project?.packageNameHint ?? 'self-test.local',
+      packageName: 'rea.self-test.local',
       threadName: 'main',
       category: payload.category,
       classOrComponent: payload.classOrComponent,
@@ -237,6 +266,8 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
       providerId: PROVIDER_ID,
       providerVersion: PROVIDER_VERSION,
       provenance: payload.provenance ?? 'SAMPLED',
+      evidenceOrigin: 'REA_SELF_TEST',
+      confidence: 'LOW',
       droppedSincePrevious: pendingDroppedRef.current,
       diagnosticFlags: flags,
       parentEventId: payload.parentEventId ?? null,
@@ -481,7 +512,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
         sequenceNumber: seqRef.current,
         monotonicNanos: Math.round(performance.now() * 1_000_000) + i * 500,
         wallClockEpochMs: now,
-        packageName: project?.packageNameHint ?? 'self-test.local',
+        packageName: 'rea.self-test.local',
         threadName: 'probe-worker',
         category: 'CUSTOM_PROBE',
         classOrComponent: 'BurstLoadGenerator',
@@ -494,6 +525,8 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
         providerId: PROVIDER_ID,
         providerVersion: PROVIDER_VERSION,
         provenance: 'SAMPLED',
+        evidenceOrigin: 'REA_SELF_TEST',
+        confidence: 'LOW',
         droppedSincePrevious: isLast ? dropped : 0,
         diagnosticFlags: isLast && dropped > 0 ? ['DROPPED_OVERFLOW_SUMMARY'] : [],
       });
@@ -526,20 +559,67 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
     showSnackbar('Cleared stored runtime traces for this project.');
   };
 
+  const handleImportLogFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > MAX_LOG_IMPORT_BYTES) {
+      showSnackbar(`Log file exceeds ${MAX_LOG_IMPORT_BYTES / (1024 * 1024)} MiB safety limit.`);
+      return;
+    }
+    setImportingLog(true);
+    try {
+      const rawText = await file.text();
+      const sha256 = await computeTextSha256Hex(rawText);
+      const sessionId = `import_${Date.now().toString(36)}`;
+      const result = parseImportedRuntimeLog(rawText, {
+        projectId,
+        sessionId,
+        packageName: project?.packageNameHint ?? undefined,
+        maxEvents: 500,
+        sourceFileName: file.name,
+        sourceFileHash: sha256,
+        evidenceOrigin: 'IMPORTED_LOG',
+      });
+      setLastImportSummary(result);
+      if (result.events.length > 0) {
+        setEvents((prev) => {
+          const next = [...prev, ...result.events].slice(-1500);
+          localStore.saveRuntimeEvents(projectId, next);
+          return next;
+        });
+        setRedactionCount((c) => c + result.redactedCount);
+      }
+      recordActivity(
+        'Runtime Log Imported',
+        `Imported "${file.name}" (${result.parsedCount} parsed, ${result.ignoredCount} ignored, ${result.malformedCount} malformed).`,
+      );
+      showSnackbar(
+        `Imported "${file.name}": ${result.parsedCount} parsed, ${result.malformedCount} malformed.`,
+      );
+    } finally {
+      setImportingLog(false);
+    }
+  };
+
+  const originCounts = useMemo(() => countEventsByOrigin(events), [events]);
+
   const filteredEvents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return [...events]
       .reverse()
       .filter((e) => selectedCategory === 'ALL' || e.category === selectedCategory)
+      .filter((e) => selectedOrigin === 'ALL' || resolveEventOrigin(e) === selectedOrigin)
       .filter(
         (e) =>
           !q ||
           e.classOrComponent.toLowerCase().includes(q) ||
           e.methodOrAction.toLowerCase().includes(q) ||
           e.sanitizedDetail.toLowerCase().includes(q) ||
-          (e.exceptionType ?? '').toLowerCase().includes(q),
+          (e.exceptionType ?? '').toLowerCase().includes(q) ||
+          (e.sourceFileName ?? '').toLowerCase().includes(q),
       );
-  }, [events, selectedCategory, searchQuery]);
+  }, [events, selectedCategory, selectedOrigin, searchQuery]);
 
   const formatElapsed = (ms: number) => {
     const s = Math.floor(ms / 1000);
@@ -596,11 +676,31 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
           <div className="flex items-start gap-2.5">
             <ShieldAlert className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
             <div className="text-xs text-ink-secondary leading-relaxed flex-1">
-              <span className="font-semibold text-ink-primary">Runtime Evidence Source: UNAVAILABLE</span> —{' '}
-              No authorized Android device or debug instrumentation provider is connected. External release APKs
-              cannot be hooked inside a browser sandbox.
+              <span className="font-semibold text-ink-primary">{NO_LIVE_PROVIDER_MESSAGE}</span> —{' '}
+              No authorized Android device companion session or heartbeat is active. External APKs cannot be
+              hooked in a browser sandbox. Use log import for recorded traces or explicitly enable local self-test.
             </div>
-            <StatusChip label="PROVIDER NOT CONNECTED" tone="error" />
+            <StatusChip label={companionConnected ? 'COMPANION READY' : 'NO PROVIDER'} tone={companionConnected ? 'ready' : 'error'} />
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-outline-variant/60">
+            <input
+              ref={logInputRef}
+              type="file"
+              accept=".log,.txt,.jsonl,.ndjson,text/plain"
+              onChange={(e) => void handleImportLogFile(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={importingLog}
+              onClick={() => logInputRef.current?.click()}
+              className="h-8 px-3 rounded-lg border border-info/45 bg-info-container text-xs font-semibold text-info hover:opacity-90 flex items-center gap-1.5"
+            >
+              <Upload className="h-3.5 w-3.5" /> {importingLog ? 'Parsing Log…' : 'Import Log (.log / .txt / .jsonl)'}
+            </button>
+            <span className="text-[11px] text-ink-secondary">
+              Hashed with SHA-256, redacted, and tagged <code className="font-mono-code">IMPORTED LOG</code> (max 5 MiB).
+            </span>
           </div>
           <label className="flex items-center justify-between gap-3 pt-2 border-t border-outline-variant/60 cursor-pointer">
             <span className="text-xs text-ink-primary font-medium">
@@ -640,29 +740,33 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
           <div className="flex flex-col gap-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-display text-sm font-semibold text-ink-primary">
-                {demoModeEnabled ? PROVIDER_NAME : 'External Target Runtime Provider'}
+                {demoModeEnabled ? PROVIDER_NAME : NO_LIVE_PROVIDER_MESSAGE}
               </span>
               <StatusChip
-                label={demoModeEnabled ? sessionState : 'UNAVAILABLE'}
+                label={
+                  !demoModeEnabled
+                    ? 'NO PROVIDER'
+                    : sessionState === 'ACTIVE'
+                      ? 'SELF-TEST (DEMO)'
+                      : sessionState
+                }
                 tone={
                   !demoModeEnabled
                     ? 'error'
-                    : sessionState === 'ACTIVE'
-                      ? 'ready'
-                      : sessionState === 'PAUSED'
-                        ? 'caution'
-                        : 'secondary'
+                    : sessionState === 'ACTIVE' || sessionState === 'PAUSED'
+                      ? 'caution'
+                      : 'secondary'
                 }
-                dot
               />
               {demoModeEnabled && (
                 <span className="text-xs font-mono-code text-ink-secondary">{formatElapsed(elapsedMs)}</span>
               )}
             </div>
             <div className="flex items-center gap-3 text-[11px] font-mono-code text-ink-secondary flex-wrap">
-              <span>Observed (Target APK): {events.filter((e) => e.providerId !== PROVIDER_ID && e.provenance === 'OBSERVED').length}</span>
-              <span>Sampled: {events.filter((e) => e.provenance === 'SAMPLED').length}</span>
-              <span>Self-Test (Local): {events.filter((e) => e.providerId === PROVIDER_ID).length}</span>
+              <span>Companion: {originCounts.DEVICE_COMPANION}</span>
+              <span>Imported Log: {originCounts.IMPORTED_LOG}</span>
+              <span>REA Self-Test: {originCounts.REA_SELF_TEST}</span>
+              <span>Synthetic: {originCounts.SYNTHETIC_FIXTURE}</span>
               <span>Dropped: {droppedCount}</span>
               <span>Redacted: {redactionCount}</span>
               <span>Queue Cap: {QUEUE_CAPACITY}</span>
@@ -782,6 +886,43 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
           </div>
         )}
 
+        {/* Imported Log Integrity Summary */}
+        {lastImportSummary && (
+          <div className="rounded-xl border border-info/40 bg-surface-low p-3.5 flex flex-col gap-2 text-xs">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-display font-semibold text-ink-primary">
+                Imported Log Integrity Summary
+              </span>
+              <StatusChip label={`IMPORTED LOG • ${lastImportSummary.detectedFormat}`} tone="info" />
+            </div>
+            <div className="font-mono-code text-[11px] text-ink-secondary break-all">
+              File: {lastImportSummary.sourceFileName ?? 'unnamed'} • Parser v{lastImportSummary.parserVersion} • SHA-256:{' '}
+              {lastImportSummary.sourceFileHash ?? 'unavailable'}
+            </div>
+            <div className="flex flex-wrap gap-3 font-mono-code text-[11px] text-ink-primary">
+              <span>Parsed: {lastImportSummary.parsedCount}</span>
+              <span>Ignored: {lastImportSummary.ignoredCount}</span>
+              <span className={lastImportSummary.malformedCount > 0 ? 'text-caution' : ''}>
+                Malformed: {lastImportSummary.malformedCount}
+              </span>
+              <span>Redacted: {lastImportSummary.redactedCount}</span>
+              <span>Dropped: {lastImportSummary.droppedCount}</span>
+            </div>
+            {lastImportSummary.malformedSamples.length > 0 && (
+              <div className="rounded-lg bg-surface-container p-2 flex flex-col gap-1">
+                <div className="text-[11px] font-semibold text-caution">
+                  Malformed / Unrecognized Line Samples (redacted, not silently discarded):
+                </div>
+                {lastImportSummary.malformedSamples.map((sample) => (
+                  <div key={sample.lineNumber} className="font-mono-code text-[10px] text-ink-secondary truncate">
+                    Line {sample.lineNumber}: {sample.preview}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Dropped Warning Banner */}
         {droppedCount > 0 && (
           <div className="rounded-xl border border-caution/50 bg-caution-container/40 px-3.5 py-2.5 flex items-center gap-2 text-xs text-caution">
@@ -815,7 +956,10 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
                     <StatusChip label={row.externalApk} tone={provenanceTone(row.externalApk)} />
                   </td>
                   <td className="py-2 px-3">
-                    <StatusChip label={row.selfTest} tone={provenanceTone(row.selfTest)} />
+                    <StatusChip
+                      label={EVIDENCE_ORIGIN_META[row.selfTestOrigin].shortLabel}
+                      tone={EVIDENCE_ORIGIN_META[row.selfTestOrigin].tone}
+                    />
                   </td>
                   <td className="py-2 px-3 text-ink-secondary hidden sm:table-cell">{row.note}</td>
                 </tr>
@@ -837,6 +981,16 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
             placeholder="Filter by component, method, exception, or redacted detail…"
             className="w-full h-10 rounded-xl border border-outline-variant bg-surface-low px-3.5 text-xs text-ink-primary placeholder:text-ink-secondary focus:outline-none focus:border-primary"
           />
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            {ORIGIN_FILTER_OPTIONS.map((opt) => (
+              <FilterChip
+                key={opt.value}
+                label={opt.label}
+                selected={selectedOrigin === opt.value}
+                onClick={() => setSelectedOrigin(opt.value)}
+              />
+            ))}
+          </div>
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
             {(Object.keys(CATEGORY_LABELS) as (RuntimeEventCategory | 'ALL')[]).map((cat) => (
               <FilterChip
@@ -876,6 +1030,10 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="text-[10px] font-mono-code text-ink-secondary">#{ev.sequenceNumber}</span>
+                      <StatusChip
+                        label={EVIDENCE_ORIGIN_META[resolveEventOrigin(ev)].shortLabel}
+                        tone={EVIDENCE_ORIGIN_META[resolveEventOrigin(ev)].tone}
+                      />
                       <StatusChip label={CATEGORY_LABELS[ev.category]} tone={categoryTone(ev.category)} />
                       {ev.diagnosticFlags.includes('PRIVACY_REDACTED') && (
                         <StatusChip label="REDACTED" tone="caution" />
@@ -929,11 +1087,28 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
                   <dd className="text-ink-primary font-mono-code break-all">{selectedEvent.eventId}</dd>
                 </div>
                 <div>
-                  <dt className="text-ink-secondary font-mono-code text-[10px]">PROVENANCE</dt>
-                  <dd className="mt-0.5">
-                    <StatusChip label={selectedEvent.provenance} tone={provenanceTone(selectedEvent.provenance)} />
+                  <dt className="text-ink-secondary font-mono-code text-[10px]">EVIDENCE ORIGIN</dt>
+                  <dd className="mt-0.5 flex flex-wrap gap-1 items-center">
+                    <StatusChip
+                      label={EVIDENCE_ORIGIN_META[resolveEventOrigin(selectedEvent)].shortLabel}
+                      tone={EVIDENCE_ORIGIN_META[resolveEventOrigin(selectedEvent)].tone}
+                    />
+                    {selectedEvent.confidence && (
+                      <StatusChip label={`CONF: ${selectedEvent.confidence}`} tone="secondary" />
+                    )}
                   </dd>
                 </div>
+                {(selectedEvent.sourceFileName || selectedEvent.sourceLineNumber || selectedEvent.parserVersion) && (
+                  <div>
+                    <dt className="text-ink-secondary font-mono-code text-[10px]">SOURCE INTEGRITY</dt>
+                    <dd className="text-ink-primary font-mono-code text-[11px] break-all">
+                      {selectedEvent.sourceFileName ?? 'unknown file'}
+                      {selectedEvent.sourceLineNumber ? `:${selectedEvent.sourceLineNumber}` : ''}
+                      {selectedEvent.parserVersion ? ` • parser v${selectedEvent.parserVersion}` : ''}
+                      {selectedEvent.sourceFileHash ? `\nSHA-256: ${selectedEvent.sourceFileHash}` : ''}
+                    </dd>
+                  </div>
+                )}
                 <div>
                   <dt className="text-ink-secondary font-mono-code text-[10px]">COMPONENT / METHOD</dt>
                   <dd className="text-ink-primary font-mono-code break-all">

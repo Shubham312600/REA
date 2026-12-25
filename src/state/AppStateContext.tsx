@@ -16,9 +16,18 @@ import type {
 import { classifyUnknownError } from '../core/errorModel';
 import { redactLogText, sanitizeRuntimeDetail, shouldLogLevel } from '../core/logger';
 import {
+  getActiveNativeProvider,
+  isPluginHealthStale,
+  mergeSinglePluginHealth,
+  performAllPluginHealthChecks,
   performNativeCapabilityHandshake,
+  performSinglePluginHealthCheck,
   type NativeCapabilityHandshake,
+  type PluginHealthRegistrySnapshot,
+  type ReaNativePluginId,
 } from '../core/providers';
+import { installSessionStore } from '../core/installSessionStore';
+import { nativeStagingStore } from '../core/nativeStagingStore';
 import { APP_BUILD_INFO, createSecurityLimitsFromPreset } from '../core/security';
 import { localStore } from '../core/storage';
 
@@ -28,10 +37,11 @@ export type AppRoute =
   | { name: 'workspace' }
   | { name: 'history' }
   | { name: 'settings' }
-  | { name: 'diagnostics'; initialTab?: 'LOGS' | 'TESTING_LAB' | 'STORAGE' }
+  | { name: 'diagnostics'; initialTab?: 'LOGS' | 'TESTING_LAB' | 'STORAGE' | 'NATIVE_PLUGINS' }
   | { name: 'import' }
   | { name: 'project_detail'; projectId: string }
   | { name: 'compare'; leftProjectId?: string; rightProjectId?: string }
+  | { name: 'installed_apps' }
   | { name: 'decompiler'; projectId: string }
   | { name: 'explorer'; projectId: string; documentId?: string; methodId?: string }
   | { name: 'preview'; projectId: string; documentId?: string }
@@ -104,6 +114,10 @@ interface AppStateContextValue {
   clearDerivedCaches: () => Promise<void>;
   clearAllLocalData: () => Promise<void>;
   nativeHandshake: NativeCapabilityHandshake | null;
+  pluginHealth: PluginHealthRegistrySnapshot | null;
+  pluginHealthChecking: boolean;
+  refreshPluginHealth: (options?: { force?: boolean }) => Promise<PluginHealthRegistrySnapshot | null>;
+  retryPluginHealth: (pluginId: ReaNativePluginId) => Promise<void>;
   snackbarMessage: string | null;
   showSnackbar: (message: string) => void;
   consumeSnackbar: () => void;
@@ -139,11 +153,53 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [storageSummary, setStorageSummary] = useState<WorkspaceStorageSummary | null>(null);
   const [detailedStorageStats, setDetailedStorageStats] = useState<DetailedStorageStats | null>(null);
   const [nativeHandshake, setNativeHandshake] = useState<NativeCapabilityHandshake | null>(null);
+  const [pluginHealth, setPluginHealth] = useState<PluginHealthRegistrySnapshot | null>(null);
+  const [pluginHealthChecking, setPluginHealthChecking] = useState(false);
   const [snackbarMessage, setSnackbarMessage] = useState<string | null>(null);
 
   const [resolvedTheme, setResolvedTheme] = useState<'DARK' | 'LIGHT'>(() =>
     applyThemeClass(localStore.getSettings().themeMode),
   );
+
+  const refreshPluginHealth = useCallback(
+    async (options?: { force?: boolean }): Promise<PluginHealthRegistrySnapshot | null> => {
+      const force = Boolean(options?.force);
+      if (
+        !force &&
+        pluginHealth &&
+        !Object.values(pluginHealth.plugins).some((entry) =>
+          isPluginHealthStale(entry, Date.now(), pluginHealth.staleAfterMs),
+        )
+      ) {
+        return pluginHealth;
+      }
+      setPluginHealthChecking(true);
+      try {
+        const snapshot = await performAllPluginHealthChecks();
+        setPluginHealth(snapshot);
+        return snapshot;
+      } catch {
+        return null;
+      } finally {
+        setPluginHealthChecking(false);
+      }
+    },
+    [pluginHealth],
+  );
+
+  const retryPluginHealth = useCallback(async (pluginId: ReaNativePluginId) => {
+    setPluginHealth((prev) =>
+      prev
+        ? mergeSinglePluginHealth(prev, {
+            ...prev.plugins[pluginId],
+            state: 'CHECKING',
+            safeMessage: `Rechecking ${pluginId}…`,
+          })
+        : prev,
+    );
+    const updated = await performSinglePluginHealthCheck(pluginId);
+    setPluginHealth((prev) => (prev ? mergeSinglePluginHealth(prev, updated) : prev));
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -154,10 +210,28 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       .catch(() => {
         if (active) setNativeHandshake(null);
       });
+    performAllPluginHealthChecks()
+      .then((snapshot) => {
+        if (active) setPluginHealth(snapshot);
+      })
+      .catch(() => {
+        // Leave null; diagnostics tab allows retry
+      });
     return () => {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshPluginHealth({ force: false });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [refreshPluginHealth]);
 
   const route = navStack[navStack.length - 1];
 
@@ -397,6 +471,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const removeProjectFromList = useCallback(
     async (projectId: string) => {
       const target = projects.find((p) => p.id === projectId);
+      const nativeProvider = getActiveNativeProvider();
+      if (nativeProvider.kind === 'NATIVE_ANDROID_HOST') {
+        await nativeProvider.deleteProjectScoped(projectId).catch(() => undefined);
+      }
+      nativeStagingStore.removeProjectArtifacts(projectId);
+      installSessionStore.removeProjectData(projectId);
       await localStore.deleteProjectCompletely(projectId);
       setProjects((prev) => {
         const next = prev.filter((p) => p.id !== projectId);
@@ -548,6 +628,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       clearDerivedCaches,
       clearAllLocalData,
       nativeHandshake,
+      pluginHealth,
+      pluginHealthChecking,
+      refreshPluginHealth,
+      retryPluginHealth,
       snackbarMessage,
       showSnackbar,
       consumeSnackbar,
@@ -589,6 +673,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       clearDerivedCaches,
       clearAllLocalData,
       nativeHandshake,
+      pluginHealth,
+      pluginHealthChecking,
+      refreshPluginHealth,
+      retryPluginHealth,
       snackbarMessage,
       showSnackbar,
       consumeSnackbar,

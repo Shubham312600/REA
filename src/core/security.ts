@@ -11,8 +11,8 @@ export const SECURITY_POLICY = {
 } as const;
 
 export const APP_BUILD_INFO = {
-  versionName: '1.32.1',
-  versionCode: 39,
+  versionName: '1.42.0',
+  versionCode: 49,
   applicationId: 'com.aistudio.apkinspector.vkmqtr',
   modeValue: 'Offline-first • Static-safe',
 } as const;
@@ -165,7 +165,8 @@ export function validateSafeArchivePath(
     };
   }
   for (let i = 0; i < untrustedRelativePath.length; i++) {
-    if (untrustedRelativePath.charCodeAt(i) < 0x20) {
+    const code = untrustedRelativePath.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
       return {
         ok: false,
         error: makeAppError(
@@ -175,6 +176,16 @@ export function validateSafeArchivePath(
         ),
       };
     }
+  }
+  if (/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/.test(untrustedRelativePath)) {
+    return {
+      ok: false,
+      error: makeAppError(
+        'INVALID_INPUT',
+        'Entry path contains forbidden Unicode bidirectional override characters.',
+        'bidi_control_rejected',
+      ),
+    };
   }
   if (
     untrustedRelativePath.startsWith('/') ||

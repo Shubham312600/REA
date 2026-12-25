@@ -1,55 +1,75 @@
-name: Android APK
+name: Public Android Release
 
 on:
   push:
-    branches:
-      - main
-      - android/capacitor-apk-release
     tags:
-      - 'v*'
-  pull_request:
-    branches:
-      - main
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+    tags-ignore:
+      - 'v*-*'
   workflow_dispatch:
     inputs:
-      publish_release:
-        description: 'Publish signed APK to GitHub Releases'
-        type: boolean
-        default: true
       release_tag:
-        description: 'Optional tag name (defaults to v<package.json version>)'
+        description: 'Release tag matching v<package.json version> (e.g., v1.38.0)'
         type: string
-        required: false
-        default: ''
+        required: true
+      confirm_public_release:
+        description: 'Confirm publishing a public immutable GitHub Release'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-apk-${{ github.ref }}
-  cancel-in-progress: true
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build Android APK
+  build-signed:
+    name: Build & Verify Signed Release APK
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.confirm_public_release == true)
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    environment: android-signing
     outputs:
-      signing_enabled: ${{ steps.signing.outputs.enabled }}
+      tag: ${{ steps.policy.outputs.tag }}
+      prerelease: ${{ steps.policy.outputs.prerelease }}
+      version_name: ${{ steps.policy.outputs.version_name }}
+      version_code: ${{ steps.policy.outputs.version_code }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 24
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: '24'
 
-      - name: Set up Java 21
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
+
+      - name: Validate release tag, version parity, and signing-material hygiene
+        id: policy
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ "$REF" == refs/tags/v* ]]; then
+            TAG="$REF_NAME"
+          else
+            TAG="$INPUT_TAG"
+          fi
+          node scripts/verify-release-policy.mjs --scan-secrets --tag "$TAG" --github-output
 
       - name: Verify runner Android SDK
         shell: bash
@@ -57,18 +77,13 @@ jobs:
           test -n "$ANDROID_HOME"
           test -d "$ANDROID_HOME/platforms"
           test -d "$ANDROID_HOME/build-tools"
-          test -x "$ANDROID_HOME/platform-tools/adb"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          if [[ -d "$ANDROID_HOME/cmdline-tools/latest/bin" ]]; then
-            echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          fi
-          echo "Using preinstalled Android SDK at $ANDROID_HOME"
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
 
-      - name: Typecheck and build web application
-        run: npm run build
+      - name: Typecheck, test, and build web app
+        run: npm run typecheck && npm run test && npm run build
 
       - name: Generate Capacitor Android project and inject native plugins
         run: |
@@ -76,31 +91,7 @@ jobs:
           npx cap sync android
           node scripts/inject-android-plugins.mjs
 
-      - name: Build debug APK
-        working-directory: android
-        run: |
-          chmod +x ./gradlew
-          ./gradlew --no-daemon assembleDebug
-
-      - name: Verify debug APK
-        shell: bash
-        run: |
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK"
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          test -x "$APKSIGNER"
-          "$APKSIGNER" verify --verbose "$APK"
-
-      - name: Upload debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: REA-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Check whether release signing secrets are configured
-        id: signing
+      - name: Require all Android release signing secrets
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -108,15 +99,12 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [[ -n "${KEYSTORE_B64//[[:space:]]/}" && -n "${STORE_PASSWORD//$'\r'/}" && -n "${KEY_ALIAS//$'\r'/}" && -n "${KEY_PASSWORD//$'\r'/}" ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Release signing skipped: configure the four Android signing secrets."
+          if [[ -z "${KEYSTORE_B64//[[:space:]]/}" || -z "${STORE_PASSWORD//$'\r'/}" || -z "${KEY_ALIAS//$'\r'/}" || -z "${KEY_PASSWORD//$'\r'/}" ]]; then
+            echo "ERROR: Refusing to publish a release without all four Android signing secrets."
+            exit 1
           fi
 
       - name: Configure private release signing
-        if: steps.signing.outputs.enabled == 'true'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -125,7 +113,6 @@ jobs:
         run: node scripts/configure-android-release.mjs
 
       - name: Build signed release APK
-        if: steps.signing.outputs.enabled == 'true'
         working-directory: android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -133,22 +120,50 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew --no-daemon assembleRelease
 
-      - name: Verify signed release APK
-        if: steps.signing.outputs.enabled == 'true'
+      - name: Verify signed APK, certificate fingerprint, and generate checksum + manifest
         shell: bash
+        env:
+          EXPECTED_CERT_SHA256: ${{ vars.EXPECTED_CERT_SHA256 }}
+          TARGET_SHA: ${{ github.sha }}
+          TAG: ${{ steps.policy.outputs.tag }}
+          VERSION_NAME: ${{ steps.policy.outputs.version_name }}
+          VERSION_CODE: ${{ steps.policy.outputs.version_code }}
+          PRERELEASE: ${{ steps.policy.outputs.prerelease }}
         run: |
           APK="android/app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -x "$APKSIGNER"
-          "$APKSIGNER" verify --verbose --print-certs "$APK"
+          VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK")"
+          echo "$VERIFY_OUT"
+          CERT_SHA="$(echo "$VERIFY_OUT" | grep -m1 'Signer #1 certificate SHA-256 digest:' | awk '{print $NF}')"
+          node scripts/verify-release-policy.mjs --actual-cert-sha256 "$CERT_SHA" --expected-cert-sha256 "${EXPECTED_CERT_SHA256:-}"
+          mkdir -p release-assets
+          cp "$APK" release-assets/app-release.apk
+          (cd release-assets && sha256sum app-release.apk > app-release.apk.sha256)
+          APK_SHA="$(awk '{print $1}' release-assets/app-release.apk.sha256)"
+          cat > release-assets/release-manifest.json <<EOF
+          {
+            "channel": "public-release",
+            "tag": "${TAG}",
+            "prerelease": ${PRERELEASE},
+            "versionName": "${VERSION_NAME}",
+            "versionCode": ${VERSION_CODE},
+            "commitSha": "${TARGET_SHA}",
+            "apkSha256": "${APK_SHA}",
+            "signerSha256": "${CERT_SHA}",
+            "generatedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          }
+          EOF
 
-      - name: Upload signed release APK
-        if: steps.signing.outputs.enabled == 'true'
+      - name: Upload signed release assets
         uses: actions/upload-artifact@v4
         with:
           name: REA-signed-release-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: |
+            release-assets/app-release.apk
+            release-assets/app-release.apk.sha256
+            release-assets/release-manifest.json
           if-no-files-found: error
           retention-days: 30
 
@@ -158,83 +173,62 @@ jobs:
         run: rm -f android/app/release-key.jks android/keystore.properties
 
   publish-release:
-    name: Publish GitHub Release
-    needs: build
-    if: >-
-      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish_release != false)
+    name: Publish Immutable GitHub Release
+    needs: build-signed
     runs-on: ubuntu-latest
+    environment: production-release
     permissions:
       contents: write
     steps:
       - name: Checkout release metadata
         uses: actions/checkout@v4
 
-      - name: Check signing status
-        id: check
-        shell: bash
-        env:
-          SIGNING_ENABLED: ${{ needs.build.outputs.signing_enabled }}
-          REF: ${{ github.ref }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          if [[ "$SIGNING_ENABLED" == "true" ]]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$REF" == "refs/heads/main" && "$EVENT_NAME" == "push" ]]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping GitHub Release on main: configure the four Android signing secrets to publish signed APKs."
-          else
-            echo "ERROR: Refusing to publish a GitHub Release without a signed release APK. Configure the four Android signing secrets first."
-            exit 1
-          fi
-
-      - name: Download signed release APK
-        if: steps.check.outputs.ready == 'true'
+      - name: Download signed release assets
         uses: actions/download-artifact@v4
         with:
           name: REA-signed-release-apk
           path: release-assets
 
-      - name: Generate SHA-256 checksum
-        if: steps.check.outputs.ready == 'true'
+      - name: Re-verify APK SHA-256 checksum
         shell: bash
         run: |
           test -s release-assets/app-release.apk
-          (cd release-assets && sha256sum app-release.apk > app-release.apk.sha256)
-          cat release-assets/app-release.apk.sha256
+          test -s release-assets/app-release.apk.sha256
+          test -s release-assets/release-manifest.json
+          (cd release-assets && sha256sum -c app-release.apk.sha256)
 
-      - name: Create or update GitHub Release
-        if: steps.check.outputs.ready == 'true'
+      - name: Refuse overwrite and create GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.ref }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_TAG: ${{ inputs.release_tag }}
+          TAG: ${{ needs.build-signed.outputs.tag }}
+          PRERELEASE: ${{ needs.build-signed.outputs.prerelease }}
           TARGET_SHA: ${{ github.sha }}
         run: |
-          if [[ "$REF" == refs/tags/v* ]]; then
-            TAG="$REF_NAME"
-          elif [[ -n "$INPUT_TAG" ]]; then
-            TAG="$INPUT_TAG"
-          else
-            TAG="v$(node -p "require('./package.json').version")"
-          fi
-          if [[ ! "$TAG" =~ ^v?[A-Za-z0-9._-]+$ ]]; then
-            echo "ERROR: Invalid release tag format: $TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "ERROR: GitHub Release $TAG already exists. Overwriting existing releases is disabled by policy; bump the version and push a new tag."
             exit 1
           fi
-          echo "Publishing GitHub Release for tag: $TAG"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/app-release.apk release-assets/app-release.apk.sha256 --clobber
-          elif [[ -f RELEASE_NOTES.md ]]; then
-            gh release create "$TAG" release-assets/app-release.apk release-assets/app-release.apk.sha256 \
+          EXTRA_FLAGS=()
+          if [[ "$PRERELEASE" == "true" ]]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+          if [[ -f RELEASE_NOTES.md ]]; then
+            gh release create "$TAG" \
+              release-assets/app-release.apk \
+              release-assets/app-release.apk.sha256 \
+              release-assets/release-manifest.json \
               --target "$TARGET_SHA" \
               --title "REA $TAG" \
-              --notes-file RELEASE_NOTES.md
+              --notes-file RELEASE_NOTES.md \
+              "${EXTRA_FLAGS[@]}"
           else
-            gh release create "$TAG" release-assets/app-release.apk release-assets/app-release.apk.sha256 \
+            gh release create "$TAG" \
+              release-assets/app-release.apk \
+              release-assets/app-release.apk.sha256 \
+              release-assets/release-manifest.json \
               --target "$TARGET_SHA" \
               --title "REA $TAG" \
-              --generate-notes
+              --generate-notes \
+              "${EXTRA_FLAGS[@]}"
           fi

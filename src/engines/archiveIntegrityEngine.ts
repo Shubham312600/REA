@@ -6,6 +6,11 @@ import {
   validateSafeArchivePath,
   validateSingleEntrySize,
 } from '../core/security';
+import {
+  createAnalysisLimits,
+  createDeadlineGuard,
+  validateSafeIntegerRange,
+} from '../core/analysisLimits';
 
 export interface ZipCentralEntryMeta {
   fileName: string;
@@ -128,7 +133,18 @@ export function inspectZipStructure(
   bytes: Uint8Array,
   limits: SecurityLimits,
   contextLabel = 'archive',
+  options?: { signal?: AbortSignal; maxParserTimeMs?: number },
 ): ZipStructureReport | ZipStructureFailure {
+  const maxTimeMs = options?.maxParserTimeMs ?? createAnalysisLimits('STANDARD').maxParserTimeMs;
+  const deadline = createDeadlineGuard(maxTimeMs, options?.signal);
+  const initialCheck = deadline.check();
+  if (!initialCheck.ok) {
+    return {
+      ok: false,
+      category: 'RESOURCE_LIMIT_EXCEEDED',
+      error: makeAppError('RESOURCE_LIMIT_EXCEEDED', initialCheck.userMessage, initialCheck.code),
+    };
+  }
   if (bytes.byteLength < 22) {
     return {
       ok: false,
@@ -224,7 +240,8 @@ export function inspectZipStructure(
     };
   }
 
-  if (cdOffset > bytes.byteLength || cdOffset + cdSize > eocdOffset) {
+  const cdBounds = validateSafeIntegerRange(cdOffset, cdSize, eocdOffset, `${contextLabel} central directory`);
+  if (!cdBounds.ok) {
     return {
       ok: false,
       category: 'CORRUPT_CENTRAL_DIR',
@@ -248,6 +265,16 @@ export function inspectZipStructure(
   let totalUncompressedBytes = 0;
 
   for (let i = 0; i < totalEntries; i++) {
+    if ((i & 127) === 0) {
+      const check = deadline.check();
+      if (!check.ok) {
+        return {
+          ok: false,
+          category: 'RESOURCE_LIMIT_EXCEEDED',
+          error: makeAppError('RESOURCE_LIMIT_EXCEEDED', check.userMessage, `${check.code}:entry=${i}`),
+        };
+      }
+    }
     if (pos + 46 > cdOffset + cdSize || pos + 46 > bytes.byteLength) {
       return {
         ok: false,
@@ -432,19 +459,19 @@ export function inspectZipStructure(
     const localNameLen = view.getUint16(localHeaderOffset + 26, true);
     const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
     const localDataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-    const localDataEnd = localDataStart + compressedSize;
-
-    if (localDataEnd > cdOffset) {
+    const localBounds = validateSafeIntegerRange(localDataStart, compressedSize, cdOffset, `${contextLabel} entry "${normalizedPath}"`);
+    if (!localBounds.ok) {
       return {
         ok: false,
         category: 'TRUNCATED_ARCHIVE',
         error: makeAppError(
           'CORRUPT_ARCHIVE',
           `Entry payload "${normalizedPath}" extends into central directory in ${contextLabel}.`,
-          `context=${contextLabel}, localDataEnd=${localDataEnd}, cdOffset=${cdOffset}`,
+          `context=${contextLabel}, localDataStart=${localDataStart}, compressedSize=${compressedSize}, cdOffset=${cdOffset}`,
         ),
       };
     }
+    const localDataEnd = localDataStart + compressedSize;
 
     const localFileName = UTF8_DECODER.decode(
       bytes.subarray(localHeaderOffset + 30, localHeaderOffset + 30 + localNameLen),

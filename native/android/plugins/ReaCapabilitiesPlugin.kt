@@ -49,7 +49,11 @@ class ReaCapabilitiesPlugin : Plugin() {
             val availableBytes = stat.availableBlocksLong * stat.blockSizeLong
             val totalBytes = stat.blockCountLong * stat.blockSizeLong
 
-            val plugins = JSArray().apply {
+            // Only ReaCapabilities is verified by this call; callers must probe each plugin independently.
+            val verifiedSelf = JSArray().apply {
+                put("ReaCapabilities")
+            }
+            val expectedPlugins = JSArray().apply {
                 put("ReaCapabilities")
                 put("ReaDocumentPicker")
                 put("ReaWorkspace")
@@ -60,6 +64,8 @@ class ReaCapabilitiesPlugin : Plugin() {
 
             val result = JSObject().apply {
                 put("protocolVersion", 1)
+                put("pluginId", "ReaCapabilities")
+                put("pluginVersion", "1.1.0")
                 put("activeEngine", "NATIVE_ANDROID_HOST")
                 put("platform", "android")
                 put("manufacturer", Build.MANUFACTURER)
@@ -73,13 +79,37 @@ class ReaCapabilitiesPlugin : Plugin() {
                 put("canRequestPackageInstalls", canInstall)
                 put("internalAvailableBytes", availableBytes)
                 put("internalTotalBytes", totalBytes)
-                put("registeredPlugins", plugins)
+                put("registeredPlugins", verifiedSelf)
+                put("expectedPlugins", expectedPlugins)
                 put("rootRequired", false)
                 put("evidenceType", "OBSERVED_DEVICE")
             }
             call.resolve(result)
         } catch (err: Exception) {
             call.reject("CAPABILITY_HANDSHAKE_FAILED: ${err.javaClass.simpleName}", "BRIDGE_UNAVAILABLE")
+        }
+    }
+
+    @PluginMethod
+    fun checkHealth(call: PluginCall) {
+        try {
+            val supported = JSArray().apply {
+                put("getCapabilitySnapshot")
+                put("checkHealth")
+            }
+            call.resolve(
+                JSObject().apply {
+                    put("pluginId", "ReaCapabilities")
+                    put("pluginVersion", "1.1.0")
+                    put("contractVersion", 1)
+                    put("state", "READY")
+                    put("safeMessage", "Host capability metadata plugin is callable. Other plugins are probed independently.")
+                    put("supportedOperations", supported)
+                    put("evidenceType", "OBSERVED_DEVICE")
+                }
+            )
+        } catch (err: Exception) {
+            call.reject("ReaCapabilities health check failed: ${err.javaClass.simpleName}", "HEALTH_CHECK_FAILED")
         }
     }
 }
