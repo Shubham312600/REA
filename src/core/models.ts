@@ -614,7 +614,14 @@ export type PreviewDiagnosticCode =
   | 'PREVIEW_DYNAMIC_CONTENT_UNKNOWN'
   | 'PREVIEW_RENDERER_ERROR'
   | 'PREVIEW_PROFILE_UNSUPPORTED'
-  | 'PREVIEW_CACHE_INVALIDATED';
+  | 'PREVIEW_CACHE_INVALIDATED'
+  | 'PREVIEW_DECOMPILER_REQUIRED'
+  | 'PREVIEW_NO_LAYOUT_LINKED'
+  | 'PREVIEW_MISSING_RESOURCES'
+  | 'PREVIEW_SPLIT_RESOURCE_MISSING'
+  | 'PREVIEW_EMPTY_XML'
+  | 'PREVIEW_THEME_SPLASH_ONLY'
+  | 'PREVIEW_PROGRAMMATIC_UI';
 
 export interface PreviewInteractionEvent {
   id: string;
@@ -762,6 +769,7 @@ export interface CompiledLayoutResult {
   diagnostics: PreviewDiagnostic[];
   nodeCount: number;
   usedQualifiers: string[];
+  zeroNodeReason?: string;
   cacheKey?: string;
   cacheHit?: boolean;
   schemaVersion?: string;
@@ -781,7 +789,7 @@ export interface CompatibilityCheckItem {
   value: string;
   status: 'PASS' | 'WARN' | 'BLOCKING' | 'INFO';
   detail: string;
-  evidenceSource?: 'STATIC_ANALYSIS' | 'BROWSER_RUNTIME' | 'UNAVAILABLE';
+  evidenceSource?: 'STATIC_ANALYSIS' | 'BROWSER_RUNTIME' | 'OBSERVED_DEVICE' | 'UNAVAILABLE';
   limitation?: string;
 }
 

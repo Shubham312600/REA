@@ -1,22 +1,23 @@
-# REA v1.48.0 — Dual Preview Final Verification, Fixture Matrix & Delivery Report
+# REA v1.49.0 — Unified Host Capability Service & Standardized Virtualization Gate
 
-Completes Dual Preview Batch 7 (Phase 8): finalizes end-to-end automated verification across all 7 Dual Preview batches (`v1.42.3` → `v1.48.0`), records the 12-fixture verification matrix and acceptance checklist in `docs/implementation/REA_DUAL_PREVIEW_DELIVERY_REPORT.md`, and links hardware verification guidance in `docs/device-tests/README.md`.
+Fixes the contradictory `Active Host: Native Android Capacitor Bridge` vs `BROWSER RUNTIME` / `Browser Guard` labels across Actual App Preview, Pre-Launch Compatibility Checks, Preview Lab, and Workspace by routing every screen through one authoritative `derivePreviewCapabilities()` contract.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.48.0`
-- **Version code:** `58`
-- **Release tag:** `v1.48.0`
+- **App version:** `1.49.0`
+- **Version code:** `59`
+- **Release tag:** `v1.49.0`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or run the web workstation locally.
 
-## What's New in v1.48.0 (Dual Preview Batch 7)
-- **Final Delivery Report (`docs/implementation/REA_DUAL_PREVIEW_DELIVERY_REPORT.md`):** Documents all 7 batches (Phases 0–8 + real-device Bugs A–E), bridge/permission changes, security grep results, `PASS / FAIL / BLOCKED / NOT_TESTED` acceptance matrix, and the spec §14 12-fixture test matrix.
-- **Physical-Device Matrix Link (`docs/device-tests/README.md`):** Added explicit guidance linking hardware testers to the Dual Preview 12-fixture checklist and real-device re-test targets (`vivo V2545` / Android 16 / `MovieBox` ARSC & class-list fixes, `X/6 READY` plugin health, unknown-sources grant & auto-refresh, SAF staging, and verification-gated `launchInstalledPackage`).
-- **Final Verification & Parity Sync:** Verified `194/194` unit/integration tests across `43` suites, release-policy/secret scan (`270+` files), `tsc --noEmit`, and production Vite build at `1.48.0` / `versionCode: 58`.
-- **Previously Included (v1.47.0–v1.33.0):** Evidence boundaries, spec §10 error catalog & Chromium audit fixes (`v1.47.0`); Actual Android Execution fixes C/D/E & safe verified launch (`v1.46.0`); Unified Preview Lab & safe simulation (`v1.45.0`); Reconstructed Preview Engine v2 (`v1.44.0`); Decompiler class-list fix & `aapt2` ARSC decoding (`v1.43.0`); `apksigner` digest fix (`v1.42.3`); owner-confirmed `main` auto-release (`v1.42.2`); Phases 1–10 deliverables (`v1.33.0`–`v1.42.1`).
+## What's New in v1.49.0 (Live Preview Repair Batch 2)
+- **Single Authoritative Capability Contract (`src/core/providers/previewCapabilities.ts`):** Added `derivePreviewCapabilities(handshake, pluginHealth)` deriving `hostRuntime`, `hostLabel`, `hostStatusBadge`, install/split/launch flags, live Android API/ABI metadata, verified plugin counts, and limitations from one live source of truth.
+- **Fixed Contradictory Compatibility Checks (`src/engines/previewEngine.ts`):** `buildCompatibilityReport()` now accepts live `PreviewCapabilities`, returning `OBSERVED_DEVICE` host/SDK/ABI checks on real Android devices (catching real SDK/ABI mismatches as `BLOCKING`) while staying `BLOCKING` / `BROWSER_RUNTIME` in browsers.
+- **Unified Screens:** Wired `ActualPreviewScreen.tsx`, `PreviewLabScreen.tsx`, and `WorkspaceScreen.tsx` onto `derivePreviewCapabilities()` and removed the hardcoded `'Browser Guard'` label.
+- **Standardized Strategy B Virtualization Gate:** Replaced ad-hoc labels with typed statuses (`UNSUPPORTED_ON_THIS_HOST`, `NOT_EMBEDDED`, `OS_RESTRICTED`) carrying explicit `evidence`, `reason`, and `nextAction` metadata while keeping all unverified container engines blocked.
+- **Previously Included (v1.48.0–v1.33.0):** Dual Preview Batch 7 delivery report & 12-fixture matrix (`v1.48.0`); Batch 6 error catalog & Chromium audit fixes (`v1.47.0`); Batch 5 Actual Execution fixes C/D/E & safe launch (`v1.46.0`); Unified Preview Lab (`v1.45.0`); Reconstructed Preview Engine v2 (`v1.44.0`); Decompiler class-list fix & `aapt2` ARSC decoding (`v1.43.0`).
 
 ## Previously Included (Batches 0–7)
 - Offline-first static inspection (`.apk`/`.apks`/`.xapk`), ZIP integrity audit, binary XML/ARSC/DEX/Smali decoding, Code Explorer, Call Graph, Code Editor, Live Update planning, APK Compare & duplicate detection, ELF/Network/SQLite/SARIF 2.1.0 security tooling, Testing Lab (14 `TEST_FIXTURE` checks), crash diagnostics, code-split lazy loading, keyboard accessibility, and 6 staged native Kotlin Capacitor plugins with idempotent CI injection and TypeScript startup handshake.

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { DecompilerProjectData, ExtractionReport } from '../core/models';
 import { localStore } from '../core/storage';
+import { derivePreviewCapabilities } from '../core/providers';
 import { discoverPreviewScreens } from '../engines/previewEngine';
 import { useAppState } from '../state/AppStateContext';
 import {
@@ -52,11 +53,14 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
   const classCount = decompilerData?.classes.length ?? 0;
   const reconstructedReady = hasManifest && layoutCount > 0;
 
-  const isNativeAndroid = Boolean(nativeHandshake?.nativeHostAvailable);
-  const healthPlugins = pluginHealth?.plugins ? Object.values(pluginHealth.plugins) : [];
-  const readyPluginCount = healthPlugins.filter((p) => p.state === 'READY').length;
-  const totalPluginCount = healthPlugins.length;
-  const installerReady = isNativeAndroid && pluginHealth?.plugins.ReaPackageInstaller?.state === 'READY';
+  const previewCapabilities = useMemo(
+    () => derivePreviewCapabilities(nativeHandshake, pluginHealth),
+    [nativeHandshake, pluginHealth],
+  );
+  const isNativeAndroid = previewCapabilities.hostRuntime === 'android-native';
+  const readyPluginCount = previewCapabilities.verifiedPluginsReady;
+  const totalPluginCount = previewCapabilities.verifiedPluginsTotal;
+  const installerReady = previewCapabilities.canInstallApk;
 
   if (loading) {
     return (
@@ -120,7 +124,11 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
           </div>
           <div className="flex items-center gap-2 flex-wrap shrink-0">
             <StatusChip
-              label={isNativeAndroid ? `Android Host (${readyPluginCount}/${totalPluginCount || 6} plugins)` : 'Browser Sandbox'}
+              label={
+                isNativeAndroid
+                  ? `Android Host (${readyPluginCount}/${totalPluginCount} plugins)`
+                  : previewCapabilities.hostLabel
+              }
               tone={isNativeAndroid ? 'info' : 'caution'}
             />
           </div>
@@ -187,7 +195,7 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
                 Install and launch the original APK using Android. Requires native Android support and user approval.
               </p>
               <ul className="text-[11px] font-mono-code text-ink-secondary flex flex-col gap-1 pt-1">
-                <li>• Host: {isNativeAndroid ? 'Native Android Capacitor' : 'Web Browser (no PackageInstaller)'}</li>
+                <li>• Host: {previewCapabilities.hostLabel} ({previewCapabilities.hostStatusBadge})</li>
                 <li>• Runs target APK code: YES (after OS approval)</li>
                 <li>• Never fakes install or launch success</li>
               </ul>

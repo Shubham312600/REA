@@ -14,6 +14,7 @@ import {
 import type { DecompilerProjectData, RuntimeSessionSummary } from '../core/models';
 import { formatByteSize, formatVersionDisplay } from '../core/format';
 import { localStore } from '../core/storage';
+import { derivePreviewCapabilities } from '../core/providers';
 import { useAppState } from '../state/AppStateContext';
 import {
   FeatureUnavailableNotice,
@@ -27,7 +28,9 @@ type WorkspaceTab = 'ACTUAL_PREVIEW' | 'RECONSTRUCTED_PREVIEW' | 'CODE' | 'EXECU
 type PreviewMode = 'ACTUAL' | 'RECONSTRUCTED';
 
 export function WorkspaceScreen() {
-  const { selectedProject, settings, navigate } = useAppState();
+  const { selectedProject, settings, navigate, nativeHandshake, pluginHealth } = useAppState();
+  const previewCapabilities = derivePreviewCapabilities(nativeHandshake, pluginHealth);
+  const isNativeAndroid = previewCapabilities.hostRuntime === 'android-native';
   const [isWide, setIsWide] = useState(() => window.innerWidth >= 768 || window.innerWidth > window.innerHeight);
   const [portraitMode, setPortraitMode] = useState<'COMPACT_TABS' | 'SPLIT_PANELS'>(() =>
     settings.defaultWorkspaceLayout === 'SPLIT_PANELS' ? 'SPLIT_PANELS' : 'COMPACT_TABS',
@@ -71,14 +74,26 @@ export function WorkspaceScreen() {
       icon={previewMode === 'ACTUAL' ? <Smartphone className="h-4 w-4" /> : <Layers className="h-4 w-4" />}
       statusLabel={
         previewMode === 'ACTUAL'
-          ? selectedProject
-            ? 'Browser Guard'
-            : 'No Project'
+          ? !selectedProject
+            ? 'No Project'
+            : isNativeAndroid
+            ? previewCapabilities.canInstallApk
+              ? 'Native Ready'
+              : 'Setup Needed'
+            : 'Browser Only'
           : hasExtraction
           ? 'Static Ready'
           : 'Needs Extract'
       }
-      statusTone={previewMode === 'ACTUAL' ? 'caution' : hasExtraction ? 'info' : 'caution'}
+      statusTone={
+        previewMode === 'ACTUAL'
+          ? isNativeAndroid && previewCapabilities.canInstallApk
+            ? 'info'
+            : 'caution'
+          : hasExtraction
+          ? 'info'
+          : 'caution'
+      }
     >
       <div className="flex items-center gap-2">
         <FilterChip
@@ -102,7 +117,9 @@ export function WorkspaceScreen() {
               Actual OS Runtime Mode • Runs as separate Android app, never embedded inside inspector UI.
             </span>
             <p className="text-xs text-ink-primary">
-              Pre-launch SDK, ABI, split completeness, and signing certificate checks are available. Native PackageInstaller launch is unavailable in web browsers.
+              {isNativeAndroid
+                ? `Connected to ${previewCapabilities.hostLabel} (${previewCapabilities.verifiedPluginsReady}/${previewCapabilities.verifiedPluginsTotal} plugins READY). ${previewCapabilities.canInstallApk ? 'User-confirmed PackageInstaller flow is available.' : previewCapabilities.limitations[0] ?? 'Complete installer setup before installing.'}`
+                : 'Pre-launch SDK, ABI, split completeness, and signing certificate checks are available. Native PackageInstaller launch is unavailable in web browsers.'}
             </p>
           </div>
           <button

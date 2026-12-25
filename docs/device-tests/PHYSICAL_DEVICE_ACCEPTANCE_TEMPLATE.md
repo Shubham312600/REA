@@ -9,7 +9,7 @@
 - **Android Version / API Level:** `<e.g., Android 15 / API 35>`
 - **Primary ABI(s):** `<arm64-v8a | armeabi-v7a>`
 - **RAM / Free Storage at Start:** `<e.g., 8 GB RAM / 24 GB free>`
-- **REA Version / versionCode:** `1.48.0` / `58`
+- **REA Version / versionCode:** `1.49.0` / `59`
 - **Git Commit SHA:** `<sha>`
 - **APK File SHA-256:** `<64-hex>`
 - **Signing Cert SHA-256:** `<64-hex>`

@@ -1,14 +1,14 @@
-# REA Integration & Reliability Delivery Report (`v1.48.0`, `versionCode: 58`)
+# REA Integration & Reliability Delivery Report (`v1.49.0`, `versionCode: 59`)
 
-> **Honesty & Release Decision Notice:** Public production promotion remains **`NO-GO`**. All in-container code, contracts, workflows, documentation, and automated tests (`v1.33.0` → `v1.48.0`) are complete and passing, **but** remote GitHub Actions Kotlin compilation, git commit/tag creation, physical Android device acceptance testing, live Authorized Companion pairing, and optional external host rebuild worker deployment remain **`BLOCKED`** or **`NOT TESTED`** outside this browser-only container.
+> **Honesty & Release Decision Notice:** Public production promotion remains **`NO-GO`**. All in-container code, contracts, workflows, documentation, and automated tests (`v1.33.0` → `v1.49.0`) are complete and passing, **but** remote GitHub Actions Kotlin compilation, git commit/tag creation, physical Android device acceptance testing, live Authorized Companion pairing, and optional external host rebuild worker deployment remain **`BLOCKED`** or **`NOT TESTED`** outside this browser-only container.
 
 ## 1. Repository State & Version Metadata
-- **Starting branch / commit:** `BLOCKED` (no `.git` directory is present in the container; user must commit and push/tag `v1.48.0` from their workstation)
-- **Package version (`package.json`):** `1.48.0`
-- **Android `versionName` / `versionCode` (`src/core/security.ts`):** `1.48.0` / `58`
+- **Starting branch / commit:** `BLOCKED` (no `.git` directory is present in the container; user must commit and push/tag `v1.49.0` from their workstation)
+- **Package version (`package.json`):** `1.49.0`
+- **Android `versionName` / `versionCode` (`src/core/security.ts`):** `1.49.0` / `59`
 - **Application ID:** `com.aistudio.apkinspector.vkmqtr`
 - **Authoritative lockfile:** `bun.lock` (enforced via `bun install --frozen-lockfile` across all 3 GitHub Actions workflows)
-- **Testing Lab version (`src/engines/testingLabEngine.ts`):** `1.48.0` (14 isolated `TEST_FIXTURE` checks)
+- **Testing Lab version (`src/engines/testingLabEngine.ts`):** `1.49.0` (14 isolated `TEST_FIXTURE` checks)
 
 ## 2. Files Created & Modified Across Batches 1–11 (Phases 0–10)
 - **Phase 0 (Baseline Audit):**
@@ -69,8 +69,8 @@
 - **Vulnerability scan (`npm audit` / supply-chain check):** `NOT TESTED` (run in owner CI / workstation).
 
 ## 6. Automated Verification Commands & Results
-- **Unit & integration tests:** `npx --yes tsx --test src/engines/*.test.ts` — **`194/194` passing across `43` suites** (`0` failed, `0` skipped, `0` cancelled).
-- **Release policy & signing-material scan:** `node scripts/verify-release-policy.mjs --scan-secrets --tag v1.48.0` — PASS (inspected repository files, zero forbidden signing files, tag/version parity verified).
+- **Unit & integration tests:** `npx --yes tsx --test src/engines/*.test.ts` — **`200/200` passing across `44` suites** (`0` failed, `0` skipped, `0` cancelled).
+- **Release policy & signing-material scan:** `node scripts/verify-release-policy.mjs --scan-secrets --tag v1.49.0` — PASS (inspected repository files, zero forbidden signing files, tag/version parity verified).
 - **Typecheck & Lint:** `tsc --noEmit` (`lint_applet`) — PASS (`0` errors).
 - **Production Build:** `compile_applet` (`tsc --noEmit && vite build`) — PASS.
 - **Headless Chromium A11y / Responsive Audit (`1440×900` & `390×844`):**
@@ -115,6 +115,6 @@
 | `P2-01` | Read-only SQLite & resource workbench | `PASS` | `LOAD_EXTENSION` and mutating SQL blocked |
 | `P2-02` | Isolated Automated Test Lab (`TEST_FIXTURE`) | `PASS` | 14/14 checks isolated and SHA-256 labeled |
 | `P0-08` | Separated CI / Candidate / Release workflows | `WAIVED BY OWNER` *(main auto-release)* | Owner confirmed auto-publishing immutable releases on `main`; no `--clobber`, cleanup/checksums kept |
-| Git | Commit & tag `v1.48.0` | `BLOCKED` | No `.git` directory in container |
+| Git | Commit & tag `v1.49.0` | `BLOCKED` | No `.git` directory in container |
 | A11y/Perf | Browser Chromium responsive & a11y smoke | `PASS` | `1440×900` & `390×844`, 0 errors, truncation fixed |
 | Supply Chain | Automated `npm audit` / CVE scan | `NOT TESTED` | Run in owner workstation / CI |

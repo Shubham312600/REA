@@ -11,6 +11,7 @@ import type {
 
 export * from './providerContracts';
 export * from './pluginHealth';
+export * from './previewCapabilities';
 export { browserProvider } from './browserProvider';
 export { capacitorAndroidProvider } from './capacitorAndroidProvider';
 

@@ -22,9 +22,10 @@ import { formatByteSize, formatTimestamp } from '../core/format';
 import { installSessionStore } from '../core/installSessionStore';
 import { nativeStagingStore } from '../core/nativeStagingStore';
 import {
+  derivePreviewCapabilities,
   getActiveNativeProvider,
+  getVirtualizationAssessments,
   REA_NATIVE_PLUGIN_IDS,
-  summarizePluginHealth,
   type InstallSessionStatusSnapshot,
   type PackageInstallVerification,
 } from '../core/providers';
@@ -67,30 +68,6 @@ function checkTone(status: CompatibilityCheckItem['status']): 'ready' | 'caution
   }
 }
 
-const STRATEGY_B_OPTIONS = [
-  {
-    name: 'VirtualApp',
-    verdict: 'Not Embedded',
-    tone: 'error' as const,
-    detail:
-      'Relies on private binder/process virtualization hooks with strict Android 14–16 compatibility and license/play-policy risks.',
-  },
-  {
-    name: 'BlackBox / SandVXposed',
-    verdict: 'Not Embedded',
-    tone: 'error' as const,
-    detail:
-      'Hook-based user-space containers are unsupported on unprivileged Android hosts and unavailable inside web browsers.',
-  },
-  {
-    name: 'AVF / pKVM Microdroid',
-    verdict: 'OS-Restricted',
-    tone: 'caution' as const,
-    detail:
-      'Android Virtualization Framework requires hardware-backed pKVM and privileged OS permissions unavailable to standard apps or browsers.',
-  },
-];
-
 export function ActualPreviewScreen({ projectId }: { projectId: string }) {
   const {
     projects,
@@ -105,12 +82,15 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
     refreshPluginHealth,
   } = useAppState();
   const project = projects.find((p) => p.id === projectId) ?? null;
-  const isNative = Boolean(
-    nativeHandshake?.nativeHostAvailable && nativeHandshake.activeEngine === 'NATIVE_ANDROID_HOST',
-  );
+  const previewCapabilities = derivePreviewCapabilities(nativeHandshake, pluginHealth);
+  const isNative = previewCapabilities.hostRuntime === 'android-native';
   const installerHealth = pluginHealth?.plugins.ReaPackageInstaller ?? null;
   const workspaceHealth = pluginHealth?.plugins.ReaWorkspace ?? null;
-  const healthSummary = summarizePluginHealth(pluginHealth);
+  const healthSummary = {
+    ready: previewCapabilities.verifiedPluginsReady,
+    total: previewCapabilities.verifiedPluginsTotal,
+  };
+  const strategyBOptions = getVirtualizationAssessments(previewCapabilities);
   const nonReadyPlugins = pluginHealth
     ? REA_NATIVE_PLUGIN_IDS.filter((id) => pluginHealth.plugins[id]?.state !== 'READY').map(
         (id) => `${id}: ${pluginHealth.plugins[id]?.state ?? 'UNAVAILABLE'}`,
@@ -341,7 +321,7 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
       localStore.getScreenshots(projectId),
     ]).then(async ([extraction, archive, shots]) => {
       if (!active) return;
-      const baseReport = buildCompatibilityReport(project, extraction ?? null);
+      const baseReport = buildCompatibilityReport(project, extraction ?? null, previewCapabilities);
       let sig = { schemeLabel: null as string | null, certSha256: null as string | null };
       if (archive) {
         sig = await readApkSigningInfo(archive);
@@ -358,7 +338,12 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
     return () => {
       active = false;
     };
-  }, [project, projectId]);
+  }, [
+    project,
+    projectId,
+    nativeHandshake,
+    pluginHealth,
+  ]);
 
   useEffect(() => {
     if (
@@ -1301,16 +1286,22 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
               assessment for each evaluated runtime isolation option:
             </p>
             <div className="flex flex-col gap-2">
-              {STRATEGY_B_OPTIONS.map((opt) => (
+              {strategyBOptions.map((opt) => (
                 <div
-                  key={opt.name}
-                  className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-1"
+                  key={opt.id}
+                  className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-ink-primary">{opt.name}</span>
-                    <StatusChip label={opt.verdict} tone={opt.tone} />
+                    <StatusChip label={opt.displayLabel} tone={opt.tone} />
                   </div>
-                  <p className="text-xs text-ink-secondary">{opt.detail}</p>
+                  <p className="text-xs text-ink-secondary">{opt.reason}</p>
+                  <p className="text-[11px] text-ink-secondary/90">
+                    <span className="font-semibold text-ink-primary">Evidence:</span> {opt.evidence}
+                  </p>
+                  <p className="text-[11px] text-info">
+                    <span className="font-semibold">Next action:</span> {opt.nextAction}
+                  </p>
                 </div>
               ))}
             </div>

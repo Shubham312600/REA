@@ -41,6 +41,11 @@ import {
 } from '../engines/previewExport';
 import { describePreviewModeBoundary } from '../features/preview/previewContracts';
 import {
+  analyzeZeroNodeScreen,
+  buildPreviewResourceStats,
+  type ZeroNodeActionLink,
+} from '../features/preview/screenDiagnostics';
+import {
   createInitialSimulationState,
   resetPreviewSimulationState,
   simulateSeekAction,
@@ -207,20 +212,36 @@ export function ReconstructedPreviewScreen({
   const activeScreen = screens.find((s) => s.id === selectedScreenId) ?? screens[0] ?? null;
 
   const compiled = useMemo(() => {
-    if (!activeScreen || !decompilerData) return null;
-    const xmlDoc = decompilerData.xmlDocuments.find((d) => d.path === activeScreen.layoutPath);
-    if (!xmlDoc) return null;
+    if (!activeScreen) return null;
+    const xmlDoc = decompilerData?.xmlDocuments.find((d) => d.path === activeScreen.layoutPath);
+    const compileOpts = {
+      drawableXmlByPath,
+      extraction,
+      decompilerData,
+      splitCount: project?.splitCount ?? 1,
+    };
+    if (!xmlDoc) {
+      return compileLayoutToIrCached({
+        projectId,
+        apkSha256: project?.fileMetadata.sha256Hex ?? 'unknown',
+        screen: activeScreen,
+        rawXml: '',
+        resources: decompilerData?.resources ?? [],
+        profile,
+        options: compileOpts,
+      });
+    }
     return compileLayoutToIrCached({
       projectId,
       apkSha256: project?.fileMetadata.sha256Hex ?? 'unknown',
       screen: activeScreen,
       rawXml: xmlDoc.content,
-      resources: decompilerData.resources,
+      resources: decompilerData?.resources ?? [],
       profile,
-      options: { drawableXmlByPath },
+      options: compileOpts,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, project?.fileMetadata.sha256Hex, activeScreen, decompilerData, profile, drawableXmlByPath, syncedOverlay.previewCacheKey]);
+  }, [projectId, project?.fileMetadata.sha256Hex, project?.splitCount, activeScreen, extraction, decompilerData, profile, drawableXmlByPath, syncedOverlay.previewCacheKey]);
 
   const allNodes = useMemo(() => collectNodes(compiled?.root ?? null), [compiled]);
   const unsupportedNodes = useMemo(() => allNodes.filter((n) => n.isUnsupported), [allNodes]);
@@ -243,6 +264,55 @@ export function ReconstructedPreviewScreen({
     }
     return rows;
   }, [allNodes]);
+
+  const zeroNodeAnalysis = useMemo(() => {
+    if (!activeScreen || compiled?.root) return null;
+    return analyzeZeroNodeScreen({
+      screen: activeScreen,
+      rawXml: compiled?.rawXml ?? '',
+      extraction,
+      decompilerData,
+      splitCount: project?.splitCount ?? 1,
+      diagnostics: compiled?.diagnostics ?? [],
+    });
+  }, [activeScreen, compiled, extraction, decompilerData, project?.splitCount]);
+
+  const resourceStats = useMemo(
+    () =>
+      buildPreviewResourceStats({
+        allNodes,
+        resolvedCount: resolvedResourcesUsed.length,
+        unsupportedCount: unsupportedNodes.length,
+        decompilerData,
+        zeroNodeReason: zeroNodeAnalysis?.reason ?? null,
+      }),
+    [allNodes, resolvedResourcesUsed.length, unsupportedNodes.length, decompilerData, zeroNodeAnalysis?.reason],
+  );
+
+  const handleZeroNodeAction = (action: ZeroNodeActionLink) => {
+    switch (action.target) {
+      case 'RAW_XML':
+        setCanvasTab('RAW_XML');
+        return;
+      case 'RESOURCES_TAB':
+        setCanvasTab('RESOURCES');
+        return;
+      case 'DIAGNOSTICS_TAB':
+        setInspectorTab('DIAGNOSTICS');
+        setMobileInspectorOpen(true);
+        return;
+      case 'EXPLORER_CLASS':
+      case 'EXPLORER_XML':
+        navigate({ name: 'explorer', projectId, documentId: action.targetId });
+        return;
+      case 'DECOMPILER':
+        navigate({ name: 'decompiler', projectId });
+        return;
+      case 'ACTUAL_PREVIEW':
+        navigate({ name: 'actual_preview', projectId });
+        return;
+    }
+  };
 
   const selectedNode = findNodeById(compiled?.root ?? null, selectedNodeId);
 
@@ -955,13 +1025,59 @@ export function ReconstructedPreviewScreen({
               </div>
 
               {canvasTab === 'RAW_XML' ? (
-                <pre className="flex-1 overflow-auto p-3 font-mono-code text-[11px] leading-5 bg-canvas text-ink-primary whitespace-pre">
-                  {compiled?.rawXml ?? 'No decoded XML payload for this screen.'}
-                </pre>
+                compiled?.rawXml && compiled.rawXml.trim() ? (
+                  <pre className="flex-1 overflow-auto p-3 font-mono-code text-[11px] leading-5 bg-canvas text-ink-primary whitespace-pre">
+                    {compiled.rawXml}
+                  </pre>
+                ) : (
+                  <div className="flex-1 overflow-auto p-4 bg-canvas flex flex-col items-center justify-center text-center gap-2">
+                    <Code2 className="h-6 w-6 text-ink-secondary opacity-70" />
+                    <div className="text-xs font-semibold text-ink-primary">
+                      {zeroNodeAnalysis?.headline ?? 'No Decoded XML Payload'}
+                    </div>
+                    <p className="text-[11px] text-ink-secondary max-w-md">
+                      {zeroNodeAnalysis?.explanation ?? 'No decoded XML payload is attached to this screen.'}
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-2 mt-1">
+                      <button
+                        type="button"
+                        onClick={() => navigate({ name: 'decompiler', projectId })}
+                        className="h-9 px-3 rounded-lg bg-primary text-on-primary text-xs font-semibold"
+                      >
+                        Open Decompiler
+                      </button>
+                      {zeroNodeAnalysis?.trace.matchedClassId && (
+                        <button
+                          type="button"
+                          onClick={() => navigate({ name: 'explorer', projectId, documentId: `class:${zeroNodeAnalysis.trace.matchedClassId}` })}
+                          className="h-9 px-3 rounded-lg border border-outline-variant bg-surface-low text-ink-primary text-xs font-semibold"
+                        >
+                          Open Class / Smali
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
               ) : canvasTab === 'RESOURCES' ? (
                 <div className="flex-1 overflow-auto p-3 flex flex-col gap-1.5 bg-canvas">
                   {resolvedResourcesUsed.length === 0 ? (
-                    <div className="text-xs text-ink-secondary p-4 text-center">No resource references resolved for this layout.</div>
+                    <div className="rounded-xl border border-outline-variant bg-surface-low p-4 text-xs flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-ink-primary">Resolved Resources: 0</strong>
+                        <StatusChip
+                          label={`${resourceStats.totalDecodedResources} in ARSC`}
+                          tone={resourceStats.totalDecodedResources > 0 ? 'info' : 'caution'}
+                        />
+                      </div>
+                      <p className="text-[11px] text-ink-secondary">{resourceStats.resEmptyExplanation}</p>
+                      <button
+                        type="button"
+                        onClick={() => navigate({ name: 'decompiler', projectId })}
+                        className="h-9 px-3 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold self-start"
+                      >
+                        Inspect Decompiler / Resources
+                      </button>
+                    </div>
                   ) : (
                     resolvedResourcesUsed.slice(0, 120).map((r, i) => (
                       <div key={i} className="rounded-lg border border-outline-variant bg-surface-low px-2.5 py-2 text-[11px] font-mono-code flex items-center justify-between gap-2">
@@ -990,7 +1106,16 @@ export function ReconstructedPreviewScreen({
                     </div>
                   )}
                   {unsupportedNodes.length === 0 ? (
-                    <div className="text-xs text-ink-secondary p-4 text-center">No unsupported widgets flagged in this layout.</div>
+                    <div className="rounded-xl border border-outline-variant bg-surface-low p-4 text-xs flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-ink-primary">Unsupported Widgets: 0</strong>
+                        <StatusChip
+                          label={`${resourceStats.compiledNodeCount} nodes`}
+                          tone={resourceStats.compiledNodeCount > 0 ? 'ready' : 'caution'}
+                        />
+                      </div>
+                      <p className="text-[11px] text-ink-secondary">{resourceStats.unsupEmptyExplanation}</p>
+                    </div>
                   ) : (
                     unsupportedNodes.map((u) => (
                       <div key={u.id} className="rounded-lg border border-caution/35 bg-surface-low p-2.5 text-xs">
@@ -1033,9 +1158,106 @@ export function ReconstructedPreviewScreen({
                       </div>
                       {compiled?.root ? (
                         renderIrNode(compiled.root)
+                      ) : zeroNodeAnalysis ? (
+                        <div className="p-2 flex flex-col gap-2.5 text-left">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-ink-primary leading-snug">{zeroNodeAnalysis.headline}</div>
+                              <div className="text-[10px] font-mono-code text-ink-secondary mt-0.5 truncate">
+                                {zeroNodeAnalysis.trace.activityName ?? activeScreen?.subtitle}
+                              </div>
+                            </div>
+                            <StatusChip label={zeroNodeAnalysis.badge} tone={zeroNodeAnalysis.tone} />
+                          </div>
+
+                          <p className="text-[11px] text-ink-secondary leading-relaxed">{zeroNodeAnalysis.explanation}</p>
+
+                          <div className="rounded-lg border border-outline-variant bg-surface-container/60 p-2 flex flex-col gap-1.5">
+                            <div className="text-[10px] font-semibold uppercase tracking-wide text-ink-secondary">
+                              Extraction &amp; Decode Pipeline
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {zeroNodeAnalysis.stageChecks.map((st) => (
+                                <div key={st.id} className="rounded-md bg-surface-low border border-outline-variant/60 px-2 py-1 flex flex-col gap-0.5 min-w-0">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="text-[10px] font-semibold text-ink-primary truncate">{st.label}</span>
+                                    <span
+                                      className={`text-[9px] font-mono-code font-bold shrink-0 ${
+                                        st.status === 'OK'
+                                          ? 'text-ready'
+                                          : st.status === 'WARN'
+                                            ? 'text-caution'
+                                            : 'text-ink-secondary'
+                                      }`}
+                                    >
+                                      {st.status} ({st.count})
+                                    </span>
+                                  </div>
+                                  <span className="text-[9px] text-ink-secondary leading-tight truncate">{st.detail}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+
+                          {zeroNodeAnalysis.trace.activityName && (
+                            <div className="rounded-lg border border-outline-variant bg-surface-container/40 p-2 text-[10px] font-mono-code text-ink-secondary flex flex-col gap-0.5">
+                              <div className="font-sans text-[10px] font-semibold uppercase tracking-wide text-ink-secondary mb-0.5">
+                                Activity UI-Source Trace
+                              </div>
+                              <div>
+                                Class:{' '}
+                                <span className="text-ink-primary">
+                                  {zeroNodeAnalysis.trace.matchedClassName ?? 'Not matched (obfuscated or missing DEX)'}
+                                </span>
+                              </div>
+                              <div>
+                                setContentView / inflate:{' '}
+                                <span className="text-ink-primary">{zeroNodeAnalysis.trace.hasSetContentViewCall ? 'Detected' : 'Not detected'}</span>
+                              </div>
+                              {zeroNodeAnalysis.trace.hexLayoutRefs.length > 0 && (
+                                <div className="truncate">
+                                  Hex refs: <span className="text-primary">{zeroNodeAnalysis.trace.hexLayoutRefs.join(', ')}</span>
+                                </div>
+                              )}
+                              {zeroNodeAnalysis.trace.hasThemeOrWindowBgHint && (
+                                <div>
+                                  Splash/Theme hint: <span className="text-info">windowBackground / SplashScreen</span>
+                                </div>
+                              )}
+                              {zeroNodeAnalysis.trace.candidateXmlPaths.length > 0 && (
+                                <div className="truncate">
+                                  Candidate XML: <span className="text-primary">{zeroNodeAnalysis.trace.candidateXmlPaths[0]}</span>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          <ul className="text-[11px] text-ink-secondary list-disc pl-4 space-y-0.5">
+                            {zeroNodeAnalysis.recoverySteps.map((step, i) => (
+                              <li key={i}>{step}</li>
+                            ))}
+                          </ul>
+
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {zeroNodeAnalysis.actions.map((act, i) => (
+                              <button
+                                key={act.id}
+                                type="button"
+                                onClick={() => handleZeroNodeAction(act)}
+                                className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold ${
+                                  i === 0
+                                    ? 'bg-primary text-on-primary'
+                                    : 'border border-outline-variant bg-surface-container text-ink-primary'
+                                }`}
+                              >
+                                {act.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       ) : (
                         <div className="p-4 text-xs text-ink-secondary text-center">
-                          Unable to compile layout IR. Switch to Raw XML to inspect.
+                          No layout nodes available. Open Diagnostics for stage details.
                         </div>
                       )}
                     </div>

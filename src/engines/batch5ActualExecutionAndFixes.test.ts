@@ -328,10 +328,15 @@ describe('Dual Preview Batch 5: Actual Android Execution Fixes (C/D/E) & Safe La
       join(process.cwd(), 'src', 'screens', 'ActualPreviewScreen.tsx'),
       'utf8',
     );
-    // Bug C: must not display misleading registeredPlugins.length
+    // Bug C: must not display misleading registeredPlugins.length; delegates to unified PreviewCapabilities
     assert.equal(screenSrc.includes('nativeHandshake.registeredPlugins.length'), false);
-    assert.match(screenSrc, /summarizePluginHealth\(pluginHealth\)/);
+    assert.match(screenSrc, /derivePreviewCapabilities\(nativeHandshake, pluginHealth\)/);
     assert.match(screenSrc, /Verified plugins:/);
+    const capSrc = readFileSync(
+      join(process.cwd(), 'src', 'core', 'providers', 'previewCapabilities.ts'),
+      'utf8',
+    );
+    assert.match(capSrc, /summarizePluginHealth\(pluginHealth \?\? null\)/);
 
     // Bug D: always-accessible Grant Install Permission + focus/visibility refresh
     assert.match(screenSrc, /Grant Install Permission/);

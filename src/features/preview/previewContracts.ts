@@ -84,6 +84,48 @@ export const PREVIEW_DIAGNOSTIC_CATALOG: Readonly<Record<PreviewDiagnosticCode, 
     summary: 'Compiled preview cache was rebuilt because APK bytes, working copy, profile, or schema changed.',
     recovery: 'No action needed.',
   },
+  PREVIEW_DECOMPILER_REQUIRED: {
+    code: 'PREVIEW_DECOMPILER_REQUIRED',
+    defaultSeverity: 'INFO',
+    summary: 'Decompiler has not decoded DEX classes, XML layouts, or resources.arsc yet.',
+    recovery: 'Open Decompiler Engine and run decoding before inspecting static previews.',
+  },
+  PREVIEW_NO_LAYOUT_LINKED: {
+    code: 'PREVIEW_NO_LAYOUT_LINKED',
+    defaultSeverity: 'INFO',
+    summary: 'No decoded res/layout XML file could be linked to this Activity.',
+    recovery: 'Inspect the Activity class/Smali in Code Explorer or preview a standalone file under Layouts.',
+  },
+  PREVIEW_MISSING_RESOURCES: {
+    code: 'PREVIEW_MISSING_RESOURCES',
+    defaultSeverity: 'WARN',
+    summary: 'The decoded resources.arsc table contains 0 entries, preventing resource ID resolution.',
+    recovery: 'Open Decompiler → Resources to check for decoder warnings or missing split APKs.',
+  },
+  PREVIEW_SPLIT_RESOURCE_MISSING: {
+    code: 'PREVIEW_SPLIT_RESOURCE_MISSING',
+    defaultSeverity: 'WARN',
+    summary: 'This multi-split APK package is missing decoded resource entries.',
+    recovery: 'Import the complete .apks or .xapk bundle containing base and resource splits.',
+  },
+  PREVIEW_EMPTY_XML: {
+    code: 'PREVIEW_EMPTY_XML',
+    defaultSeverity: 'WARN',
+    summary: 'The linked XML layout entry exists but its decoded content is empty.',
+    recovery: 'Check Raw XML or Decompiler status warnings for truncated AXML output.',
+  },
+  PREVIEW_THEME_SPLASH_ONLY: {
+    code: 'PREVIEW_THEME_SPLASH_ONLY',
+    defaultSeverity: 'INFO',
+    summary: 'This splash/launch Activity likely renders via a manifest theme/windowBackground or forwards immediately to another Activity.',
+    recovery: 'Inspect manifest theme/drawable XMLs and the Activity class in Code Explorer.',
+  },
+  PREVIEW_PROGRAMMATIC_UI: {
+    code: 'PREVIEW_PROGRAMMATIC_UI',
+    defaultSeverity: 'INFO',
+    summary: 'This Activity appears to construct views programmatically in code rather than inflating a static XML layout.',
+    recovery: 'Open the matched class in Code Explorer or run on an Android device for genuine UI output.',
+  },
 };
 
 const CONFIRMED_STATIC_ORIGINS = new Set<PreviewEvidenceSource>([

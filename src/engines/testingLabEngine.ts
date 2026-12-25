@@ -34,7 +34,7 @@ import {
 import { parseImportedRuntimeLog } from './runtimeEvidenceEngine';
 
 export const TESTING_LAB_SCHEMA_VERSION = '1.0';
-export const TESTING_LAB_VERSION = '1.48.0';
+export const TESTING_LAB_VERSION = '1.50.0';
 
 export const TESTING_LAB_DISCLAIMER =
   'TEST_FIXTURE ONLY: Every result below executes against small, deterministic in-memory fixtures. These checks verify REA engine logic—they are never proof that your imported APK passed.';

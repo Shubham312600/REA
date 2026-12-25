@@ -24,6 +24,8 @@ import { createResourceResolver, type ResourceResolverIndex } from '../features/
 import { parseSafeDrawableXml } from '../features/preview/drawablePreview';
 import { parseXmlDocumentSafe, type SafeXmlElement } from '../features/preview/xmlLiteParser';
 import { defaultPreviewIrCache, fastContentHash, type PreviewIrCache } from '../features/preview/previewCache';
+import { analyzeZeroNodeScreen } from '../features/preview/screenDiagnostics';
+import type { PreviewCapabilities } from '../core/providers/previewCapabilities';
 
 export const DEFAULT_DEVICE_PROFILE: DevicePreviewProfile = {
   formFactor: 'COMPACT',
@@ -567,6 +569,9 @@ export interface CompileLayoutOptions {
   resolver?: ResourceResolverIndex;
   drawableXmlByPath?: Map<string, string>;
   staticNavByNodeId?: Map<string, string>;
+  extraction?: ExtractionReport | null;
+  decompilerData?: DecompilerProjectData | null;
+  splitCount?: number;
 }
 
 export function compileLayoutToIr(
@@ -582,24 +587,75 @@ export function compileLayoutToIr(
   let nodeCounter = 0;
 
   if (!rawXml || !rawXml.trim()) {
-    diagnostics.push(
-      createPreviewDiagnostic(
-        screen.kind === 'COMPOSE_DESTINATION' ? 'PREVIEW_COMPOSE_RUNTIME_REQUIRED' : 'PREVIEW_NO_LAYOUTS',
-        screen.kind === 'COMPOSE_DESTINATION'
-          ? 'Compose destination requires Android runtime rendering.'
-          : 'No decoded XML payload available for this screen.',
-      ),
-    );
+    const analysis = analyzeZeroNodeScreen({
+      screen,
+      rawXml: rawXml ?? '',
+      extraction: options?.extraction ?? null,
+      decompilerData: options?.decompilerData ?? (resources.length > 0 || options?.extraction ? {
+        job: {
+          jobId: 'inline',
+          projectId: options?.extraction?.projectId ?? '',
+          cacheKey: 'inline',
+          providerId: 'inline',
+          providerVersion: '1',
+          extractionVersion: options?.extraction?.extractionVersion ?? 1,
+          activeMappingSha256: null,
+          status: 'COMPLETED',
+          completedAtEpochMs: 0,
+          totalDexCount: 0,
+          totalClassCount: 0,
+          decompiledClassCount: 0,
+          totalMethodCount: 0,
+          decodedResourceCount: resources.length,
+          cacheHit: false,
+          warnings: [],
+        },
+        classes: [],
+        resources,
+        xmlDocuments: [],
+        dexVersions: [],
+      } : null),
+      splitCount: options?.splitCount ?? 1,
+    });
+
+    if (screen.kind === 'COMPOSE_DESTINATION') {
+      diagnostics.push(
+        createPreviewDiagnostic(
+          'PREVIEW_COMPOSE_RUNTIME_REQUIRED',
+          analysis.explanation,
+        ),
+      );
+    } else if (analysis.reason === 'NO_DECOMPILER_DATA') {
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_DECOMPILER_REQUIRED', analysis.explanation));
+    } else if (analysis.reason === 'LAYOUT_XML_EMPTY') {
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_EMPTY_XML', analysis.explanation));
+    } else if (analysis.reason === 'MISSING_SPLIT_RESOURCES') {
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_SPLIT_RESOURCE_MISSING', analysis.explanation));
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_NO_LAYOUT_LINKED', analysis.headline));
+    } else if (analysis.reason === 'MISSING_RESOURCES_TABLE') {
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_MISSING_RESOURCES', analysis.explanation));
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_NO_LAYOUT_LINKED', analysis.headline));
+    } else if (analysis.reason === 'THEME_OR_SPLASH_BACKGROUND') {
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_THEME_SPLASH_ONLY', analysis.explanation));
+    } else if (analysis.reason === 'PROGRAMMATIC_VIEW_UI') {
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_PROGRAMMATIC_UI', analysis.explanation));
+    } else if (analysis.reason === 'LAYOUT_XML_MISSING') {
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_NO_LAYOUTS', analysis.explanation));
+    } else {
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_NO_LAYOUT_LINKED', analysis.explanation));
+    }
+
     return {
       screen: {
         ...screen,
         compilationStatus: screen.kind === 'COMPOSE_DESTINATION' ? 'RUNTIME_REQUIRED' : 'PARTIAL',
       },
       root: null,
-      rawXml,
+      rawXml: rawXml ?? '',
       diagnostics,
       nodeCount: 0,
       usedQualifiers: Array.from(usedQualifiers),
+      zeroNodeReason: analysis.reason,
       schemaVersion: PREVIEW_IR_SCHEMA_VERSION,
     };
   }
@@ -620,6 +676,7 @@ export function compileLayoutToIr(
         diagnostics,
         nodeCount: 0,
         usedQualifiers: Array.from(usedQualifiers),
+        zeroNodeReason: 'MALFORMED_XML',
         schemaVersion: PREVIEW_IR_SCHEMA_VERSION,
       };
     }
@@ -841,6 +898,7 @@ export function compileLayoutToIr(
       diagnostics,
       nodeCount: 0,
       usedQualifiers: Array.from(usedQualifiers),
+      zeroNodeReason: 'UNEXPECTED_COMPILER_ERROR',
       schemaVersion: PREVIEW_IR_SCHEMA_VERSION,
     };
   }
@@ -896,6 +954,7 @@ export function compileLayoutToIrCached(params: {
 export function buildCompatibilityReport(
   project: InspectorProject,
   extraction: ExtractionReport | null,
+  capabilities?: PreviewCapabilities | null,
 ): CompatibilityReport {
   const manifest = extraction?.manifestOverview ?? null;
   const minSdk = manifest?.minSdkVersion ?? project.minSdkVersion;
@@ -904,40 +963,105 @@ export function buildCompatibilityReport(
   const resizeable = manifest?.resizeableActivity ?? true;
   const permissions = manifest?.permissions ?? [];
 
+  const isNative = capabilities?.hostRuntime === 'android-native';
+  const deviceApi = isNative ? capabilities?.androidApiLevel : undefined;
+  const deviceAbis = isNative ? capabilities?.supportedAbis ?? [] : [];
+
+  const sdkStatus: CompatibilityCheckItem['status'] =
+    minSdk === null
+      ? 'WARN'
+      : deviceApi !== undefined
+      ? deviceApi >= minSdk
+        ? 'PASS'
+        : 'BLOCKING'
+      : 'INFO';
+
+  const abiMatches =
+    project.nativeAbis.length === 0 ||
+    deviceAbis.length === 0 ||
+    project.nativeAbis.some((abi) => deviceAbis.includes(abi));
+
+  const abiStatus: CompatibilityCheckItem['status'] =
+    isNative && deviceAbis.length > 0 && project.nativeAbis.length > 0
+      ? abiMatches
+        ? 'PASS'
+        : 'BLOCKING'
+      : project.nativeAbis.length === 0 || project.nativeAbis.includes('arm64-v8a')
+      ? 'INFO'
+      : 'WARN';
+
+  const hostCheck: CompatibilityCheckItem = isNative
+    ? {
+        id: 'chk_browser_sandbox',
+        label: 'Host Execution Environment',
+        value: capabilities.deviceLabel ?? 'Native Android Capacitor Bridge',
+        status: capabilities.canInstallApk ? 'PASS' : 'WARN',
+        evidenceSource: 'OBSERVED_DEVICE',
+        detail: capabilities.canInstallApk
+          ? `Connected to native Android host (${capabilities.verifiedPluginsReady}/${capabilities.verifiedPluginsTotal} plugins READY). User-confirmed PackageInstaller flow is available.`
+          : `Connected to native Android host (${capabilities.verifiedPluginsReady}/${capabilities.verifiedPluginsTotal} plugins READY). ${capabilities.limitations[0] ?? 'Complete installer setup before installing.'}`,
+        limitation: capabilities.canInstallApk
+          ? 'Target APKs still require explicit Android PackageInstaller confirmation and never execute inside REA.'
+          : capabilities.limitations.join(' '),
+      }
+    : {
+        id: 'chk_browser_sandbox',
+        label: 'Host Execution Environment',
+        value: 'Web Browser Sandbox',
+        status: 'BLOCKING',
+        evidenceSource: 'BROWSER_RUNTIME',
+        detail:
+          'Browsers cannot invoke Android PackageInstaller or execute Dalvik/ART APKs natively. Use Reconstructed Preview & Code Explorer for static inspection.',
+        limitation: 'Requires a native Android Capacitor plugin with PackageInstaller on a physical device.',
+      };
+
   const checks: CompatibilityCheckItem[] = [
-    {
-      id: 'chk_browser_sandbox',
-      label: 'Host Execution Environment',
-      value: 'Web Browser Sandbox',
-      status: 'BLOCKING',
-      evidenceSource: 'BROWSER_RUNTIME',
-      detail:
-        'Browsers cannot invoke Android PackageInstaller or execute Dalvik/ART APKs natively. Use Reconstructed Preview & Code Explorer for static inspection.',
-      limitation: 'Requires a native Android Capacitor plugin with PackageInstaller on a physical device.',
-    },
+    hostCheck,
     {
       id: 'chk_sdk',
-      label: 'SDK Declaration (Static)',
-      value: `minSdk ${minSdk ?? '?'} / targetSdk ${targetSdk ?? '?'}`,
-      status: minSdk !== null ? 'INFO' : 'WARN',
-      evidenceSource: 'STATIC_ANALYSIS',
+      label: deviceApi !== undefined ? 'SDK Compatibility (Live Device)' : 'SDK Declaration (Static)',
+      value:
+        deviceApi !== undefined
+          ? `Device API ${deviceApi} vs minSdk ${minSdk ?? '?'} / targetSdk ${targetSdk ?? '?'}`
+          : `minSdk ${minSdk ?? '?'} / targetSdk ${targetSdk ?? '?'}`,
+      status: sdkStatus,
+      evidenceSource: deviceApi !== undefined ? 'OBSERVED_DEVICE' : 'STATIC_ANALYSIS',
       detail:
-        minSdk !== null
-          ? `Manifest declares minSdk=${minSdk} and targetSdk=${targetSdk ?? 'unspecified'}. Actual device compatibility must be verified against a connected Android API level.`
-          : 'Extract artifacts to read uses-sdk values from AndroidManifest.xml.',
-      limitation: 'Static manifest check only — no physical device API level connected.',
+        minSdk === null
+          ? 'Extract artifacts to read uses-sdk values from AndroidManifest.xml.'
+          : deviceApi !== undefined
+          ? deviceApi >= minSdk
+            ? `Device API ${deviceApi} satisfies declared minSdk=${minSdk} (targetSdk=${targetSdk ?? 'unspecified'}).`
+            : `Device API ${deviceApi} is lower than declared minSdk=${minSdk}; Android will reject installation.`
+          : `Manifest declares minSdk=${minSdk} and targetSdk=${targetSdk ?? 'unspecified'}. Actual device compatibility must be verified against a connected Android API level.`,
+      limitation:
+        deviceApi !== undefined
+          ? 'API level verified against live host handshake; OS-level runtime behavior still requires launch testing.'
+          : 'Static manifest check only — no physical device API level connected.',
     },
     {
       id: 'chk_abi',
-      label: 'Native ABI Directories (Static)',
-      value: project.nativeAbis.length > 0 ? project.nativeAbis.join(', ') : 'No lib/ .so entries found',
-      status: project.nativeAbis.length === 0 || project.nativeAbis.includes('arm64-v8a') ? 'INFO' : 'WARN',
-      evidenceSource: 'STATIC_ANALYSIS',
+      label: isNative && deviceAbis.length > 0 ? 'Native ABI Match (Live Device)' : 'Native ABI Directories (Static)',
+      value:
+        isNative && deviceAbis.length > 0
+          ? `${project.nativeAbis.length > 0 ? project.nativeAbis.join(', ') : 'No native libs'} vs ${deviceAbis.join(', ')}`
+          : project.nativeAbis.length > 0
+          ? project.nativeAbis.join(', ')
+          : 'No lib/ .so entries found',
+      status: abiStatus,
+      evidenceSource: isNative && deviceAbis.length > 0 ? 'OBSERVED_DEVICE' : 'STATIC_ANALYSIS',
       detail:
         project.nativeAbis.length === 0
-          ? 'No native shared-library directories detected in archive entries.'
+          ? 'No native shared-library directories detected in archive entries (pure DEX/universal).'
+          : isNative && deviceAbis.length > 0
+          ? abiMatches
+            ? `Archive ABI (${project.nativeAbis.join(', ')}) overlaps with device ABIs (${deviceAbis.join(', ')}).`
+            : `Archive ABIs (${project.nativeAbis.join(', ')}) do not match device ABIs (${deviceAbis.join(', ')}).`
           : `Archive contains ABI directory entries (${project.nativeAbis.join(', ')}). Presence does not prove library loadability on a target device.`,
-      limitation: 'Directory presence check only — does not verify runtime linking or device ABI.',
+      limitation:
+        isNative && deviceAbis.length > 0
+          ? 'ABI list match only — does not verify dynamic linking or 16 KB page-size alignment.'
+          : 'Directory presence check only — does not verify runtime linking or device ABI.',
     },
     {
       id: 'chk_splits',
