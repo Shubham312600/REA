@@ -129,9 +129,10 @@ public class VerifyKeystore {
         KeyStore ks = KeyStore.getInstance(storeType);
         try (FileInputStream fis = new FileInputStream(path)) {
             ks.load(fis, storePass.toCharArray());
-        } catch (IOException | UnrecoverableKeyException e) {
+        } catch (IOException e) {
             System.err.println("ERROR: ANDROID_KEYSTORE_PASSWORD failed to unlock the " + storeType.toUpperCase() + " keystore (wrong password or corrupt keystore).");
             System.exit(2);
+            return;
         }
 
         if (!ks.containsAlias(alias)) {
@@ -149,14 +150,16 @@ public class VerifyKeystore {
                 System.err.println("ERROR: ANDROID_KEY_ALIAS was not found in the keystore (entries present: " + count + "). Check for typos or extra spaces.");
             }
             System.exit(3);
+            return;
         }
 
         if (!ks.isKeyEntry(alias)) {
             System.err.println("ERROR: The entry for ANDROID_KEY_ALIAS is not a private key entry (it may be a trusted certificate only).");
             System.exit(4);
+            return;
         }
 
-        Key key;
+        Key key = null;
         try {
             key = ks.getKey(alias, keyPass.toCharArray());
         } catch (UnrecoverableKeyException e) {
@@ -165,6 +168,7 @@ public class VerifyKeystore {
                 : "";
             System.err.println("ERROR: ANDROID_KEY_PASSWORD could not decrypt the private key for ANDROID_KEY_ALIAS." + extra);
             System.exit(5);
+            return;
         }
 
         if (!(key instanceof PrivateKey)) {
@@ -173,6 +177,7 @@ public class VerifyKeystore {
                 : "";
             System.err.println("ERROR: KeyStore returned no readable PrivateKey for ANDROID_KEY_ALIAS." + extra);
             System.exit(6);
+            return;
         }
 
         System.out.println("Verified " + storeType.toUpperCase() + " keystore contains readable PrivateKey for ANDROID_KEY_ALIAS (values not printed).");
