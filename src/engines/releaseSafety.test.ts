@@ -102,10 +102,25 @@ describe('Phase 6 (P0-08): CI, Candidate & Public Release Safety', () => {
     assert.match(candidate, /if:\s*always\(\)/);
     assert.match(candidate, /rm -f android\/app\/release-key\.jks android\/keystore\.properties/);
 
+    // Prevent mutually exclusive GitHub Actions push filters (causes immediate workflow syntax failure)
+    for (const [name, content] of [['ci.yml', ci], ['android-candidate.yml', candidate], ['android-apk.yml', release]]) {
+      assert.equal(
+        /\btags:\s*[\s\S]*?\btags-ignore:/.test(content),
+        false,
+        `${name} must not combine tags and tags-ignore under on.push`,
+      );
+      assert.equal(
+        /\bbranches:\s*[\s\S]*?\bbranches-ignore:/.test(content),
+        false,
+        `${name} must not combine branches and branches-ignore under on.push`,
+      );
+    }
+
     // Public release: NO main-push publish, NO --clobber overwrite, explicit manual confirmation default false, sha256sum -c
     assert.equal(/refs\/heads\/main/.test(release), false);
     assert.equal(/--clobber/.test(release), false);
-    assert.match(release, /tags-ignore:\s*\n\s*-\s*'v\*-\*'/);
+    assert.match(release, /tags:\s*\n\s*-\s*'v\[0-9\]\*\.\[0-9\]\*\.\[0-9\]\*'\s*\n\s*-\s*'!v\*-\*'/);
+    assert.match(release, /!contains\(github\.ref_name,\s*'-'\)/);
     assert.match(release, /confirm_public_release:[\s\S]*?default:\s*false/);
     assert.match(release, /environment:\s*production-release/);
     assert.match(release, /sha256sum -c app-release\.apk\.sha256/);

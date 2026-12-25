@@ -1,22 +1,21 @@
-# REA v1.42.0 — Physical-Device Acceptance Docs, A11y Polish & Final Delivery Report
+# REA v1.42.1 — Android Release Workflow Trigger Fix
 
-Implements Master Plan Phase 10 (`P1-05`): repeatable 15-scenario physical-device acceptance templates under `docs/device-tests/`, responsive mobile quick-action accessibility fix, final honest delivery report under `docs/implementation/REA_INTEGRATION_AND_RELIABILITY_DELIVERY_REPORT.md`, and complete verification across Phases 0–10.
+Fixes the GitHub Actions workflow validation failure in `.github/workflows/android-apk.yml` caused by combining mutually exclusive `tags` and `tags-ignore` filters under `on.push`.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.42.0`
-- **Version code:** `49`
-- **Release tag:** `v1.42.0`
+- **App version:** `1.42.1`
+- **Version code:** `50`
+- **Release tag:** `v1.42.1`
 - **APK:** Signed release build (`app-release.apk`, produced by CI on protected version tags when signing secrets are configured)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or run the web workstation locally.
 
-## What's New in v1.42.0 (Phase 10 / P1-05)
-- **Physical-Device Acceptance Docs (`docs/device-tests/`):** Adds `README.md` (device matrix, redaction rules, NO-GO triggers) and `PHYSICAL_DEVICE_ACCEPTANCE_TEMPLATE.md` covering all 15 mandatory `P1-05` hardware scenarios with strict `PASS`/`FAIL`/`BLOCKED`/`NOT TESTED` tracking.
-- **Final Delivery Report (`docs/implementation/REA_INTEGRATION_AND_RELIABILITY_DELIVERY_REPORT.md`):** Summarizes Phases 0–10 (`v1.33.0` → `v1.42.0`) with an honest `PASS`/`FAIL`/`BLOCKED`/`NOT TESTED` matrix, security hygiene summary, dependency/lockfile status, and explicit remaining external blockers.
-- **Mobile Accessibility Polish (`src/screens/HomeScreen.tsx`):** Quick-action buttons stack cleanly on narrow mobile viewports (`390px`) so **Installed Apps** never truncates and large-text font scaling remains legible.
-- **Previously Included (v1.41.0–v1.33.0):** Phase 9 Authorized Companion protocol, SQLite `LOAD_EXTENSION` guard & Test Lab isolation; Phase 8 isolated rebuild service reference & client hash verification; Phase 7 Installed Apps Manager & unified findings/reports; Phase 6 separated CI/candidate/release workflows; Phase 5 hostile-file safety; Phase 4 runtime evidence provenance; Phase 3 PackageInstaller lifecycle; Phase 2 SAF staging & journal recovery; Phase 1 plugin health probes.
+## What's New in v1.42.1 (CI/Release Workflow Fix)
+- **Fixed `.github/workflows/android-apk.yml`:** Replaced mutually exclusive `tags` + `tags-ignore` with a valid negation filter (`!v*-*`) inside `tags:`, added a `!contains(github.ref_name, '-')` defense-in-depth guard on `build-signed`, and added `chmod +x ./gradlew` in both signed workflows.
+- **Regression Test (`src/engines/releaseSafety.test.ts`):** Added explicit assertions preventing `tags`/`tags-ignore` and `branches`/`branches-ignore` combinations in any workflow file.
+- **Previously Included (v1.42.0–v1.33.0):** Phase 10 device acceptance docs, final delivery report & mobile quick-action fix; Phase 9 Authorized Companion protocol, SQLite `LOAD_EXTENSION` guard & Test Lab isolation; Phase 8 isolated rebuild service reference & client hash verification; Phase 7 Installed Apps Manager & unified findings/reports; Phase 6 separated CI/candidate/release workflows; Phase 5 hostile-file safety; Phase 4 runtime evidence provenance; Phase 3 PackageInstaller lifecycle; Phase 2 SAF staging & journal recovery; Phase 1 plugin health probes.
 
 ## Previously Included (Batches 0–7)
 - Offline-first static inspection (`.apk`/`.apks`/`.xapk`), ZIP integrity audit, binary XML/ARSC/DEX/Smali decoding, Code Explorer, Call Graph, Code Editor, Live Update planning, APK Compare & duplicate detection, ELF/Network/SQLite/SARIF 2.1.0 security tooling, Testing Lab (14 `TEST_FIXTURE` checks), crash diagnostics, code-split lazy loading, keyboard accessibility, and 6 staged native Kotlin Capacitor plugins with idempotent CI injection and TypeScript startup handshake.

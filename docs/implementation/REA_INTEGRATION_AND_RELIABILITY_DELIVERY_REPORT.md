@@ -1,14 +1,14 @@
-# REA Integration & Reliability Delivery Report (`v1.42.0`, `versionCode: 49`)
+# REA Integration & Reliability Delivery Report (`v1.42.1`, `versionCode: 50`)
 
-> **Honesty & Release Decision Notice:** Public production promotion remains **`NO-GO`**. All in-container code, contracts, workflows, documentation, and automated tests for Master Plan Phases 0–10 (`v1.33.0` → `v1.42.0`) are complete and passing, **but** remote GitHub Actions Kotlin compilation, git commit/tag creation, physical Android device acceptance testing, live Authorized Companion pairing, and optional external host rebuild worker deployment remain **`BLOCKED`** or **`NOT TESTED`** outside this browser-only container.
+> **Honesty & Release Decision Notice:** Public production promotion remains **`NO-GO`**. All in-container code, contracts, workflows, documentation, and automated tests for Master Plan Phases 0–10 plus the `android-apk.yml` trigger fix (`v1.33.0` → `v1.42.1`) are complete and passing, **but** remote GitHub Actions Kotlin compilation, git commit/tag creation, physical Android device acceptance testing, live Authorized Companion pairing, and optional external host rebuild worker deployment remain **`BLOCKED`** or **`NOT TESTED`** outside this browser-only container.
 
 ## 1. Repository State & Version Metadata
-- **Starting branch / commit:** `BLOCKED` (no `.git` directory is present in the container; user must commit and tag `v1.42.0` from their workstation)
-- **Package version (`package.json`):** `1.42.0`
-- **Android `versionName` / `versionCode` (`src/core/security.ts`):** `1.42.0` / `49`
+- **Starting branch / commit:** `BLOCKED` (no `.git` directory is present in the container; user must commit and tag `v1.42.1` from their workstation)
+- **Package version (`package.json`):** `1.42.1`
+- **Android `versionName` / `versionCode` (`src/core/security.ts`):** `1.42.1` / `50`
 - **Application ID:** `com.aistudio.apkinspector.vkmqtr`
 - **Authoritative lockfile:** `bun.lock` (enforced via `bun install --frozen-lockfile` across all 3 GitHub Actions workflows)
-- **Testing Lab version (`src/engines/testingLabEngine.ts`):** `1.42.0` (14 isolated `TEST_FIXTURE` checks)
+- **Testing Lab version (`src/engines/testingLabEngine.ts`):** `1.42.1` (14 isolated `TEST_FIXTURE` checks)
 
 ## 2. Files Created & Modified Across Batches 1–11 (Phases 0–10)
 - **Phase 0 (Baseline Audit):**
@@ -70,7 +70,7 @@
 
 ## 6. Automated Verification Commands & Results
 - **Unit & integration tests:** `npx --yes tsx --test src/engines/*.test.ts` — **`154/154` passing across `30` suites** (`0` failed, `0` skipped, `0` cancelled).
-- **Release policy & signing-material scan:** `node scripts/verify-release-policy.mjs --scan-secrets --tag v1.42.0` — PASS (inspected repository files, zero forbidden signing files, tag/version parity verified).
+- **Release policy & signing-material scan:** `node scripts/verify-release-policy.mjs --scan-secrets --tag v1.42.1` — PASS (inspected repository files, zero forbidden signing files, tag/version parity verified).
 - **Typecheck & Lint:** `tsc --noEmit` (`lint_applet`) — PASS (`0` errors).
 - **Production Build:** `compile_applet` (`tsc --noEmit && vite build`) — PASS.
 - **Headless Chromium A11y / Responsive Audit (`1440×900` & `390×844`):**
@@ -95,7 +95,7 @@
 ## 9. Release Workflow Behavior
 - `.github/workflows/ci.yml`: `contents: read`, frozen `bun.lock`, secret scan, typecheck/lint/test/build, **debug-only** Android APK. Zero signing secrets, zero releases.
 - `.github/workflows/android-candidate.yml`: prerelease tags/manual only, `android-signing` env, `EXPECTED_CERT_SHA256`, `candidate-manifest.json`, cleanup `if: always()`, zero public release publishing.
-- `.github/workflows/android-apk.yml`: stable `vX.Y.Z` tag-only (`tags-ignore: ['v*-*']`) or manual `confirm_public_release: true` (default `false`), `production-release` env, no `refs/heads/main` publish, no `--clobber`, `sha256sum -c` re-verify, cleanup `if: always()`.
+- `.github/workflows/android-apk.yml`: stable `vX.Y.Z` tag-only (`tags: ['v[0-9]*.[0-9]*.[0-9]*', '!v*-*']` + `!contains(github.ref_name, '-')`) or manual `confirm_public_release: true` (default `false`), `production-release` env, no `refs/heads/main` publish, no `--clobber`, `sha256sum -c` re-verify, `chmod +x ./gradlew`, cleanup `if: always()`.
 
 ## 10. Final `PASS / FAIL / BLOCKED / NOT TESTED` Matrix
 | Item | Requirement | Status | Notes |
@@ -115,6 +115,6 @@
 | `P1-05` | Physical-device acceptance report & matrix | `PASS` *(template/docs)* / `NOT TESTED` *(hardware)* | 15 scenarios documented in `docs/device-tests/` |
 | `P2-01` | Read-only SQLite & resource workbench | `PASS` | `LOAD_EXTENSION` and mutating SQL blocked |
 | `P2-02` | Isolated Automated Test Lab (`TEST_FIXTURE`) | `PASS` | 14/14 checks isolated and SHA-256 labeled |
-| Git | Commit & tag `v1.42.0` | `BLOCKED` | No `.git` directory in container |
+| Git | Commit & tag `v1.42.1` | `BLOCKED` | No `.git` directory in container |
 | A11y/Perf | Browser Chromium responsive & a11y smoke | `PASS` | `1440×900` & `390×844`, 0 errors, truncation fixed |
 | Supply Chain | Automated `npm audit` / CVE scan | `NOT TESTED` | Run in owner workstation / CI |
