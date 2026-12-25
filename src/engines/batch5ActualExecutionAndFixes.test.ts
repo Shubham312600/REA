@@ -314,7 +314,7 @@ describe('Dual Preview Batch 5: Actual Android Execution Fixes (C/D/E) & Safe La
     assert.match(src, /NO_LAUNCHER_ACTIVITY/);
     assert.match(src, /does not prove app rendered correctly/i);
     assert.match(src, /put\("launchInstalledPackage"\)/);
-    assert.match(src, /put\("pluginVersion", "1\.3\.0"\)/);
+    assert.match(src, /put\("pluginVersion", "1\.4\.0"\)/);
 
     const executable = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
     assert.equal(/Runtime\.getRuntime\(\)\.exec/.test(executable), false);

@@ -126,6 +126,30 @@ export const PREVIEW_DIAGNOSTIC_CATALOG: Readonly<Record<PreviewDiagnosticCode, 
     summary: 'This Activity appears to construct views programmatically in code rather than inflating a static XML layout.',
     recovery: 'Open the matched class in Code Explorer or run on an Android device for genuine UI output.',
   },
+  PREVIEW_RESOURCE_UNRESOLVED: {
+    code: 'PREVIEW_RESOURCE_UNRESOLVED',
+    defaultSeverity: 'WARN',
+    summary: 'One or more numeric resource IDs referenced by this Activity could not be matched to a decoded XML layout.',
+    recovery: 'Open Theme / Resources or Code Explorer to inspect the unresolved 0x7f... resource IDs.',
+  },
+  PREVIEW_BINARY_XML_ERROR: {
+    code: 'PREVIEW_BINARY_XML_ERROR',
+    defaultSeverity: 'ERROR',
+    summary: 'Binary XML (AXML) decoding failed or reported truncation warnings for this layout.',
+    recovery: 'Inspect the Raw XML tab and Decompiler warnings for decoder errors or missing split packs.',
+  },
+  PREVIEW_CANCELLED: {
+    code: 'PREVIEW_CANCELLED',
+    defaultSeverity: 'INFO',
+    summary: 'Layout IR compilation was cancelled before completion (for example after a rapid screen switch).',
+    recovery: 'Re-select the screen or trigger refresh to compile the layout again.',
+  },
+  PREVIEW_CONSTRAINT_INCOMPLETE: {
+    code: 'PREVIEW_CONSTRAINT_INCOMPLETE',
+    defaultSeverity: 'WARN',
+    summary: 'A child inside ConstraintLayout is missing horizontal or vertical constraint anchors.',
+    recovery: 'Add missing app:layout_constraint* attributes or inspect the source XML line.',
+  },
 };
 
 const CONFIRMED_STATIC_ORIGINS = new Set<PreviewEvidenceSource>([
@@ -154,6 +178,7 @@ export function createPreviewDiagnostic(
   message?: string,
   nodeId?: string,
   severity?: 'INFO' | 'WARN' | 'ERROR',
+  extra?: Pick<PreviewDiagnostic, 'stage' | 'sourceLocation' | 'recoveryAction'>,
 ): PreviewDiagnostic {
   const meta = PREVIEW_DIAGNOSTIC_CATALOG[code];
   return {
@@ -162,6 +187,9 @@ export function createPreviewDiagnostic(
     message: message ?? meta.summary,
     nodeId,
     recovery: meta.recovery,
+    stage: extra?.stage,
+    sourceLocation: extra?.sourceLocation,
+    recoveryAction: extra?.recoveryAction,
   };
 }
 

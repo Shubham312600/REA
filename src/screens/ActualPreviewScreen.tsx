@@ -27,12 +27,15 @@ import {
   getVirtualizationAssessments,
   REA_NATIVE_PLUGIN_IDS,
   type InstallSessionStatusSnapshot,
+  type InstallerOperationDiagnostic,
   type PackageInstallVerification,
 } from '../core/providers';
+import { editorStorage } from '../core/editorStorage';
 import { localStore } from '../core/storage';
 import { readApkSigningInfo } from '../engines/binaryXmlDecoder';
 import { buildCompatibilityReport } from '../engines/previewEngine';
 import { createActualExecutionDiagnostic } from '../features/install/actualExecutionErrors';
+import { evaluateRebuildGuardrails } from '../features/install/rebuildGuardrails';
 import {
   buildInstallConfirmationDetails,
   canLaunchVerifiedPackage,
@@ -122,6 +125,9 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
   const [latestReceipt, setLatestReceipt] = useState<InstallReceipt | null>(() =>
     installSessionStore.getLatestReceipt(projectId),
   );
+  const [editedPaths, setEditedPaths] = useState<string[]>([]);
+  const [workingRevNumber, setWorkingRevNumber] = useState(0);
+  const [lastInstallerDiag, setLastInstallerDiag] = useState<InstallerOperationDiagnostic | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const stagedArtifact = stagedRevision >= 0 ? nativeStagingStore.getLatestReadyArtifact(projectId) : null;
 
@@ -160,6 +166,27 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
     installSessionState: installSession?.state,
     canLaunchVerified,
   });
+
+  const rebuildGuardrails = project
+    ? evaluateRebuildGuardrails({
+        packageName: report?.packageName ?? project.packageNameHint ?? null,
+        originalApkSha256: project.fileMetadata.sha256Hex ?? null,
+        originalApkName: project.fileMetadata.displayName,
+        dirtyOrEditedPaths: editedPaths,
+        workingRevisionNumber: workingRevNumber,
+        splitCount: project.splitCount,
+        allSplitsValidated: project.splitCount <= 1,
+        minSdk: project.minSdkVersion ?? report?.minSdk ?? null,
+        targetSdk: project.targetSdkVersion ?? report?.targetSdk ?? null,
+        deviceApiLevel: nativeHandshake?.deviceInfo?.sdkInt ?? null,
+        originalCertSha256: signingInfo.certSha256,
+        candidateCertSha256: null,
+        hasPreviousArtifact: Boolean(stagedArtifact || latestReceipt),
+        previousArtifactLabel: stagedArtifact?.displayName ?? latestReceipt?.packageName ?? null,
+        isNativeHost: isNative,
+        hasExternalRebuildService: false,
+      })
+    : null;
 
   const confirmDetails =
     project && preflight
@@ -319,7 +346,8 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
       localStore.getExtractionReport(projectId),
       localStore.getProjectArchive(projectId),
       localStore.getScreenshots(projectId),
-    ]).then(async ([extraction, archive, shots]) => {
+      editorStorage.getRevisions(projectId),
+    ]).then(async ([extraction, archive, shots, revisions]) => {
       if (!active) return;
       const baseReport = buildCompatibilityReport(project, extraction ?? null, previewCapabilities);
       let sig = { schemeLabel: null as string | null, certSha256: null as string | null };
@@ -327,6 +355,14 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
         sig = await readApkSigningInfo(archive);
       }
       if (!active) return;
+      const pathSet = new Set<string>();
+      let maxRev = 0;
+      for (const r of revisions) {
+        if (r.artifactPath) pathSet.add(r.artifactPath);
+        if (r.workingRevisionNumber > maxRev) maxRev = r.workingRevisionNumber;
+      }
+      setEditedPaths(Array.from(pathSet).sort());
+      setWorkingRevNumber(maxRev);
       setSigningInfo(sig);
       setReport({
         ...baseReport,
@@ -335,6 +371,15 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
       });
       setScreenshots(shots);
     });
+    if (isNative) {
+      void getActiveNativeProvider()
+        .getLastInstallerDiagnostics()
+        .then((res) => {
+          if (active && res.ok) setLastInstallerDiag(res.data);
+        });
+    } else {
+      setLastInstallerDiag(null);
+    }
     return () => {
       active = false;
     };
@@ -1060,6 +1105,74 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
             <RefreshCw className="h-3.5 w-3.5" /> Open Live Update Plan
           </button>
         </div>
+
+        {/* Rebuild & Reload Editing Guardrails (Batch 6) */}
+        {rebuildGuardrails && (
+          <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4.5 w-4.5 text-primary" />
+                <span className="font-display text-sm font-semibold text-ink-primary">
+                  Rebuild &amp; Reload Guardrails
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <StatusChip label={rebuildGuardrails.signingGuard.label} tone="caution" />
+                <StatusChip
+                  label={rebuildGuardrails.changeSummary.hasChanges ? `${rebuildGuardrails.changeSummary.editedFileCount} EDITED` : 'NO EDITS'}
+                  tone={rebuildGuardrails.changeSummary.hasChanges ? 'info' : 'secondary'}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+              <div className="rounded-lg bg-surface-container p-2.5 flex flex-col gap-1">
+                <span className="font-semibold text-ink-primary">Change Summary</span>
+                <span className="text-ink-secondary">
+                  {rebuildGuardrails.changeSummary.hasChanges
+                    ? `${rebuildGuardrails.changeSummary.editedFileCount} working-copy file(s), rev #${rebuildGuardrails.changeSummary.workingRevisionNumber}.`
+                    : 'No saved working-copy edits yet. Baseline APK remains untouched.'}
+                </span>
+                {rebuildGuardrails.changeSummary.editedPaths.length > 0 && (
+                  <span className="font-mono-code text-[10px] text-primary truncate">
+                    {rebuildGuardrails.changeSummary.editedPaths.slice(0, 3).join(', ')}
+                    {rebuildGuardrails.changeSummary.editedPaths.length > 3
+                      ? ` +${rebuildGuardrails.changeSummary.editedPaths.length - 3} more`
+                      : ''}
+                  </span>
+                )}
+              </div>
+
+              <div className="rounded-lg bg-surface-container p-2.5 flex flex-col gap-1">
+                <span className="font-semibold text-ink-primary">Signing &amp; Compatibility Guard</span>
+                <span className="text-ink-secondary">{rebuildGuardrails.compatibilityGuard.sdkSummary}</span>
+                <span className="text-[11px] font-mono-code text-ink-secondary">
+                  {rebuildGuardrails.compatibilityGuard.splitSummary}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-outline-variant/70 bg-canvas p-2.5 text-[11px] text-ink-secondary flex flex-col gap-1">
+              <div>
+                <strong className="text-ink-primary">Original APK is immutable:</strong>{' '}
+                <span className="font-mono-code">{rebuildGuardrails.originalApkLabel}</span>
+              </div>
+              <div>
+                <strong className="text-ink-primary">Rollback &amp; retention:</strong>{' '}
+                {rebuildGuardrails.rollbackNotice}
+              </div>
+              <div>
+                <strong className="text-ink-primary">Reconstructed vs. Actual separation:</strong>{' '}
+                {rebuildGuardrails.separationNotice}
+              </div>
+              {lastInstallerDiag && lastInstallerDiag.hasDiagnostic && (
+                <div className="pt-1 border-t border-outline-variant/50 font-mono-code text-[10px]">
+                  Last installer op: {lastInstallerDiag.operation ?? 'unknown'} • {lastInstallerDiag.reasonCode ?? lastInstallerDiag.statusCode ?? 'OK'}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Pre-Launch Compatibility Checks */}
         <SectionHeader

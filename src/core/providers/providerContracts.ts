@@ -114,6 +114,32 @@ export interface LaunchInstalledPackageResult {
   evidenceType: ProviderEvidenceType;
 }
 
+export interface InstallerCapabilitiesSnapshot {
+  pluginId: string;
+  pluginVersion: string;
+  contractVersion: number;
+  androidApiLevel: number;
+  packageInstallerAvailable: boolean;
+  canRequestPackageInstalls: boolean;
+  canInstallApk: boolean;
+  canInstallSplitSet: boolean;
+  canLaunchInstalledPackage: boolean;
+  canObserveInstallStatus: boolean;
+  canCaptureScreen: boolean;
+  evidenceType: ProviderEvidenceType;
+}
+
+export interface InstallerOperationDiagnostic {
+  hasDiagnostic: boolean;
+  operation?: string;
+  statusCode?: string;
+  reasonCode?: string;
+  safeMessage?: string;
+  sessionId?: number;
+  timestampMs?: number;
+  evidenceType: ProviderEvidenceType;
+}
+
 export interface VisibleInstalledApp {
   packageName: string;
   label: string;
@@ -268,7 +294,12 @@ export interface ReaNativeProvider {
     handler: (event: InstallSessionStatusSnapshot) => void,
   ) => () => void;
   verifyInstalledPackage(packageName: string): Promise<ProviderResult<PackageInstallVerification>>;
-  launchInstalledPackage(packageName: string): Promise<ProviderResult<LaunchInstalledPackageResult>>;
+  launchInstalledPackage(
+    packageName: string,
+    activityName?: string,
+  ): Promise<ProviderResult<LaunchInstalledPackageResult>>;
+  getInstallerCapabilities(): Promise<ProviderResult<InstallerCapabilitiesSnapshot>>;
+  getLastInstallerDiagnostics(): Promise<ProviderResult<InstallerOperationDiagnostic>>;
   listVisibleApps(): Promise<ProviderResult<{ apps: VisibleInstalledApp[]; visibilityNote: string }>>;
   openAppDetails(packageName: string): Promise<ProviderResult<{ opened: boolean }>>;
   launchApp(packageName: string): Promise<ProviderResult<{ launched: boolean }>>;

@@ -25,6 +25,11 @@ import { parseSafeDrawableXml } from '../features/preview/drawablePreview';
 import { parseXmlDocumentSafe, type SafeXmlElement } from '../features/preview/xmlLiteParser';
 import { defaultPreviewIrCache, fastContentHash, type PreviewIrCache } from '../features/preview/previewCache';
 import { analyzeZeroNodeScreen } from '../features/preview/screenDiagnostics';
+import {
+  buildLayoutDiagnostic,
+  evaluateConstraintLayoutDiagnostics,
+  resolveWidgetCapability,
+} from '../features/preview/rendererRegistry';
 import type { PreviewCapabilities } from '../core/providers/previewCapabilities';
 
 export const DEFAULT_DEVICE_PROFILE: DevicePreviewProfile = {
@@ -43,28 +48,6 @@ export const FORM_FACTOR_PRESETS: Record<DevicePreviewProfile['formFactor'], { w
   MEDIUM: { w: 700, h: 840, label: 'Medium Foldable (700×840dp)' },
   EXPANDED: { w: 1024, h: 768, label: 'Expanded Tablet (1024×768dp)' },
 };
-
-const COMPOSE_WIDGET_TAGS = new Set(['ComposeView']);
-
-const UNSUPPORTED_RUNTIME_TAGS = new Set([
-  'WebView',
-  'SurfaceView',
-  'TextureView',
-  'MapView',
-  'VideoView',
-  'CameraView',
-  'PreviewView',
-  'fragment',
-  'FragmentContainerView',
-  'ViewStub',
-]);
-
-const KNOWN_FRAMEWORK_PREFIXES = [
-  'android.',
-  'androidx.',
-  'com.google.android.material.',
-  'com.google.android.flexbox.',
-];
 
 function extractQualifierFromPath(path: string): string {
   const match = /res\/layout-([^/]+)\//i.exec(path);
@@ -572,6 +555,7 @@ export interface CompileLayoutOptions {
   extraction?: ExtractionReport | null;
   decompilerData?: DecompilerProjectData | null;
   splitCount?: number;
+  signal?: AbortSignal;
 }
 
 export function compileLayoutToIr(
@@ -585,6 +569,25 @@ export function compileLayoutToIr(
   const usedQualifiers = new Set<string>([screen.qualifierLabel]);
   const resolver = options?.resolver ?? createResourceResolver(resources);
   let nodeCounter = 0;
+
+  if (options?.signal?.aborted) {
+    diagnostics.push(
+      createPreviewDiagnostic(
+        'PREVIEW_CANCELLED',
+        'Layout IR compilation was cancelled before parsing started.',
+      ),
+    );
+    return {
+      screen: { ...screen, compilationStatus: 'PENDING' },
+      root: null,
+      rawXml: rawXml ?? '',
+      diagnostics,
+      nodeCount: 0,
+      usedQualifiers: Array.from(usedQualifiers),
+      zeroNodeReason: 'CANCELLED',
+      schemaVersion: PREVIEW_IR_SCHEMA_VERSION,
+    };
+  }
 
   if (!rawXml || !rawXml.trim()) {
     const analysis = analyzeZeroNodeScreen({
@@ -635,12 +638,18 @@ export function compileLayoutToIr(
     } else if (analysis.reason === 'MISSING_RESOURCES_TABLE') {
       diagnostics.push(createPreviewDiagnostic('PREVIEW_MISSING_RESOURCES', analysis.explanation));
       diagnostics.push(createPreviewDiagnostic('PREVIEW_NO_LAYOUT_LINKED', analysis.headline));
+    } else if (analysis.reason === 'BINARY_XML_DECODE_FAILED') {
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_BINARY_XML_ERROR', analysis.explanation));
+    } else if (analysis.reason === 'RESOURCE_UNRESOLVED') {
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_RESOURCE_UNRESOLVED', analysis.explanation));
     } else if (analysis.reason === 'THEME_OR_SPLASH_BACKGROUND') {
       diagnostics.push(createPreviewDiagnostic('PREVIEW_THEME_SPLASH_ONLY', analysis.explanation));
     } else if (analysis.reason === 'PROGRAMMATIC_VIEW_UI') {
       diagnostics.push(createPreviewDiagnostic('PREVIEW_PROGRAMMATIC_UI', analysis.explanation));
     } else if (analysis.reason === 'LAYOUT_XML_MISSING') {
       diagnostics.push(createPreviewDiagnostic('PREVIEW_NO_LAYOUTS', analysis.explanation));
+    } else if (analysis.reason === 'CANCELLED') {
+      diagnostics.push(createPreviewDiagnostic('PREVIEW_CANCELLED', analysis.explanation));
     } else {
       diagnostics.push(createPreviewDiagnostic('PREVIEW_NO_LAYOUT_LINKED', analysis.explanation));
     }
@@ -667,6 +676,15 @@ export function compileLayoutToIr(
         createPreviewDiagnostic(
           'PREVIEW_MALFORMED_XML',
           `Decoded XML could not be parsed safely: ${parsed.reason}`,
+          undefined,
+          undefined,
+          {
+            stage: 'PARSE',
+            sourceLocation: { layoutPath: screen.layoutPath || undefined },
+            recoveryAction: screen.layoutPath
+              ? { label: 'Open Source XML', target: 'EXPLORER_XML', targetId: `xml:${screen.layoutPath}` }
+              : { label: 'Inspect Raw XML', target: 'RAW_XML' },
+          },
         ),
       );
       return {
@@ -686,15 +704,24 @@ export function compileLayoutToIr(
       nodeId: string,
       label: string,
       diagIds: string[],
+      sourceLine?: number,
+      tag?: string,
     ) => {
       if (!val) return null;
       const res = resolver.resolve(val, profile);
+      const location = { layoutPath: screen.layoutPath || undefined, line: sourceLine, tag, nodeId };
       if (res.selectedQualifier) usedQualifiers.add(res.selectedQualifier);
       if (res.unsupportedQualifiers && res.unsupportedQualifiers.length > 0) {
         const d = createPreviewDiagnostic(
           'PREVIEW_PROFILE_UNSUPPORTED',
           `Fallback qualifier/theme used for ${label} (${val}): ${res.unsupportedQualifiers.join(', ')}.`,
           nodeId,
+          undefined,
+          {
+            stage: 'RESOURCE_RESOLVE',
+            sourceLocation: location,
+            recoveryAction: { label: 'Theme / Resources', target: 'RESOURCES_TAB' },
+          },
         );
         diagIds.push(d.code);
         diagnostics.push(d);
@@ -704,6 +731,12 @@ export function compileLayoutToIr(
           'PREVIEW_RESOURCE_CYCLE',
           `Resource alias cycle stopped while resolving ${val} on ${label}.`,
           nodeId,
+          undefined,
+          {
+            stage: 'RESOURCE_RESOLVE',
+            sourceLocation: location,
+            recoveryAction: { label: 'Theme / Resources', target: 'RESOURCES_TAB' },
+          },
         );
         diagIds.push(d.code);
         diagnostics.push(d);
@@ -712,6 +745,12 @@ export function compileLayoutToIr(
           'PREVIEW_RESOURCE_MISSING',
           `Unresolved resource ${val} for ${label}.`,
           nodeId,
+          undefined,
+          {
+            stage: 'RESOURCE_RESOLVE',
+            sourceLocation: location,
+            recoveryAction: { label: 'Theme / Resources', target: 'RESOURCES_TAB' },
+          },
         );
         diagIds.push(d.code);
         diagnostics.push(d);
@@ -730,10 +769,11 @@ export function compileLayoutToIr(
         tag: 'DECODED_XML_LAYOUT',
       };
 
-      const resText = resolveAttr(attrs['android:text'] ?? attrs['tools:text'], id, `${simpleTag}.text`, diagIds);
+      const sourceLine = el.sourceLine;
+      const resText = resolveAttr(attrs['android:text'] ?? attrs['tools:text'], id, `${simpleTag}.text`, diagIds, sourceLine, tag);
       if (resText) evidence.text = resText.source;
 
-      const resHint = resolveAttr(attrs['android:hint'], id, `${simpleTag}.hint`, diagIds);
+      const resHint = resolveAttr(attrs['android:hint'], id, `${simpleTag}.hint`, diagIds, sourceLine, tag);
       if (resHint) evidence.hint = resHint.source;
 
       const resBg = resolveAttr(
@@ -741,25 +781,27 @@ export function compileLayoutToIr(
         id,
         `${simpleTag}.background`,
         diagIds,
+        sourceLine,
+        tag,
       );
       if (resBg) evidence.background = resBg.source;
 
-      const resColor = resolveAttr(attrs['android:textColor'], id, `${simpleTag}.textColor`, diagIds);
+      const resColor = resolveAttr(attrs['android:textColor'], id, `${simpleTag}.textColor`, diagIds, sourceLine, tag);
       if (resColor) evidence.textColor = resColor.source;
 
-      const resHintColor = resolveAttr(attrs['android:textColorHint'], id, `${simpleTag}.hintColor`, diagIds);
+      const resHintColor = resolveAttr(attrs['android:textColorHint'], id, `${simpleTag}.hintColor`, diagIds, sourceLine, tag);
       if (resHintColor) evidence.hintColor = resHintColor.source;
 
-      const resTint = resolveAttr(attrs['app:tint'] ?? attrs['android:tint'], id, `${simpleTag}.tint`, diagIds);
+      const resTint = resolveAttr(attrs['app:tint'] ?? attrs['android:tint'], id, `${simpleTag}.tint`, diagIds, sourceLine, tag);
       if (resTint) evidence.tint = resTint.source;
 
-      const resSrc = resolveAttr(attrs['android:src'] ?? attrs['app:srcCompat'], id, `${simpleTag}.src`, diagIds);
+      const resSrc = resolveAttr(attrs['android:src'] ?? attrs['app:srcCompat'], id, `${simpleTag}.src`, diagIds, sourceLine, tag);
       if (resSrc) evidence.src = resSrc.source;
 
-      const resContentDesc = resolveAttr(attrs['android:contentDescription'], id, `${simpleTag}.contentDescription`, diagIds);
+      const resContentDesc = resolveAttr(attrs['android:contentDescription'], id, `${simpleTag}.contentDescription`, diagIds, sourceLine, tag);
       if (resContentDesc) evidence.contentDescription = resContentDesc.source;
 
-      const resEntries = resolveAttr(attrs['android:entries'], id, `${simpleTag}.entries`, diagIds);
+      const resEntries = resolveAttr(attrs['android:entries'], id, `${simpleTag}.entries`, diagIds, sourceLine, tag);
       const parsedEntries = resEntries?.value
         ? resEntries.value.split(/[|,]/).map((s) => s.trim()).filter(Boolean)
         : undefined;
@@ -773,24 +815,44 @@ export function compileLayoutToIr(
         drawablePreview = parseSafeDrawableXml(options.drawableXmlByPath.get(candidatePath)!) ?? undefined;
       }
 
-      const isComposeTag = COMPOSE_WIDGET_TAGS.has(simpleTag);
-      const isCustomView =
-        tag.includes('.') && !KNOWN_FRAMEWORK_PREFIXES.some((p) => tag.startsWith(p));
-      const isUnsupported = isComposeTag || UNSUPPORTED_RUNTIME_TAGS.has(simpleTag) || isCustomView;
+      const capability = resolveWidgetCapability(tag);
+      const isComposeTag = Boolean(capability.isCompose);
+      const isUnsupported = capability.isUnsupported;
+      const nodeLocation = {
+        layoutPath: screen.layoutPath || undefined,
+        line: sourceLine,
+        tag,
+        nodeId: id,
+      };
 
       if (isComposeTag) {
         const d = createPreviewDiagnostic(
           'PREVIEW_COMPOSE_RUNTIME_REQUIRED',
           `${tag} renders Jetpack Compose UI at runtime; static preview shows an inert placeholder.`,
           id,
+          undefined,
+          {
+            stage: 'REGISTRY',
+            sourceLocation: nodeLocation,
+            recoveryAction: { label: 'Actual Android Execution', target: 'ACTUAL_PREVIEW' },
+          },
         );
         diagIds.push(d.code);
         diagnostics.push(d);
       } else if (isUnsupported) {
         const d = createPreviewDiagnostic(
           'PREVIEW_UNSUPPORTED_WIDGET',
-          `${tag} requires Android runtime rendering; shown as an inert placeholder.`,
+          `${tag} requires Android runtime rendering or custom code; shown as an inert placeholder so siblings stay visible.`,
           id,
+          undefined,
+          {
+            stage: 'REGISTRY',
+            sourceLocation: nodeLocation,
+            recoveryAction:
+              capability.sourceLinkHint === 'EXPLORER_CLASS'
+                ? { label: 'Actual Android Execution', target: 'ACTUAL_PREVIEW' }
+                : { label: 'Inspect Raw XML', target: 'RAW_XML' },
+          },
         );
         diagIds.push(d.code);
         diagnostics.push(d);
@@ -804,7 +866,69 @@ export function compileLayoutToIr(
 
       const basePadding = parseDpNumber(attrs['android:padding']);
       const baseMargin = parseDpNumber(attrs['android:layout_margin']);
-      const children = el.children.map((child) => walk(child, id));
+
+      // Isolate each child so a single broken widget never hides its siblings
+      const children: PreviewIrNode[] = el.children.map((child) => {
+        try {
+          return walk(child, id);
+        } catch (childErr) {
+          const fallbackId = `node_${nodeCounter++}`;
+          const msg = `Isolated compilation failure on <${child.tagName}>: ${childErr instanceof Error ? childErr.message : 'unknown error'}`;
+          diagnostics.push(
+            buildLayoutDiagnostic({
+              severity: 'ERROR',
+              code: 'PREVIEW_RENDERER_ERROR',
+              stage: 'COMPILATION',
+              nodeId: fallbackId,
+              message: msg,
+              recovery: 'Inspect the failing tag in Raw XML; sibling widgets remain visible.',
+              sourceLocation: {
+                layoutPath: screen.layoutPath || undefined,
+                line: child.sourceLine,
+                tag: child.tagName,
+                nodeId: fallbackId,
+              },
+              recoveryAction: { label: 'Inspect Raw XML', target: 'RAW_XML' },
+            }),
+          );
+          return {
+            id: fallbackId,
+            parentId: id,
+            tag: child.tagName,
+            displayLabel: `${child.tagName} (isolated error)`,
+            attributes: child.attributes,
+            resolvedProps: {},
+            evidence: { tag: 'DECODED_XML_LAYOUT' },
+            isUnsupported: true,
+            unsupportedReason: msg,
+            diagnosticIds: ['PREVIEW_RENDERER_ERROR'],
+            sourceLine: child.sourceLine,
+            rendererId: 'custom_view_placeholder',
+            supportTier: 'PLACEHOLDER',
+            approximationLimits: ['Isolated after a compilation error so siblings remain rendered.'],
+            children: [],
+          };
+        }
+      });
+
+      if (capability.rendererKey === 'constraint' && children.length > 0) {
+        const constraintDiags = evaluateConstraintLayoutDiagnostics({
+          layoutPath: screen.layoutPath || undefined,
+          children: children.map((c) => ({
+            nodeId: c.id,
+            tag: c.tag,
+            sourceLine: c.sourceLine,
+            attributes: c.attributes,
+          })),
+        });
+        for (const cd of constraintDiags) {
+          diagnostics.push(cd);
+          const targetChild = children.find((c) => c.id === cd.nodeId);
+          if (targetChild) {
+            targetChild.diagnosticIds = [...(targetChild.diagnosticIds ?? []), cd.code];
+          }
+        }
+      }
 
       return {
         id,
@@ -859,11 +983,15 @@ export function compileLayoutToIr(
         unsupportedReason: isComposeTag
           ? 'Jetpack Compose UI requires Android runtime rendering.'
           : isUnsupported
-          ? 'Custom or runtime-backed view isolated from static execution.'
+          ? capability.approximationLimits[0] ?? 'Custom or runtime-backed view isolated from static execution.'
           : undefined,
         inferredNavigationTarget: inferredNav,
         interactionDescriptor: classifyInteractionDescriptor(simpleTag, staticDestination),
         diagnosticIds: diagIds.length > 0 ? diagIds : undefined,
+        sourceLine,
+        rendererId: capability.id,
+        supportTier: capability.supportTier,
+        approximationLimits: [...capability.approximationLimits],
         children,
       };
     };

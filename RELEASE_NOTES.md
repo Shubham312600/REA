@@ -1,23 +1,22 @@
-# REA v1.49.0 — Unified Host Capability Service & Standardized Virtualization Gate
+# REA v1.54.0 — Final Live Preview Repair Corpus, Audit & Delivery Report
 
-Fixes the contradictory `Active Host: Native Android Capacitor Bridge` vs `BROWSER RUNTIME` / `Browser Guard` labels across Actual App Preview, Pre-Launch Compatibility Checks, Preview Lab, and Workspace by routing every screen through one authoritative `derivePreviewCapabilities()` contract.
+Completes all 7 batches of the Live Preview & Runtime Repair Plan with a final end-to-end verification corpus, full release-policy/secret scan, desktop (`1440×900`) and mobile (`390×844`) Chromium audits, and the comprehensive engineering delivery report (`docs/implementation/REA_LIVE_PREVIEW_REPAIR_DELIVERY_REPORT.md`).
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.49.0`
-- **Version code:** `59`
-- **Release tag:** `v1.49.0`
+- **App version:** `1.54.0`
+- **Version code:** `65`
+- **Release tag:** `v1.54.0`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or run the web workstation locally.
 
-## What's New in v1.49.0 (Live Preview Repair Batch 2)
-- **Single Authoritative Capability Contract (`src/core/providers/previewCapabilities.ts`):** Added `derivePreviewCapabilities(handshake, pluginHealth)` deriving `hostRuntime`, `hostLabel`, `hostStatusBadge`, install/split/launch flags, live Android API/ABI metadata, verified plugin counts, and limitations from one live source of truth.
-- **Fixed Contradictory Compatibility Checks (`src/engines/previewEngine.ts`):** `buildCompatibilityReport()` now accepts live `PreviewCapabilities`, returning `OBSERVED_DEVICE` host/SDK/ABI checks on real Android devices (catching real SDK/ABI mismatches as `BLOCKING`) while staying `BLOCKING` / `BROWSER_RUNTIME` in browsers.
-- **Unified Screens:** Wired `ActualPreviewScreen.tsx`, `PreviewLabScreen.tsx`, and `WorkspaceScreen.tsx` onto `derivePreviewCapabilities()` and removed the hardcoded `'Browser Guard'` label.
-- **Standardized Strategy B Virtualization Gate:** Replaced ad-hoc labels with typed statuses (`UNSUPPORTED_ON_THIS_HOST`, `NOT_EMBEDDED`, `OS_RESTRICTED`) carrying explicit `evidence`, `reason`, and `nextAction` metadata while keeping all unverified container engines blocked.
-- **Previously Included (v1.48.0–v1.33.0):** Dual Preview Batch 7 delivery report & 12-fixture matrix (`v1.48.0`); Batch 6 error catalog & Chromium audit fixes (`v1.47.0`); Batch 5 Actual Execution fixes C/D/E & safe launch (`v1.46.0`); Unified Preview Lab (`v1.45.0`); Reconstructed Preview Engine v2 (`v1.44.0`); Decompiler class-list fix & `aapt2` ARSC decoding (`v1.43.0`).
+## What's New in v1.54.0 (Live Preview Repair Batch 7 — Final)
+- **Final End-to-End Verification Corpus (`src/engines/batch7LivePreviewFinalCorpus.test.ts`):** Verifies unified-host capability paths, Strategy B virtualization consistency, distinct zero-node classifications, partial IR sibling preservation, full live-edit incremental cycles, split-pane clamping, rebuild guardrails, and aligned `ReaPackageInstallerPlugin` (`1.4.0`) error mappings.
+- **Engineering Delivery Report (`docs/implementation/REA_LIVE_PREVIEW_REPAIR_DELIVERY_REPORT.md`):** Documents Batches 1–7 fixes, exact test/build/audit counts, and a strict boundary separating source-verified repairs from external CI/hardware gates.
+- **Security, Policy & Chromium Audit:** Passes `scripts/verify-release-policy.mjs`, source secret/unsafe-sink scan, `tsc --noEmit`, production build, and multi-screen headless Chromium desktop (`1440×900`) + mobile (`390×844`) audits.
+- **Previously Included (v1.53.0–v1.33.0):** Split/resizable workspace & rebuild guardrails (`v1.53.0`); working-copy live editing overlay & incremental subtree IR (`v1.52.0`); declarative renderer registry & ConstraintLayout diagnostics (`v1.51.0`); 10-stage extraction diagnostics & distinct zero-node states (`v1.50.1`); unified `PreviewCapabilities` (`v1.49.0`).
 
 ## Previously Included (Batches 0–7)
 - Offline-first static inspection (`.apk`/`.apks`/`.xapk`), ZIP integrity audit, binary XML/ARSC/DEX/Smali decoding, Code Explorer, Call Graph, Code Editor, Live Update planning, APK Compare & duplicate detection, ELF/Network/SQLite/SARIF 2.1.0 security tooling, Testing Lab (14 `TEST_FIXTURE` checks), crash diagnostics, code-split lazy loading, keyboard accessibility, and 6 staged native Kotlin Capacitor plugins with idempotent CI injection and TypeScript startup handshake.

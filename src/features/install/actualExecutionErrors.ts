@@ -273,10 +273,17 @@ export function mapRawExecutionErrorToCode(rawCode?: string | null): ActualExecu
     case 'PACKAGE_NOT_FOUND':
       return 'INSTALLED_PACKAGE_NOT_FOUND';
     case 'NO_LAUNCHER_ACTIVITY':
+    case 'ACTIVITY_NOT_FOUND':
       return 'LAUNCH_ACTIVITY_NOT_FOUND';
+    case 'ACTIVITY_NOT_EXPORTED':
     case 'APP_DISABLED':
     case 'LAUNCH_FAILED':
       return 'LAUNCH_FAILED';
+    case 'INSTALL_FAILURE':
+      return 'INSTALL_FAILED';
+    case 'HEALTH_CHECK_FAILED':
+    case 'CAPABILITIES_UNAVAILABLE':
+      return 'NATIVE_PLUGIN_NOT_REGISTERED';
     case 'PERMISSION_DENIED':
       return 'INSTALL_SESSION_CREATE_FAILED';
     case 'STAGING_FAILED':

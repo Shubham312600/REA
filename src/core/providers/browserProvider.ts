@@ -123,6 +123,14 @@ export const browserProvider: ReaNativeProvider = {
     return unavailable('Launching verified installed packages is unavailable inside a web browser sandbox.');
   },
 
+  async getInstallerCapabilities() {
+    return unavailable('PackageInstaller capabilities are unavailable inside a web browser sandbox.');
+  },
+
+  async getLastInstallerDiagnostics() {
+    return unavailable('PackageInstaller operation diagnostics are unavailable inside a web browser sandbox.');
+  },
+
   async listVisibleApps() {
     return unavailable('Android installed-app package visibility queries are unavailable inside a web browser sandbox.');
   },

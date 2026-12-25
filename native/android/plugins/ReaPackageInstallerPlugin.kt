@@ -36,6 +36,23 @@ class ReaPackageInstallerPlugin : Plugin() {
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
+    private fun recordDiagnostic(
+        operation: String,
+        statusCode: String,
+        reasonCode: String?,
+        safeMessage: String,
+        sessionId: Int? = null,
+    ) {
+        lastOperationDiagnostic = OperationDiagnosticRecord(
+            operation = operation,
+            statusCode = statusCode,
+            reasonCode = reasonCode,
+            safeMessage = safeMessage.take(200),
+            sessionId = sessionId,
+            timestampMs = System.currentTimeMillis(),
+        )
+    }
+
     override fun load() {
         super.load()
         activeInstance = WeakReference(this)
@@ -181,6 +198,13 @@ class ReaPackageInstallerPlugin : Plugin() {
                     session.commit(pending.intentSender)
                 }
 
+                recordDiagnostic(
+                    operation = "commitWorkspaceInstallSession",
+                    statusCode = "SUBMITTED_PENDING_USER",
+                    reasonCode = null,
+                    safeMessage = "Session committed to Android PackageInstaller awaiting user confirmation.",
+                    sessionId = sessionId,
+                )
                 call.resolve(
                     JSObject().apply {
                         put("sessionId", sessionId)
@@ -194,6 +218,13 @@ class ReaPackageInstallerPlugin : Plugin() {
                 if (sessionId >= 0) {
                     try { installer.abandonSession(sessionId) } catch (_: Exception) {}
                 }
+                recordDiagnostic(
+                    operation = "commitWorkspaceInstallSession",
+                    statusCode = "FAILED",
+                    reasonCode = "INSTALL_FAILURE",
+                    safeMessage = "PackageInstaller session failed: ${err.javaClass.simpleName}",
+                    sessionId = if (sessionId >= 0) sessionId else null,
+                )
                 call.reject("PackageInstaller session failed: ${err.javaClass.simpleName}", "INSTALL_FAILURE")
             }
         }
@@ -375,7 +406,14 @@ class ReaPackageInstallerPlugin : Plugin() {
         val packageName = call.getString("packageName")?.trim() ?: ""
         val validPackageRegex = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
         if (!validPackageRegex.matches(packageName)) {
+            recordDiagnostic("launchInstalledPackage", "REJECTED", "INVALID_INPUT", "Invalid Android package name.")
             call.reject("Invalid Android package name.", "INVALID_INPUT")
+            return
+        }
+        val requestedActivity = call.getString("activityName")?.trim()?.takeIf { it.isNotEmpty() }
+        if (requestedActivity != null && !Regex("^[A-Za-z][A-Za-z0-9_.$]*$").matches(requestedActivity)) {
+            recordDiagnostic("launchInstalledPackage", "REJECTED", "INVALID_INPUT", "Invalid optional activity name.")
+            call.reject("Invalid optional activity name.", "INVALID_INPUT")
             return
         }
         try {
@@ -387,6 +425,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                 pm.getPackageInfo(packageName, 0)
             }
             if (info.applicationInfo?.enabled == false) {
+                recordDiagnostic("launchInstalledPackage", "BLOCKED", "APP_DISABLED", "Package is installed but disabled.")
                 call.resolve(
                     JSObject().apply {
                         put("launched", false)
@@ -399,19 +438,66 @@ class ReaPackageInstallerPlugin : Plugin() {
                 return
             }
 
-            // Strictly resolve explicit launcher intent via PackageManager; never accept arbitrary components or extras from JS.
-            val launchIntent = pm.getLaunchIntentForPackage(packageName)
-            if (launchIntent == null) {
-                call.resolve(
-                    JSObject().apply {
-                        put("launched", false)
-                        put("packageName", packageName)
-                        put("reasonCode", "NO_LAUNCHER_ACTIVITY")
-                        put("note", "Package is installed but declares no launchable main activity.")
-                        put("evidenceType", "OBSERVED_DEVICE")
+            val launchIntent: Intent = if (requestedActivity != null) {
+                val fqClass = if (requestedActivity.startsWith(".")) {
+                    packageName + requestedActivity
+                } else {
+                    requestedActivity
+                }
+                val targetComponent = android.content.ComponentName(packageName, fqClass)
+                val activityInfo = try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pm.getActivityInfo(targetComponent, PackageManager.ComponentInfoFlags.of(0))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pm.getActivityInfo(targetComponent, 0)
                     }
-                )
-                return
+                } catch (_: PackageManager.NameNotFoundException) {
+                    recordDiagnostic("launchInstalledPackage", "BLOCKED", "ACTIVITY_NOT_FOUND", "Requested activity was not found in target package.")
+                    call.resolve(
+                        JSObject().apply {
+                            put("launched", false)
+                            put("packageName", packageName)
+                            put("reasonCode", "ACTIVITY_NOT_FOUND")
+                            put("note", "Requested activity does not exist in this installed package.")
+                            put("evidenceType", "OBSERVED_DEVICE")
+                        }
+                    )
+                    return
+                }
+                if (!activityInfo.exported || !activityInfo.enabled) {
+                    recordDiagnostic("launchInstalledPackage", "BLOCKED", "ACTIVITY_NOT_EXPORTED", "Requested activity is not exported or is disabled.")
+                    call.resolve(
+                        JSObject().apply {
+                            put("launched", false)
+                            put("packageName", packageName)
+                            put("reasonCode", "ACTIVITY_NOT_EXPORTED")
+                            put("note", "Only exported, enabled activities may be launched directly.")
+                            put("evidenceType", "OBSERVED_DEVICE")
+                        }
+                    )
+                    return
+                }
+                Intent(Intent.ACTION_MAIN).apply {
+                    setClassName(packageName, fqClass)
+                }
+            } else {
+                // Strictly resolve explicit launcher intent via PackageManager; never accept arbitrary extras from JS.
+                val resolved = pm.getLaunchIntentForPackage(packageName)
+                if (resolved == null) {
+                    recordDiagnostic("launchInstalledPackage", "BLOCKED", "NO_LAUNCHER_ACTIVITY", "Package declares no launchable main activity.")
+                    call.resolve(
+                        JSObject().apply {
+                            put("launched", false)
+                            put("packageName", packageName)
+                            put("reasonCode", "NO_LAUNCHER_ACTIVITY")
+                            put("note", "Package is installed but declares no launchable main activity.")
+                            put("evidenceType", "OBSERVED_DEVICE")
+                        }
+                    )
+                    return
+                }
+                resolved
             }
 
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -422,6 +508,7 @@ class ReaPackageInstallerPlugin : Plugin() {
             } else {
                 context.startActivity(launchIntent)
             }
+            recordDiagnostic("launchInstalledPackage", "LAUNCH_REQUESTED", null, "Launch intent dispatched via PackageManager.")
             call.resolve(
                 JSObject().apply {
                     put("launched", true)
@@ -432,6 +519,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                 }
             )
         } catch (_: PackageManager.NameNotFoundException) {
+            recordDiagnostic("launchInstalledPackage", "BLOCKED", "PACKAGE_NOT_FOUND", "Package not installed or hidden by visibility rules.")
             call.resolve(
                 JSObject().apply {
                     put("launched", false)
@@ -442,12 +530,71 @@ class ReaPackageInstallerPlugin : Plugin() {
                 }
             )
         } catch (err: SecurityException) {
+            recordDiagnostic("launchInstalledPackage", "FAILED", "PERMISSION_DENIED", "Android denied launching package: ${err.javaClass.simpleName}")
             call.reject("Android denied launching this package: ${err.javaClass.simpleName}", "PERMISSION_DENIED")
         } catch (err: android.content.ActivityNotFoundException) {
+            recordDiagnostic("launchInstalledPackage", "FAILED", "LAUNCH_FAILED", "Activity not found during launch.")
             call.reject("Launcher activity could not be opened: ${err.javaClass.simpleName}", "LAUNCH_FAILED")
         } catch (err: Exception) {
+            recordDiagnostic("launchInstalledPackage", "FAILED", "LAUNCH_FAILED", "Launch failed: ${err.javaClass.simpleName}")
             call.reject("Unable to launch verified package: ${err.javaClass.simpleName}", "LAUNCH_FAILED")
         }
+    }
+
+    @PluginMethod
+    fun getCapabilities(call: PluginCall) {
+        val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+        val installerAvailable = try {
+            context.packageManager.packageInstaller != null
+        } catch (_: Exception) {
+            false
+        }
+        call.resolve(
+            JSObject().apply {
+                put("pluginId", "ReaPackageInstaller")
+                put("pluginVersion", "1.4.0")
+                put("contractVersion", 1)
+                put("androidApiLevel", Build.VERSION.SDK_INT)
+                put("packageInstallerAvailable", installerAvailable)
+                put("canRequestPackageInstalls", canInstall)
+                put("canInstallApk", installerAvailable && canInstall)
+                put("canInstallSplitSet", installerAvailable && canInstall)
+                put("canLaunchInstalledPackage", true)
+                put("canObserveInstallStatus", installerAvailable)
+                put("canCaptureScreen", false)
+                put("evidenceType", "OBSERVED_DEVICE")
+            }
+        )
+    }
+
+    @PluginMethod
+    fun getLastOperationDiagnostics(call: PluginCall) {
+        val diag = lastOperationDiagnostic
+        if (diag == null) {
+            call.resolve(
+                JSObject().apply {
+                    put("hasDiagnostic", false)
+                    put("evidenceType", "OBSERVED_DEVICE")
+                }
+            )
+            return
+        }
+        call.resolve(
+            JSObject().apply {
+                put("hasDiagnostic", true)
+                put("operation", diag.operation)
+                put("statusCode", diag.statusCode)
+                if (diag.reasonCode != null) put("reasonCode", diag.reasonCode)
+                put("safeMessage", diag.safeMessage)
+                if (diag.sessionId != null) put("sessionId", diag.sessionId)
+                put("timestampMs", diag.timestampMs)
+                put("evidenceType", "OBSERVED_DEVICE")
+            }
+        )
     }
 
     private fun extractFirstCertSha256(info: android.content.pm.PackageInfo): String? {
@@ -497,12 +644,14 @@ class ReaPackageInstallerPlugin : Plugin() {
                 put("listActiveSessions")
                 put("verifyInstalledPackage")
                 put("launchInstalledPackage")
+                put("getCapabilities")
+                put("getLastOperationDiagnostics")
                 put("checkHealth")
             }
             call.resolve(
                 JSObject().apply {
                     put("pluginId", "ReaPackageInstaller")
-                    put("pluginVersion", "1.3.0")
+                    put("pluginVersion", "1.4.0")
                     put("contractVersion", 1)
                     put("state", state)
                     if (!installerAvailable) {
@@ -553,6 +702,17 @@ class ReaPackageInstallerPlugin : Plugin() {
     }
 
     companion object {
+        private data class OperationDiagnosticRecord(
+            val operation: String,
+            val statusCode: String,
+            val reasonCode: String?,
+            val safeMessage: String,
+            val sessionId: Int?,
+            val timestampMs: Long,
+        )
+
+        @Volatile
+        private var lastOperationDiagnostic: OperationDiagnosticRecord? = null
         private val pendingConfirmIntents = ConcurrentHashMap<Int, Intent>()
         @Volatile
         private var activeInstance: WeakReference<ReaPackageInstallerPlugin>? = null

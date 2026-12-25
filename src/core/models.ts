@@ -621,7 +621,45 @@ export type PreviewDiagnosticCode =
   | 'PREVIEW_SPLIT_RESOURCE_MISSING'
   | 'PREVIEW_EMPTY_XML'
   | 'PREVIEW_THEME_SPLASH_ONLY'
-  | 'PREVIEW_PROGRAMMATIC_UI';
+  | 'PREVIEW_PROGRAMMATIC_UI'
+  | 'PREVIEW_RESOURCE_UNRESOLVED'
+  | 'PREVIEW_BINARY_XML_ERROR'
+  | 'PREVIEW_CANCELLED'
+  | 'PREVIEW_CONSTRAINT_INCOMPLETE';
+
+export type LayoutDiagnosticStage =
+  | 'PARSE'
+  | 'RESOURCE_RESOLVE'
+  | 'REGISTRY'
+  | 'LAYOUT_ENGINE'
+  | 'RENDER'
+  | 'COMPILATION';
+
+export type LayoutDiagnosticRecoveryTarget =
+  | 'RAW_XML'
+  | 'RESOURCES_TAB'
+  | 'EXPLORER_XML'
+  | 'EXPLORER_CLASS'
+  | 'ACTUAL_PREVIEW';
+
+export interface LayoutDiagnosticLocation {
+  layoutPath?: string;
+  line?: number;
+  tag?: string;
+  nodeId?: string;
+}
+
+export interface LayoutDiagnosticRecoveryAction {
+  label: string;
+  target: LayoutDiagnosticRecoveryTarget;
+  targetId?: string;
+}
+
+export type WidgetSupportTier =
+  | 'FULL_STATIC'
+  | 'APPROXIMATED'
+  | 'PLACEHOLDER'
+  | 'RUNTIME_REQUIRED';
 
 export interface PreviewInteractionEvent {
   id: string;
@@ -751,6 +789,10 @@ export interface PreviewIrNode {
     staticDestination?: string;
   };
   diagnosticIds?: string[];
+  sourceLine?: number;
+  rendererId?: string;
+  supportTier?: WidgetSupportTier;
+  approximationLimits?: string[];
   children: PreviewIrNode[];
 }
 
@@ -760,6 +802,13 @@ export interface PreviewDiagnostic {
   message: string;
   nodeId?: string;
   recovery?: string;
+  stage?: LayoutDiagnosticStage;
+  sourceLocation?: LayoutDiagnosticLocation;
+  recoveryAction?: LayoutDiagnosticRecoveryAction;
+}
+
+export interface LayoutDiagnostic extends PreviewDiagnostic {
+  stage: LayoutDiagnosticStage;
 }
 
 export interface CompiledLayoutResult {

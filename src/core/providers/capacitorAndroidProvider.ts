@@ -13,6 +13,8 @@ import type {
   ActiveInstallSessionInfo,
   CommitInstallSessionOptions,
   InstallSessionStatusSnapshot,
+  InstallerCapabilitiesSnapshot,
+  InstallerOperationDiagnostic,
   LaunchInstalledPackageResult,
   NativeCapabilityHandshake,
   NativeDiagnosticsSnapshot,
@@ -89,7 +91,9 @@ interface ReaPackageInstallerNativePlugin {
     listenerFunc: (event: InstallSessionStatusSnapshot) => void,
   ): Promise<{ remove: () => Promise<void> }>;
   verifyInstalledPackage(opts: { packageName: string }): Promise<PackageInstallVerification>;
-  launchInstalledPackage(opts: { packageName: string }): Promise<LaunchInstalledPackageResult>;
+  launchInstalledPackage(opts: { packageName: string; activityName?: string }): Promise<LaunchInstalledPackageResult>;
+  getCapabilities(): Promise<InstallerCapabilitiesSnapshot>;
+  getLastOperationDiagnostics(): Promise<InstallerOperationDiagnostic>;
 }
 
 interface ReaInstalledAppsNativePlugin {
@@ -435,9 +439,23 @@ export const capacitorAndroidProvider: ReaNativeProvider = {
     );
   },
 
-  launchInstalledPackage(packageName: string) {
+  launchInstalledPackage(packageName: string, activityName?: string) {
     return invokeSafe('ReaPackageInstaller.launchInstalledPackage', () =>
-      getInstallerPlugin().launchInstalledPackage({ packageName }),
+      getInstallerPlugin().launchInstalledPackage(
+        activityName ? { packageName, activityName } : { packageName },
+      ),
+    );
+  },
+
+  getInstallerCapabilities() {
+    return invokeSafe('ReaPackageInstaller.getCapabilities', () =>
+      getInstallerPlugin().getCapabilities(),
+    );
+  },
+
+  getLastInstallerDiagnostics() {
+    return invokeSafe('ReaPackageInstaller.getLastOperationDiagnostics', () =>
+      getInstallerPlugin().getLastOperationDiagnostics(),
     );
   },
 

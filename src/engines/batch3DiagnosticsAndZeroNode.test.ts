@@ -55,12 +55,16 @@ function makeExtraction(components: Array<{ name: string; isLauncher?: boolean }
     },
     artifacts: [
       {
-        path: 'resources.arsc',
+        id: 'art_arsc',
+        projectId: 'proj_b3',
+        extractionVersion: 1,
+        archivePath: 'resources.arsc',
+        outputRelativePath: 'resources.arsc',
         category: 'RESOURCE',
+        byteSize: 500,
         compressedSize: 100,
-        uncompressedSize: 500,
-        crc32: '00000000',
-        isBinaryXml: false,
+        sha256Hex: '0'.repeat(64),
+        isText: false,
       },
     ],
   };
@@ -196,6 +200,7 @@ describe('Batch 3: Staged Diagnostics, UI-Source Tracing & Distinct Zero-Node St
     assert.equal(analysis.trace.hasSetContentViewCall, true);
     assert.deepEqual(analysis.trace.hexLayoutRefs, ['0x7f110001', '0x7f0c0012']);
     assert.deepEqual(analysis.trace.candidateXmlPaths, ['res/drawable/splash_bg.xml']);
+    assert.ok(analysis.actions.some((a) => a.target === 'RESOURCES_TAB' && a.label === 'Theme / Resources'));
     assert.ok(analysis.actions.some((a) => a.target === 'EXPLORER_CLASS' && a.targetId === 'class:cls_splash'));
     assert.ok(analysis.actions.some((a) => a.target === 'EXPLORER_XML' && a.targetId === 'xml:res/drawable/splash_bg.xml'));
   });
@@ -251,10 +256,103 @@ describe('Batch 3: Staged Diagnostics, UI-Source Tracing & Distinct Zero-Node St
     assert.ok(compiledBad.diagnostics.some((d) => d.code === 'PREVIEW_MALFORMED_XML'));
 
     const stages = buildExtractionStageChecks({ extraction: ext, decompilerData: dec });
-    assert.equal(stages.length, 6);
+    assert.equal(stages.length, 10);
+    assert.deepEqual(
+      stages.map((s) => s.id),
+      [
+        'manifest',
+        'dex',
+        'resources',
+        'binary_xml',
+        'id_mapping',
+        'qualifiers',
+        'layouts',
+        'theme_style',
+        'drawables',
+        'splits',
+      ],
+    );
 
     const trace = traceActivityUiSource({ screen: makeSplashScreen(), extraction: ext, decompilerData: dec });
     assert.equal(trace.isClassMissingOrObfuscated, true);
+  });
+
+  it('detects LayoutInflater, Compose, Fragment/Nav, and Intent forwarding hints plus RESOURCE_UNRESOLVED, BINARY_XML_DECODE_FAILED, and CANCELLED states', () => {
+    const ext = makeExtraction([{ name: 'com.example.HostActivity', isLauncher: true }]);
+    const hostClass = makeClass({
+      classId: 'cls_host',
+      descriptor: 'Lcom/example/HostActivity;',
+      effectiveDisplayName: 'com.example.HostActivity',
+      javaLikeCode: `
+        View v = LayoutInflater.from(this).inflate(0x7f0c0099, null);
+        getSupportFragmentManager().beginTransaction().replace(0, new NavHostFragment()).commit();
+        startActivity(new Intent(this, HomeActivity.class));
+      `,
+    });
+    const hostDec = makeDecompiler({
+      classes: [hostClass],
+      resources: [
+        { resourceIdHex: '0x7f010002', type: 'color', name: 'brand', qualifier: 'night', value: '#123456', isFilePath: false },
+      ],
+      xmlDocuments: [{ path: 'res/layout-land/activity_home.xml', content: '<FrameLayout/>', type: 'layout' }],
+    });
+    const hostScreen = makeSplashScreen({ title: 'HostActivity', activityName: 'com.example.HostActivity' });
+
+    const unresolved = analyzeZeroNodeScreen({
+      screen: hostScreen,
+      rawXml: '',
+      extraction: ext,
+      decompilerData: hostDec,
+    });
+    assert.equal(unresolved.reason, 'RESOURCE_UNRESOLVED');
+    assert.equal(unresolved.trace.hasLayoutInflaterCall, true);
+    assert.equal(unresolved.trace.hasFragmentOrNavHint, true);
+    assert.deepEqual(unresolved.trace.forwardingTargets, ['HomeActivity']);
+    assert.ok(unresolved.actions.some((a) => a.target === 'RESOURCES_TAB'));
+
+    const composeClass = makeClass({
+      classId: 'cls_compose',
+      descriptor: 'Lcom/example/ComposeActivity;',
+      effectiveDisplayName: 'com.example.ComposeActivity',
+      javaLikeCode: 'setContent { AppTheme() }',
+    });
+    const composeAnalysis = analyzeZeroNodeScreen({
+      screen: makeSplashScreen({ title: 'ComposeActivity', activityName: 'com.example.ComposeActivity' }),
+      rawXml: '',
+      extraction: ext,
+      decompilerData: makeDecompiler({ classes: [composeClass] }),
+    });
+    assert.equal(composeAnalysis.reason, 'COMPOSE_RUNTIME_REQUIRED');
+    assert.equal(composeAnalysis.trace.hasComposeHint, true);
+
+    const axmlDec = makeDecompiler({
+      job: {
+        ...makeDecompiler().job,
+        warnings: ['Binary XML decode failed for res/layout/activity_main.xml'],
+      },
+      resources: [
+        { resourceIdHex: '0x7f010003', type: 'string', name: 'ok', qualifier: 'default', value: 'OK', isFilePath: false },
+      ],
+    });
+    const axmlAnalysis = analyzeZeroNodeScreen({
+      screen: makeSplashScreen({ title: 'MainActivity', activityName: 'com.example.MainActivity', layoutPath: 'res/layout/activity_main.xml' }),
+      rawXml: '',
+      extraction: ext,
+      decompilerData: axmlDec,
+    });
+    assert.equal(axmlAnalysis.reason, 'BINARY_XML_DECODE_FAILED');
+    assert.equal(axmlAnalysis.stageChecks.find((s) => s.id === 'binary_xml')?.status, 'WARN');
+
+    const controller = new AbortController();
+    controller.abort();
+    const cancelled = compileLayoutToIr(hostScreen, '<LinearLayout/>', [], DEFAULT_DEVICE_PROFILE, {
+      extraction: ext,
+      decompilerData: hostDec,
+      signal: controller.signal,
+    });
+    assert.equal(cancelled.root, null);
+    assert.equal(cancelled.zeroNodeReason, 'CANCELLED');
+    assert.ok(cancelled.diagnostics.some((d) => d.code === 'PREVIEW_CANCELLED'));
   });
 
   it('computes honest Res/Unsup explanations and removes generic zero-node copy from ReconstructedPreviewScreen', () => {
@@ -288,5 +386,9 @@ describe('Batch 3: Staged Diagnostics, UI-Source Tracing & Distinct Zero-Node St
     assert.match(screenSrc, /buildPreviewResourceStats\(/);
     assert.match(screenSrc, /Extraction &amp; Decode Pipeline/);
     assert.match(screenSrc, /Activity UI-Source Trace/);
+    assert.match(screenSrc, /LayoutInflater\.inflate:/);
+    assert.match(screenSrc, /Forwarding targets:/);
+    assert.match(screenSrc, /Node ID:/);
+    assert.match(screenSrc, /Source XML:/);
   });
 });

@@ -1,6 +1,7 @@
 export interface SafeXmlElement {
   tagName: string;
   attributes: Record<string, string>;
+  sourceLine?: number;
   children: SafeXmlElement[];
 }
 
@@ -62,12 +63,21 @@ export function parseXmlDocumentSafe(rawXml: string): SafeXmlParseResult | SafeX
     return { ok: false, reason: 'XML contains disallowed DTD or ENTITY declaration.' };
   }
 
-  // Strip XML declarations, comments, and CDATA sections safely (no nested eval)
+  // Strip XML declarations, comments, and CDATA sections safely while preserving newlines for sourceLine accuracy
+  const preserveNewlines = (segment: string) => segment.replace(/[^\n]/g, ' ');
   const stripped = rawXml
     .replace(/^\uFEFF/, '')
-    .replace(/<\?xml[\s\S]*?\?>/gi, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '');
+    .replace(/<\?xml[\s\S]*?\?>/gi, preserveNewlines)
+    .replace(/<!--[\s\S]*?-->/g, preserveNewlines)
+    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, preserveNewlines);
+
+  const countLine = (offset: number): number => {
+    let line = 1;
+    for (let i = 0; i < offset; i += 1) {
+      if (stripped.charCodeAt(i) === 10) line += 1;
+    }
+    return line;
+  };
 
   const tagRe = /<\s*(\/?)\s*([A-Za-z_][\w.:-]*)([^>]*?)(\/?)\s*>/g;
   const stack: SafeXmlElement[] = [];
@@ -103,6 +113,7 @@ export function parseXmlDocumentSafe(rawXml: string): SafeXmlParseResult | SafeX
     const node: SafeXmlElement = {
       tagName,
       attributes: parseAttributes(attrRaw),
+      sourceLine: countLine(match.index),
       children: [],
     };
 
