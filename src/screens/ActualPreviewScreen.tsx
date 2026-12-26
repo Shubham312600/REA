@@ -1085,16 +1085,16 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
           </div>
         )}
 
-        {/* Live Update Readiness (Part 13) */}
+        {/* Live Update Readiness */}
         <div className="rounded-xl border border-info/35 bg-surface-low p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-display text-sm font-semibold text-ink-primary">Live Update Engine (Part 13)</span>
+              <span className="font-display text-sm font-semibold text-ink-primary">Live Update Engine</span>
               <StatusChip label="REBUILD REQUIRED" tone="info" />
             </div>
             <p className="text-xs text-ink-secondary mt-0.5">
               This imported APK is not a paired debuggable self-test target. Hot-patching is disabled; working-copy edits
-              can refresh Reconstructed Preview only or be prepared for Part 14 rebuild/reinstall.
+              can refresh Reconstructed Preview only or be prepared for full rebuild &amp; reinstall.
             </p>
           </div>
           <button

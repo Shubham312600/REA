@@ -5,8 +5,8 @@
 REA is currently a React 19 + TypeScript + Vite application. This branch adds a Capacitor 9.1.1 Android shell around the existing built web application.
 
 - Android application ID: `com.aistudio.apkinspector.vkmqtr`
-- Web application version: `1.81.0`
-- Android version code: `93`
+- Web application version: `1.84.0`
+- Android version code: `94`
 - Minimum Android version from the Capacitor 9 platform line: Android 8 / API 26
 - Build output: APK (not an Android App Bundle)
 - Web assets are bundled locally in the APK; the app does not require a hosted web server to open its main UI.
@@ -118,13 +118,13 @@ Download the signed release artifact from the successful workflow run. Verify th
 
 ## Release versioning
 
-The Android package dynamically reads `versionName` from `package.json` and `versionCode` from `src/core/security.ts` (currently `1.81.0` / `versionCode 93`). Every subsequent distributed Android update must increase `versionCode`. Keep the application ID unchanged.
+The Android package dynamically reads `versionName` from `package.json` and `versionCode` from `src/core/security.ts` (currently `1.84.0` / `versionCode 96`). Every subsequent distributed Android update must increase `versionCode`. Keep the application ID unchanged.
 
 ## Publish to GitHub Releases safely
 
 The `publish-release` job in `.github/workflows/android-apk.yml` publishes `app-release.apk`, `app-release.apk.sha256`, and `release-manifest.json` to **GitHub Releases** when:
 - A commit with an unpublished `package.json` version is pushed to `main` (owner-confirmed auto-release; existing release tags are skipped without overwriting),
-- A stable version tag matching `package.json` is pushed (for example `git tag v1.81.0 && git push origin v1.81.0`), or
+- A stable version tag matching `package.json` is pushed (for example `git tag v1.84.0 && git push origin v1.84.0`), or
 - **Public Android Release** is manually dispatched with `release_tag` set to `v<package.json version>` and `confirm_public_release` checked.
 
 Existing releases are never overwritten; bump `package.json` and `versionCode` to publish a new APK release.

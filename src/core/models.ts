@@ -716,6 +716,12 @@ export interface SafeDrawablePreview {
   strokeColor?: string;
   strokeWidthDp?: number;
   cornerRadiusDp?: number;
+  cornerRadiiDp?: {
+    topLeft?: number;
+    topRight?: number;
+    bottomRight?: number;
+    bottomLeft?: number;
+  };
   paddingDp?: number;
   viewportWidth?: number;
   viewportHeight?: number;
@@ -726,6 +732,7 @@ export interface SafeDrawablePreview {
     strokeWidth?: number;
   }>;
   layerCount?: number;
+  layerDrawables?: string[];
   stateCount?: number;
   foregroundRef?: string;
   backgroundRef?: string;
@@ -1290,6 +1297,7 @@ export interface EditorTransactionError {
 
 // Part 13: Live Update Engine Models
 export type UpdateOutcome =
+  | 'NO_CHANGES'
   | 'LIVE_UPDATE_SUPPORTED'
   | 'RELOAD_REQUIRED'
   | 'PROCESS_RESTART_REQUIRED'

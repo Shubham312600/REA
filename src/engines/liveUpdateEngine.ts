@@ -58,7 +58,7 @@ export const LIVE_UPDATE_COMPATIBILITY_MATRIX = [
     provider: 'Inspector Reconstructed Preview Sync',
     target: 'Reconstructed Preview (Inspector)',
     changeTypes: 'Decoded XML layouts, values/*.xml strings/colors, text resources',
-    requirement: 'Saved valid Part 12 working-copy revision',
+    requirement: 'Saved valid Code Editor working-copy revision',
     updateMode: 'RESOURCE_RELOAD (Inspector only)',
     rollback: 'SUPPORTED (revert preview revision pointer)',
     verification: 'Cache key & combined SHA-256 hash comparison',
@@ -78,10 +78,10 @@ export const LIVE_UPDATE_COMPATIBILITY_MATRIX = [
     provider: 'Imported / Release APK Guard',
     target: 'Arbitrary imported / release APKs',
     changeTypes: 'All changes (XML, Smali, resources, manifest, assets)',
-    requirement: 'Full rebuild, re-sign & reinstall pipeline (Part 14)',
+    requirement: 'Full rebuild, re-sign & reinstall pipeline',
     updateMode: 'REBUILD_REQUIRED',
     rollback: 'UNAVAILABLE (no live patch applied)',
-    verification: 'Deferred to Part 14 signed APK hash & install verification',
+    verification: 'Deferred to signed APK hash & install verification',
     note: 'Arbitrary release APKs cannot be safely hot-patched.',
   },
 ] as const;
@@ -149,10 +149,10 @@ function validateRequestArtifacts(request: UpdateRequest): {
   if (request.changes.length === 0) {
     diagnostics.push(makeDiag(
       1,
-      'WARN',
+      'INFO',
       'NO_CHANGES',
       'No saved working-copy revisions to evaluate.',
-      'Save at least one edit in Part 12 Code Editor before planning an update.',
+      'Save at least one edit in the Code Editor before planning an update.',
     ));
     return { valid: false, diagnostics };
   }
@@ -168,7 +168,7 @@ function validateRequestArtifacts(request: UpdateRequest): {
         'ERROR',
         'INVALID_ARTIFACT_EDIT',
         `Validation failed for ${ch.artifactPath} (${errCount || 1} error(s)).`,
-        res.diagnostics[0]?.message ?? 'Fix Part 12 validation errors before syncing or updating.',
+        res.diagnostics[0]?.message ?? 'Fix Code Editor validation errors before syncing or updating.',
         ch.artifactPath,
       ));
     }
@@ -189,7 +189,7 @@ export function createReconstructedPreviewProvider(): LiveUpdateProvider {
     supportedTargetTypes: ['RECONSTRUCTED_PREVIEW'],
     supportedBuildModes: ['INSPECTOR_PREVIEW'],
     supportedArtifactFormats: ['DECODED_XML', 'TEXT_RESOURCE'],
-    requiredConfiguration: 'Valid saved Part 12 working-copy revision.',
+    requiredConfiguration: 'Valid saved Code Editor working-copy revision.',
     supportedAndroidVersions: 'Browser / OS-independent (static preview)',
     updateMode: 'RESOURCE_RELOAD',
     rollbackSupport: 'SUPPORTED',
@@ -238,7 +238,9 @@ export function createReconstructedPreviewProvider(): LiveUpdateProvider {
       const allSupported = changedArtifacts.every((c) => c.outcome === 'LIVE_UPDATE_SUPPORTED');
 
       let overallOutcome: UpdateOutcome;
-      if (!validation.valid) {
+      if (request.changes.length === 0) {
+        overallOutcome = 'NO_CHANGES';
+      } else if (!validation.valid) {
         overallOutcome = 'FAILED';
       } else if (allSupported) {
         overallOutcome = 'LIVE_UPDATE_SUPPORTED';
@@ -248,7 +250,7 @@ export function createReconstructedPreviewProvider(): LiveUpdateProvider {
           diagnostics.length + 1,
           'WARN',
           'PARTIAL_PREVIEW_COVERAGE',
-          'Some changed artifacts (e.g. Smali) require Part 14 rebuild.',
+          'Some changed artifacts (e.g. Smali) require the Rebuild & Signing Pipeline.',
           'Supported XML/text artifacts can still refresh the static Reconstructed Preview.',
         ));
       } else {
@@ -371,7 +373,7 @@ export function createDebugResourceReloadProvider(
     verificationMethod: 'Target host read-back SHA-256 verification after reload.',
     limitations: [
       'Arbitrary release APKs are rejected — only authorized debuggable self-test targets are supported.',
-      'Manifest and Smali changes require a process restart or full Part 14 rebuild.',
+      'Manifest and Smali changes require a process restart or full Rebuild & Signing Pipeline run.',
       'Browser sandbox cannot attach directly to ADB/JDWP without an external host bridge.',
     ],
     affectsRunningTargetApk: true,
@@ -404,7 +406,7 @@ export function createDebugResourceReloadProvider(
           actionLabel: 'Prepare rebuild',
           canExecuteNow: false,
           requiresConfirmation: false,
-          expectedInterruption: 'Full rebuild and reinstall required (Part 14).',
+          expectedInterruption: 'Full rebuild and reinstall required (Rebuild & Signing Pipeline).',
           rollbackSupport: 'UNAVAILABLE',
           rollbackWarning: 'No live update applied; rollback is unavailable.',
           affectsRunningTargetApk: false,
@@ -433,17 +435,18 @@ export function createDebugResourceReloadProvider(
           'WARN',
           'DEBUG_BRIDGE_UNAVAILABLE',
           'No authorized debug host bridge is attached in this browser session.',
-          'Connect a compatible debug adapter or use Reconstructed Preview refresh / Part 14 rebuild.',
+          'Connect a compatible debug adapter or use Reconstructed Preview refresh / Rebuild & Signing Pipeline.',
         ));
       }
 
       const changedArtifacts = request.changes.map((c) => {
         let outcome: UpdateOutcome = 'UNSUPPORTED';
-        if (!validation.valid) outcome = 'FAILED';
+        if (request.changes.length === 0) outcome = 'NO_CHANGES';
+        else if (!validation.valid) outcome = 'FAILED';
         else if (!hasAdapter) outcome = 'UNSUPPORTED';
         else if (isManifestPath(c.artifactPath)) {
           outcome = 'REINSTALL_REQUIRED';
-          warnings.push(`${c.artifactPath}: Manifest edits require rebuild & reinstall (Part 14).`);
+          warnings.push(`${c.artifactPath}: Manifest edits require rebuild & reinstall.`);
         } else if (c.format === 'SMALI') {
           outcome = 'PROCESS_RESTART_REQUIRED';
           warnings.push(`${c.artifactPath}: Smali edits require target process restart / rebuild.`);
@@ -470,9 +473,13 @@ export function createDebugResourceReloadProvider(
       let overallOutcome: UpdateOutcome;
       let canExecuteNow = false;
       let actionLabel = 'Prepare rebuild';
-      let expectedInterruption = 'Full rebuild/reinstall required (Part 14).';
+      let expectedInterruption = 'Full rebuild/reinstall required (Rebuild & Signing Pipeline).';
 
-      if (!validation.valid) {
+      if (request.changes.length === 0) {
+        overallOutcome = 'NO_CHANGES';
+        actionLabel = 'Open Code Editor';
+        expectedInterruption = 'No saved changes yet.';
+      } else if (!validation.valid) {
         overallOutcome = 'FAILED';
         actionLabel = 'Fix validation errors';
       } else if (!hasAdapter) {
@@ -482,7 +489,7 @@ export function createDebugResourceReloadProvider(
       } else if (hasManifest) {
         overallOutcome = 'REINSTALL_REQUIRED';
         actionLabel = 'Prepare rebuild';
-        expectedInterruption = 'Manifest change requires full APK rebuild and reinstall (Part 14).';
+        expectedInterruption = 'Manifest change requires full APK rebuild and reinstall.';
       } else if (hasSmali) {
         overallOutcome = 'PROCESS_RESTART_REQUIRED';
         canExecuteNow = true;
@@ -636,12 +643,12 @@ export function createImportedApkProvider(): LiveUpdateProvider {
     supportedTargetTypes: ['IMPORTED_RELEASE_APK', 'UNKNOWN_TARGET'],
     supportedBuildModes: ['RELEASE_APK'],
     supportedArtifactFormats: [],
-    requiredConfiguration: 'Full APK assembly, re-signing, and user-confirmed reinstall (Part 14).',
+    requiredConfiguration: 'Full APK assembly, re-signing, and user-confirmed reinstall.',
     supportedAndroidVersions: 'All Android versions (safe rebuild policy)',
     updateMode: 'REBUILD_REQUIRED',
     rollbackSupport: 'UNAVAILABLE',
     rollbackLimitation: 'No live update is ever applied to arbitrary imported APKs. Original APK remains untouched.',
-    verificationMethod: 'Deferred to Part 14 signed output SHA-256 verification.',
+    verificationMethod: 'Deferred to signed output SHA-256 verification.',
     limitations: [
       'Arbitrary release APKs cannot be safely hot-patched on ordinary Android devices.',
       'Re-signing an APK breaks signature continuity with an already-installed Play/vendor app.',
@@ -655,18 +662,20 @@ export function createImportedApkProvider(): LiveUpdateProvider {
       const validation = validateRequestArtifacts(request);
       const diagnostics = [...validation.diagnostics];
       const hasManifest = request.changes.some((c) => isManifestPath(c.artifactPath));
-      const outcome: UpdateOutcome = !validation.valid
-        ? 'FAILED'
-        : hasManifest
-          ? 'REINSTALL_REQUIRED'
-          : 'REBUILD_REQUIRED';
+      const outcome: UpdateOutcome = request.changes.length === 0
+        ? 'NO_CHANGES'
+        : !validation.valid
+          ? 'FAILED'
+          : hasManifest
+            ? 'REINSTALL_REQUIRED'
+            : 'REBUILD_REQUIRED';
 
       diagnostics.push(makeDiag(
         diagnostics.length + 1,
         'INFO',
         'HOT_PATCH_UNSUPPORTED_FOR_RELEASE_APK',
         'Live hot-patching is disabled for arbitrary imported / release APKs.',
-        'Saving revisions updates only your isolated working copy. Re-encoding, re-signing, and installation belong to Part 14.',
+        'Saving revisions updates only your isolated working copy. Re-encoding, re-signing, and installation require the Rebuild & Signing Pipeline.',
       ));
 
       return {
@@ -681,7 +690,7 @@ export function createImportedApkProvider(): LiveUpdateProvider {
         actionLabel: 'Prepare rebuild',
         canExecuteNow: false,
         requiresConfirmation: false,
-        expectedInterruption: 'Requires full APK rebuild, re-signing, and user-confirmed reinstall (Part 14).',
+        expectedInterruption: 'Requires full APK rebuild, re-signing, and user-confirmed reinstall.',
         rollbackSupport: 'UNAVAILABLE',
         rollbackWarning: 'No live modification is applied. Original APK and extracted originals remain immutable.',
         affectsRunningTargetApk: false,
@@ -703,7 +712,7 @@ export function createImportedApkProvider(): LiveUpdateProvider {
         affectedResourceIds: Array.from(new Set(request.changes.flatMap((c) => c.affectedResourceIds))).sort(),
         affectedSymbolIds: Array.from(new Set(request.changes.flatMap((c) => c.affectedSymbolIds))).sort(),
         warnings: [
-          'Do not expect a running release APK to reflect working-copy edits until rebuilt and reinstalled in Part 14.',
+          'Do not expect a running release APK to reflect working-copy edits until rebuilt and reinstalled.',
           'Signature mismatch on reinstall may require explicit user confirmation — never performed silently.',
         ],
         diagnostics,
@@ -716,7 +725,7 @@ export function createImportedApkProvider(): LiveUpdateProvider {
         appliedArtifactIds: [],
         failedArtifactIds: [],
         observedHash: null,
-        diagnostics: [makeDiag(1, 'INFO', 'REBUILD_REQUIRED', 'No live update executed.', 'Use Part 14 rebuild workflow to assemble and sign a new APK.')],
+        diagnostics: [makeDiag(1, 'INFO', 'REBUILD_REQUIRED', 'No live update executed.', 'Use the Rebuild & Signing Pipeline to assemble and sign a new APK.')],
       };
     },
     async verify(plan) {
@@ -727,7 +736,7 @@ export function createImportedApkProvider(): LiveUpdateProvider {
         expectedHash: '',
         observedHash: null,
         mismatchDetected: false,
-        summary: 'No live update applied — verification deferred until Part 14 build and install.',
+        summary: 'No live update applied — verification deferred until rebuild and install.',
         evidence: [`planId=${plan.planId}`, 'outcome=REBUILD_REQUIRED'],
       };
     },

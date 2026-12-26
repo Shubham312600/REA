@@ -1,3 +1,4 @@
+import { readSqliteTableRows } from './sqliteBtreeReader';
 import type {
   AdvancedDiagnosticFinding,
   AdvancedInspectionSnapshot,
@@ -981,6 +982,7 @@ export function runReadOnlySqliteInspectQuery(
   db: DatabaseStaticFileInfo,
   rawQuery: string,
   maxRows = 50,
+  rawBytes?: Uint8Array,
 ): ReadOnlySqliteQueryResult {
   const query = rawQuery.trim();
   if (!query) {
@@ -1028,7 +1030,7 @@ export function runReadOnlySqliteInspectQuery(
       columns: ['status', 'detail'],
       rows: notes.slice(0, cap).map((n) => [db.integrity?.status ?? 'UNKNOWN', n]),
       truncated: notes.length > cap,
-      note: 'Static header-level structural check (full B-tree page walk unavailable without native SQLite engine).',
+      note: 'Static header-level structural check (full checksum verification requires native SQLite).',
     };
   }
 
@@ -1069,7 +1071,58 @@ export function runReadOnlySqliteInspectQuery(
       columns: ['type', 'name', 'tbl_name', 'sql_redacted'],
       rows: allRows.slice(0, cap),
       truncated: allRows.length > cap,
-      note: 'Static sqlite_master metadata from page 1 (no user row payloads are read or fabricated).',
+      note: 'Static sqlite_master metadata from page 1.',
+    };
+  }
+
+  const selectTableMatch = /^SELECT\s+(.+?)\s+FROM\s+[`"']?([A-Za-z_][A-Za-z0-9_]*)[`"']?(?:\s+LIMIT\s+(\d+))?$/i.exec(
+    strippedTrailingSemi,
+  );
+  if (selectTableMatch && rawBytes) {
+    const selectClause = selectTableMatch[1].trim();
+    const targetTable = selectTableMatch[2];
+    const reqLimit = selectTableMatch[3] ? Math.min(Number(selectTableMatch[3]), cap) : cap;
+    const effectiveLimit = Math.max(1, Number.isFinite(reqLimit) ? reqLimit : cap);
+    const btree = readSqliteTableRows(rawBytes, targetTable, { maxRows: effectiveLimit });
+    if (!btree.ok) {
+      return {
+        allowed: false,
+        query,
+        columns: [],
+        rows: [],
+        truncated: false,
+        error: btree.error ?? `Unable to read B-tree rows for "${targetTable}".`,
+        note: 'Pure-TS read-only SQLite B-tree reader.',
+      };
+    }
+
+    let outCols = btree.columns;
+    let outRows = btree.rows;
+    if (selectClause !== '*') {
+      const requested = selectClause
+        .split(',')
+        .map((c) => c.trim().replace(/^[`"']|[`"']$/g, ''))
+        .filter(Boolean);
+      const colIndexes = requested
+        .map((name) => btree.columns.findIndex((c) => c.toLowerCase() === name.toLowerCase()))
+        .filter((i) => i >= 0);
+      if (colIndexes.length > 0) {
+        outCols = colIndexes.map((i) => btree.columns[i]);
+        outRows = btree.rows.map((r) => colIndexes.map((i) => r[i] ?? 'NULL'));
+      }
+    }
+
+    const redactNote =
+      btree.redactedColumns.length > 0
+        ? ` Redacted sensitive column(s): ${btree.redactedColumns.join(', ')}.`
+        : '';
+    return {
+      allowed: true,
+      query,
+      columns: outCols,
+      rows: outRows,
+      truncated: btree.truncated,
+      note: `Decoded ${outRows.length} row(s) from ${btree.pagesVisited} SQLite B-tree page(s) (read-only).${redactNote}`,
     };
   }
 
@@ -1079,8 +1132,8 @@ export function runReadOnlySqliteInspectQuery(
     columns: [],
     rows: [],
     truncated: false,
-    error: 'Unsupported query in browser static schema mode. Supported: "SELECT * FROM sqlite_master", "PRAGMA table_info(<table>)", "PRAGMA integrity_check".',
-    note: 'Row-level SELECT queries are not executed or fabricated without an authorized read-only SQLite engine.',
+    error: 'Unsupported query in browser static schema mode. Supported: "SELECT * FROM sqlite_master", "PRAGMA table_info(<table>)", "PRAGMA integrity_check", and "SELECT ... FROM <table> [LIMIT N]" when database bytes are cached.',
+    note: 'Row-level SELECT queries require cached extracted SQLite bytes.',
   };
 }
 

@@ -11,7 +11,7 @@ import {
 import type { DecompilerProjectData, ExtractionReport } from '../core/models';
 import { localStore } from '../core/storage';
 import { derivePreviewCapabilities } from '../core/providers';
-import { discoverPreviewScreens } from '../engines/previewEngine';
+import { detectPackerStubIndicators, discoverPreviewScreens } from '../engines/previewEngine';
 import { useAppState } from '../state/AppStateContext';
 import {
   EmptyState,
@@ -57,6 +57,10 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
     () => derivePreviewCapabilities(nativeHandshake, pluginHealth),
     [nativeHandshake, pluginHealth],
   );
+  const packerAssessment = useMemo(
+    () => detectPackerStubIndicators(decompilerData, extraction),
+    [decompilerData, extraction],
+  );
   const isNativeAndroid = previewCapabilities.hostRuntime === 'android-native';
   const readyPluginCount = previewCapabilities.verifiedPluginsReady;
   const totalPluginCount = previewCapabilities.verifiedPluginsTotal;
@@ -88,6 +92,10 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
     );
   }
 
+  const arscTruncated =
+    resourceCount >= 25000 ||
+    (decompilerData?.job.warnings ?? []).some((w) => w.includes('ARSC_TRUNCATED'));
+
   const warnings: string[] = [];
   if (!extraction) {
     warnings.push('Extraction has not run yet. Run extraction on Project Detail to inspect manifest, layouts, and resources.');
@@ -98,8 +106,21 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
   if (extraction && resourceCount === 0) {
     warnings.push('No decoded resources.arsc entries yet. Run or re-run Decompiler to decode resources for preview.');
   }
+  if (arscTruncated) {
+    warnings.push('resources.arsc exceeded the 25,000-entry browser decode cap; remaining entries are omitted from static preview.');
+  }
   if (decompilerData && layoutCount === 0) {
-    warnings.push('No decoded XML layouts found. This APK may use Jetpack Compose or runtime-generated UI.');
+    if (packerAssessment.suspectedPacker) {
+      const familyTag = packerAssessment.family ? `${packerAssessment.family} ` : '';
+      warnings.push(
+        `Possible ${familyTag}packer/stub detected (${packerAssessment.confidence} confidence: ${packerAssessment.indicators.join(', ')}). ${packerAssessment.remediation}`,
+      );
+    } else {
+      warnings.push('No decoded XML layouts found. This APK may use Jetpack Compose or runtime-generated UI.');
+    }
+  }
+  if (isNativeAndroid && readyPluginCount < totalPluginCount && previewCapabilities.limitations.length > 0) {
+    warnings.push(previewCapabilities.limitations[previewCapabilities.limitations.length - 1]);
   }
 
   return (

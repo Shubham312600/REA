@@ -18,7 +18,8 @@ import type {
 } from '../core/models';
 import { sha256HexString } from '../core/security';
 import { localStore } from '../core/storage';
-import { parseProguardMapping, runDecompilation } from '../engines/decompilerEngine';
+import { parseProguardMapping } from '../engines/decompilerEngine';
+import { runDecompilationWithWorker } from '../engines/decompilerWorkerClient';
 import { tokenizeCodeLine } from '../engines/explorerEngine';
 import { useAppState } from '../state/AppStateContext';
 import {
@@ -79,7 +80,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
     if (!project || !extraction) return;
     setRunning(true);
     setProgress({ percent: 5, detail: 'Preparing decompiler pipeline…' });
-    const result = await runDecompilation(
+    const result = await runDecompilationWithWorker(
       project,
       extraction,
       activeMapping,

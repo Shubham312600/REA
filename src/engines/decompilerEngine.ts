@@ -913,32 +913,71 @@ export function parseDexFile(
   };
 }
 
-/**
- * Decodes Android resources.arsc binary table (ResTable_header, global string pool, packages, types, entries).
- */
-export function parseResourceTable(bytes: Uint8Array): {
+export interface ArscDecodeOptions {
+  maxEntries?: number;
+  maxEntriesPerType?: number;
+  offset?: number;
+}
+
+export interface ArscParseResult {
   entries: DecodedResourceEntry[];
   idLookup: Map<number, string>;
   warnings: string[];
-} {
+  totalScanned: number;
+  truncated: boolean;
+  nextOffset: number | null;
+}
+
+export interface DecompilerParserHooks {
+  parseArsc?: (bytes: Uint8Array, options?: ArscDecodeOptions) => Promise<ArscParseResult> | ArscParseResult;
+  parseDex?: (
+    fileName: string,
+    bytes: Uint8Array,
+    mappingRawText: string | null,
+  ) => Promise<ReturnType<typeof parseDexFile>> | ReturnType<typeof parseDexFile>;
+}
+
+export const DEFAULT_ARSC_MAX_ENTRIES = 25000;
+export const DEFAULT_ARSC_MAX_PER_TYPE = 10000;
+export const DEFAULT_MAX_DECODED_XML_FILES = 400;
+
+/**
+ * Decodes Android resources.arsc binary table (ResTable_header, global string pool, packages, types, entries).
+ * Supports configurable pagination (`offset`, `maxEntries`, `maxEntriesPerType`) for large APKs.
+ */
+export function parseResourceTable(
+  bytes: Uint8Array,
+  options?: ArscDecodeOptions,
+): ArscParseResult {
+  const maxEntries = Math.max(1, Math.min(options?.maxEntries ?? DEFAULT_ARSC_MAX_ENTRIES, 50000));
+  const maxEntriesPerType = Math.max(1, Math.min(options?.maxEntriesPerType ?? DEFAULT_ARSC_MAX_PER_TYPE, 50000));
+  const offset = Math.max(0, options?.offset ?? 0);
+
   const entries: DecodedResourceEntry[] = [];
   const idLookup = new Map<number, string>();
   const warnings: string[] = [];
 
   if (bytes.byteLength < 12) {
-    return { entries, idLookup, warnings: ['resources.arsc is too small.'] };
+    return { entries, idLookup, warnings: ['resources.arsc is too small.'], totalScanned: 0, truncated: false, nextOffset: null };
   }
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const rootType = view.getUint16(0, true);
   if (rootType !== 0x0002) {
-    return { entries, idLookup, warnings: ['Invalid resources.arsc table header.'] };
+    return { entries, idLookup, warnings: ['Invalid resources.arsc table header.'], totalScanned: 0, truncated: false, nextOffset: null };
   }
 
   const rootHeaderSize = view.getUint16(2, true);
   const declaredTotal = view.getUint32(4, true);
   if (rootHeaderSize < 12 || rootHeaderSize > bytes.byteLength) {
-    return { entries, idLookup, warnings: [`ARSC_HEADER_SIZE_INVALID: headerSize (${rootHeaderSize}) out of bounds.`] };
+    return {
+      entries,
+      idLookup,
+      warnings: [`ARSC_HEADER_SIZE_INVALID: headerSize (${rootHeaderSize}) out of bounds.`],
+      totalScanned: 0,
+      truncated: false,
+      nextOffset: null,
+    };
   }
   if (declaredTotal > bytes.byteLength) {
     warnings.push(`ARSC_TRUNCATED: declared table size (${declaredTotal}) exceeds buffer (${bytes.byteLength}).`);
@@ -949,6 +988,8 @@ export function parseResourceTable(bytes: Uint8Array): {
   let globalStrings: string[] = [];
   const unknownChunks = new Set<string>();
   let unresolvedRefCount = 0;
+  let totalScanned = 0;
+  let truncated = false;
 
   while (pos + 8 <= totalSize) {
     const chunkType = view.getUint16(pos, true);
@@ -993,7 +1034,7 @@ export function parseResourceTable(bytes: Uint8Array): {
       }
 
       let innerPos = pos + headerSize;
-      while (innerPos + 8 <= pkgEnd && entries.length < 5000) {
+      while (innerPos + 8 <= pkgEnd) {
         const iType = view.getUint16(innerPos, true);
         const iHeaderSize = view.getUint16(innerPos + 2, true);
         const iChunkSize = view.getUint32(innerPos + 4, true);
@@ -1007,7 +1048,10 @@ export function parseResourceTable(bytes: Uint8Array): {
           const typeId = bytes[innerPos + 8];
           const typeFlags = bytes[innerPos + 9];
           const rawEntryCount = view.getUint32(innerPos + 12, true);
-          const entryCount = Math.min(rawEntryCount, 2000);
+          const entryCount = Math.min(rawEntryCount, maxEntriesPerType);
+          if (rawEntryCount > maxEntriesPerType) {
+            truncated = true;
+          }
           const entriesStart = view.getUint32(innerPos + 16, true);
           const typeName = typeStrings[typeId - 1] ?? `type_${typeId}`;
 
@@ -1043,7 +1087,7 @@ export function parseResourceTable(bytes: Uint8Array): {
           const qualifier = qualParts.length > 0 ? qualParts.join('-') : 'default';
 
           const offsetsStart = innerPos + iHeaderSize;
-          for (let slot = 0; slot < entryCount && entries.length < 5000; slot++) {
+          for (let slot = 0; slot < entryCount; slot++) {
             let eIdx = slot;
             let entryRel = 0xffffffff;
 
@@ -1074,7 +1118,15 @@ export function parseResourceTable(bytes: Uint8Array): {
             const keyName = keyStrings[keyIdx] ?? `res_${eIdx}`;
             const resId = ((pkgId & 0xff) << 24) | ((typeId & 0xff) << 16) | (eIdx & 0xffff);
             const resIdHex = `0x${(resId >>> 0).toString(16).padStart(8, '0')}`;
+            // Always populate idLookup so cross-references resolve even across paginated windows.
             idLookup.set(resId >>> 0, `@${typeName}/${keyName}`);
+
+            const currentIndex = totalScanned++;
+            if (currentIndex < offset) continue;
+            if (entries.length >= maxEntries) {
+              truncated = true;
+              continue;
+            }
 
             if ((eFlags & 0x0001) !== 0) {
               entries.push({
@@ -1132,14 +1184,21 @@ export function parseResourceTable(bytes: Uint8Array): {
     pos += chunkSize;
   }
 
+  const nextOffset = offset + entries.length < totalScanned ? offset + entries.length : null;
+
   if (unknownChunks.size > 0) {
     warnings.push(`UNKNOWN_ARSC_CHUNK: skipped unrecognized chunk type(s): ${Array.from(unknownChunks).sort().join(', ')}.`);
   }
   if (unresolvedRefCount > 0) {
     warnings.push(`ARSC_UNRESOLVED_REFS: ${unresolvedRefCount} resource reference(s) remained unresolved.`);
   }
+  if (truncated || nextOffset !== null) {
+    warnings.push(
+      `ARSC_TRUNCATED: resources.arsc decoded ${entries.length.toLocaleString()} of ${totalScanned.toLocaleString()}+ entries (browser cap ${maxEntries.toLocaleString()}).`,
+    );
+  }
 
-  return { entries, idLookup, warnings };
+  return { entries, idLookup, warnings, totalScanned, truncated: truncated || nextOffset !== null, nextOffset };
 }
 
 export async function runDecompilation(
@@ -1149,9 +1208,10 @@ export async function runDecompilation(
   limits: SecurityLimits,
   forceRerun: boolean,
   onProgress: (percent: number, detail: string) => void,
+  parsers?: DecompilerParserHooks,
 ): Promise<DecompilerProjectData> {
   const providerId = 'builtin_pure_kotlin_dex_ts';
-  const providerVersion = '1.0.0';
+  const providerVersion = '1.1.0';
 
   const cacheKeyInput = JSON.stringify({
     extractionVersion: extraction.extractionVersion,
@@ -1174,17 +1234,23 @@ export async function runDecompilation(
 
   onProgress(10, 'Decoding resources.arsc table…');
   const arscBytes = await localStore.getExtractedEntry(project.id, 'resources.arsc');
-  const resResult = arscBytes
-    ? parseResourceTable(arscBytes)
+  const resResult: ArscParseResult = arscBytes
+    ? await (parsers?.parseArsc
+        ? parsers.parseArsc(arscBytes, { maxEntries: DEFAULT_ARSC_MAX_ENTRIES, maxEntriesPerType: DEFAULT_ARSC_MAX_PER_TYPE })
+        : parseResourceTable(arscBytes, { maxEntries: DEFAULT_ARSC_MAX_ENTRIES, maxEntriesPerType: DEFAULT_ARSC_MAX_PER_TYPE }))
     : {
         entries: [],
         idLookup: new Map<number, string>(),
         warnings: [
           'ARSC_NOT_STORED: resources.arsc was not found in extracted browser storage. Re-extract the APK to prioritize resources.arsc ahead of generic assets.',
         ],
+        totalScanned: 0,
+        truncated: false,
+        nextOffset: null,
       };
 
-  const mapping = activeMapping ? parseProguardMapping(activeMapping.rawText) : null;
+  const mappingRawText = activeMapping?.rawText ?? null;
+  const mapping = mappingRawText && !parsers?.parseDex ? parseProguardMapping(mappingRawText) : null;
 
   const dexEntries = extraction.artifacts.filter(
     (a) => a.category === 'DEX' && a.storedContent,
@@ -1203,7 +1269,9 @@ export async function runDecompilation(
     );
     const dexBytes = await localStore.getExtractedEntry(project.id, cleanPath);
     if (!dexBytes) continue;
-    const parsed = parseDexFile(cleanPath, dexBytes, mapping);
+    const parsed = await (parsers?.parseDex
+      ? parsers.parseDex(cleanPath, dexBytes, mappingRawText)
+      : parseDexFile(cleanPath, dexBytes, mapping));
     allClasses.push(...parsed.classes);
     totalMethods += parsed.methodCount;
     warnings.push(...parsed.warnings);
@@ -1228,9 +1296,14 @@ export async function runDecompilation(
       type: 'manifest',
     });
   }
-  const xmlEntries = extraction.artifacts
-    .filter((a) => (a.category === 'LAYOUTS' || a.category === 'RESOURCES') && a.archivePath.endsWith('.xml') && a.storedContent)
-    .slice(0, 120);
+  const allXmlEntries = extraction.artifacts
+    .filter((a) => (a.category === 'LAYOUTS' || a.category === 'RESOURCES') && a.archivePath.endsWith('.xml') && a.storedContent);
+  const xmlEntries = allXmlEntries.slice(0, DEFAULT_MAX_DECODED_XML_FILES);
+  if (allXmlEntries.length > DEFAULT_MAX_DECODED_XML_FILES) {
+    warnings.push(
+      `XML_DECODE_CAP: decoded first ${DEFAULT_MAX_DECODED_XML_FILES} of ${allXmlEntries.length} XML files to protect browser memory.`,
+    );
+  }
 
   for (const xe of xmlEntries) {
     const bytes = await localStore.getExtractedEntry(project.id, xe.archivePath);

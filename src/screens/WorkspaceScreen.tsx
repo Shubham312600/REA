@@ -95,20 +95,22 @@ export function WorkspaceScreen() {
           : 'caution'
       }
     >
-      <div className="flex items-center gap-2">
-        <FilterChip
-          selected={previewMode === 'ACTUAL'}
-          onClick={() => setPreviewMode('ACTUAL')}
-          label="Actual Preview"
-          className="flex-1"
-        />
-        <FilterChip
-          selected={previewMode === 'RECONSTRUCTED'}
-          onClick={() => setPreviewMode('RECONSTRUCTED')}
-          label="Reconstructed"
-          className="flex-1"
-        />
-      </div>
+      {(isWide || portraitMode !== 'COMPACT_TABS') && (
+        <div className="flex items-center gap-2">
+          <FilterChip
+            selected={previewMode === 'ACTUAL'}
+            onClick={() => setPreviewMode('ACTUAL')}
+            label="Actual Preview"
+            className="flex-1"
+          />
+          <FilterChip
+            selected={previewMode === 'RECONSTRUCTED'}
+            onClick={() => setPreviewMode('RECONSTRUCTED')}
+            label="Reconstructed"
+            className="flex-1"
+          />
+        </div>
+      )}
 
       {previewMode === 'ACTUAL' && selectedProject ? (
         <div className="flex flex-col gap-2">
@@ -158,6 +160,7 @@ export function WorkspaceScreen() {
         <FeatureUnavailableNotice
           title="Reconstructed Preview"
           description="Extract this APK on the Project Detail screen before opening the static Reconstructed Preview."
+          badgeLabel={selectedProject ? 'Needs extract' : 'Needs project'}
           icon={<Layers className="h-4 w-4" />}
         />
       )}
@@ -317,73 +320,86 @@ export function WorkspaceScreen() {
   return (
     <div className="w-full h-full flex flex-col px-3.5 py-2.5 gap-2.5 overflow-hidden">
       {/* Top Bar */}
-      <div className="rounded-xl border border-outline-variant bg-surface-container px-3 py-2 flex items-center gap-2 flex-wrap shrink-0">
-        <Smartphone className="h-4.5 w-4.5 text-primary shrink-0" />
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold text-ink-primary truncate">
-            {selectedProject?.name ?? 'Workspace'}
-          </div>
-          {selectedProject && !isWide && (
-            <div className="text-[11px] font-mono-code text-ink-secondary truncate">
-              {selectedProject.packageNameHint ?? selectedProject.fileMetadata.displayName}
+      <div className="rounded-xl border border-outline-variant bg-surface-container px-3 py-2 flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <Smartphone className="h-4.5 w-4.5 text-primary shrink-0" />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-semibold text-ink-primary truncate">
+              {selectedProject?.name ?? 'Workspace'}
             </div>
+            {selectedProject && !isWide && (
+              <div className="text-[11px] font-mono-code text-ink-secondary truncate">
+                {selectedProject.packageNameHint ?? selectedProject.fileMetadata.displayName}
+              </div>
+            )}
+          </div>
+          {isWide && (
+            <StatusChip
+              label="No APK Process Running"
+              tone="ready"
+              icon={<Shield className="h-3 w-3" />}
+            />
           )}
         </div>
-        <StatusChip
-          label="No APK Process Running"
-          tone="ready"
-          icon={<Shield className="h-3 w-3" />}
-        />
-        {(isWide || portraitMode === 'SPLIT_PANELS') && (
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => adjustSplit(-0.1)}
-              disabled={splitRatio <= 0.31}
-              aria-label="Decrease primary panel width"
-              className="h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-high disabled:opacity-40"
-            >
-              <Minus className="h-4 w-4" />
-            </button>
-            <span className="text-[11px] font-mono-code text-ink-secondary w-12 text-center">
-              {splitPercent}/{100 - splitPercent}
-            </span>
-            <button
-              type="button"
-              onClick={() => adjustSplit(0.1)}
-              disabled={splitRatio >= 0.69}
-              aria-label="Increase primary panel width"
-              className="h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-high disabled:opacity-40"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-        {selectedProject && (
-          <>
-            <button
-              type="button"
-              onClick={() => navigate({ name: 'advanced_tools', projectId: selectedProject.id })}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium text-primary hover:bg-surface-high whitespace-nowrap"
-            >
-              Advanced Tools
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate({ name: 'project_detail', projectId: selectedProject.id })}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium text-primary hover:bg-surface-high whitespace-nowrap"
-            >
-              Extract &amp; Artifacts
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate({ name: 'projects' })}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium text-ink-secondary hover:bg-surface-high whitespace-nowrap"
-            >
-              Switch Project
-            </button>
-          </>
-        )}
+        <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap shrink-0">
+          {!isWide && (
+            <StatusChip
+              label="No APK Process Running"
+              tone="ready"
+              icon={<Shield className="h-3 w-3" />}
+            />
+          )}
+          {(isWide || portraitMode === 'SPLIT_PANELS') && (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => adjustSplit(-0.1)}
+                disabled={splitRatio <= 0.31}
+                aria-label="Decrease primary panel width"
+                className="h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-high disabled:opacity-40"
+              >
+                <Minus className="h-4 w-4" />
+              </button>
+              <span className="text-[11px] font-mono-code text-ink-secondary w-12 text-center">
+                {splitPercent}/{100 - splitPercent}
+              </span>
+              <button
+                type="button"
+                onClick={() => adjustSplit(0.1)}
+                disabled={splitRatio >= 0.69}
+                aria-label="Increase primary panel width"
+                className="h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-high disabled:opacity-40"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+          {selectedProject && (
+            <>
+              <button
+                type="button"
+                onClick={() => navigate({ name: 'advanced_tools', projectId: selectedProject.id })}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-primary hover:bg-surface-high whitespace-nowrap"
+              >
+                Advanced Tools
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate({ name: 'project_detail', projectId: selectedProject.id })}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-primary hover:bg-surface-high whitespace-nowrap"
+              >
+                Extract &amp; Artifacts
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate({ name: 'projects' })}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-ink-secondary hover:bg-surface-high whitespace-nowrap"
+              >
+                Switch Project
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {!selectedProject && (
@@ -450,11 +466,11 @@ export function WorkspaceScreen() {
 
           {portraitMode === 'COMPACT_TABS' ? (
             <>
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              <div className="grid grid-cols-4 gap-1.5 pb-1">
                 {(
                   [
-                    ['ACTUAL_PREVIEW', 'Actual Preview'],
-                    ['RECONSTRUCTED_PREVIEW', 'Reconstructed'],
+                    ['ACTUAL_PREVIEW', 'Actual'],
+                    ['RECONSTRUCTED_PREVIEW', 'Rebuilt'],
                     ['CODE', 'Code'],
                     ['EXECUTION', 'Execution'],
                   ] as const
@@ -468,6 +484,7 @@ export function WorkspaceScreen() {
                       if (tab === 'RECONSTRUCTED_PREVIEW') setPreviewMode('RECONSTRUCTED');
                     }}
                     label={label}
+                    className="justify-center px-1.5 text-[11px]"
                   />
                 ))}
               </div>

@@ -21,7 +21,7 @@ import {
   PREVIEW_IR_SCHEMA_VERSION,
 } from '../features/preview/previewContracts';
 import { createResourceResolver, type ResourceResolverIndex } from '../features/preview/resourceResolver';
-import { parseSafeDrawableXml } from '../features/preview/drawablePreview';
+import { buildResourceColorMap, parseSafeDrawableXml } from '../features/preview/drawablePreview';
 import { parseXmlDocumentSafe, type SafeXmlElement } from '../features/preview/xmlLiteParser';
 import { defaultPreviewIrCache, fastContentHash, type PreviewIrCache } from '../features/preview/previewCache';
 import { analyzeZeroNodeScreen } from '../features/preview/screenDiagnostics';
@@ -568,6 +568,8 @@ export function compileLayoutToIr(
   const diagnostics: PreviewDiagnostic[] = [];
   const usedQualifiers = new Set<string>([screen.qualifierLabel]);
   const resolver = options?.resolver ?? createResourceResolver(resources);
+  const resourceColorMap = buildResourceColorMap(resources);
+  const resolveDrawableColor = (ref: string) => resourceColorMap.get(ref);
   let nodeCounter = 0;
 
   if (options?.signal?.aborted) {
@@ -812,7 +814,10 @@ export function compileLayoutToIr(
         (resBg?.value?.startsWith('res/') ? resBg.value : undefined) ??
         (resSrc?.value?.startsWith('res/') ? resSrc.value : undefined);
       if (candidatePath && options?.drawableXmlByPath?.has(candidatePath)) {
-        drawablePreview = parseSafeDrawableXml(options.drawableXmlByPath.get(candidatePath)!) ?? undefined;
+        drawablePreview =
+          parseSafeDrawableXml(options.drawableXmlByPath.get(candidatePath)!, {
+            resolveColor: resolveDrawableColor,
+          }) ?? undefined;
       }
 
       const capability = resolveWidgetCapability(tag);
@@ -1249,5 +1254,106 @@ export function buildCompatibilityReport(
     recommendedStrategy: blockingCount > 0 ? 'STRATEGY_C_STATIC_FALLBACK' : 'STRATEGY_A_OS_INSTALL',
     blockingCount,
     checks,
+  };
+}
+
+export interface PackerStubAssessment {
+  suspectedPacker: boolean;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW' | 'NONE';
+  family?: string;
+  indicators: string[];
+  remediation: string;
+}
+
+interface PackerRule {
+  label: string;
+  family: string;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+  re: RegExp;
+}
+
+const PACKER_CLASS_OR_CODE_PATTERNS: ReadonlyArray<PackerRule> = [
+  { label: 'Native dexloader stub', family: 'Dexloader', confidence: 'HIGH', re: /loadLibrary\s*\(\s*["']dexloader["']\s*\)|libdexloader\.so|\bAbdullah[./]loader\b/i },
+  { label: 'Qihoo 360 Jiagu packer', family: 'Jiagu', confidence: 'HIGH', re: /libjiagu(?:_a64|_x86|_ls)?\.so|com\.stub\.StubApp|com\.qihoo\.util/i },
+  { label: 'Bangcle / SecNeo packer', family: 'Bangcle/SecNeo', confidence: 'HIGH', re: /lib(?:secmain|secexe|DexHelper|bangcle|secpreload)\.so|com\.secneo\.apkwrapper/i },
+  { label: 'Ijiami packer', family: 'Ijiami', confidence: 'HIGH', re: /libexec(?:main)?\.so|s\.h\.e\.l\.l\.S|ijiami\.dat/i },
+  { label: 'Tencent Legu packer', family: 'Tencent Legu', confidence: 'HIGH', re: /libtup\.so|libshell[a-z0-9_]*\.so|com\.tencent\.StubShell|mixz?\.dex/i },
+  { label: 'Alibaba AliProtect / Mobisec', family: 'AliProtect', confidence: 'HIGH', re: /libmobisec(?:main)?\.so|libsgmain\.so|com\.ali\.mobisecenhance/i },
+  { label: 'Baidu Protect packer', family: 'Baidu Protect', confidence: 'HIGH', re: /libbaiduprotect(?:_art)?\.so|com\.baidu\.protect/i },
+  { label: 'DexProtector protector', family: 'DexProtector', confidence: 'HIGH', re: /libdexprotector\.so|dp\.arm(?:-v7a)?\.so\.dat|assets\/dp\.mp3/i },
+  { label: 'DexGuard / GuardSquare shield', family: 'DexGuard', confidence: 'MEDIUM', re: /o\.dexguard|assets\/o[0-9a-f]{6}\.|classes\.dat\.enc/i },
+  { label: 'AppGuard / AppSealing', family: 'AppSealing', confidence: 'HIGH', re: /libcovault|libsealing|libappguard|com\.inka\.appsealing/i },
+  { label: 'NPManager / ApkProtect', family: 'NPManager/ApkProtect', confidence: 'HIGH', re: /libapkprotect[0-9]*\.so|np\.manager\.|protect\.so/i },
+  { label: 'Stub Application wrapper', family: 'Generic Stub', confidence: 'MEDIUM', re: /\b(?:StubApp|StubApplication|ProxyApplication|DelegateApplication|WrapperProxyApplication)\b/i },
+  { label: 'Runtime DEX loading call', family: 'Dynamic DEX Loader', confidence: 'LOW', re: /dalvik\.system\.(?:DexClassLoader|InMemoryDexClassLoader)/i },
+  { label: 'Encrypted DEX payload asset', family: 'Encrypted Asset Stub', confidence: 'MEDIUM', re: /assets\/(?:jiagu_data\.bin|ijm_lib|shell_data|encrypted\.dex|classes\.enc|payload\.bin)/i },
+];
+
+const CONFIDENCE_RANK: Record<PackerStubAssessment['confidence'], number> = {
+  NONE: 0,
+  LOW: 1,
+  MEDIUM: 2,
+  HIGH: 3,
+};
+
+/**
+ * Pure static heuristic identifying 14+ real-world Android packers, protectors, and DEX stubs
+ * so Preview Lab reports accurately why zero XML layouts were decoded instead of blaming Compose.
+ */
+export function detectPackerStubIndicators(
+  decompilerData: DecompilerProjectData | null | undefined,
+  extraction: ExtractionReport | null | undefined,
+): PackerStubAssessment {
+  const indicators = new Set<string>();
+  const haystacks: string[] = [];
+
+  if (extraction?.artifacts) {
+    for (const art of extraction.artifacts) {
+      haystacks.push(art.archivePath);
+    }
+  }
+  if (decompilerData?.classes) {
+    for (const cls of decompilerData.classes.slice(0, 120)) {
+      haystacks.push(cls.descriptor);
+      haystacks.push(cls.effectiveDisplayName);
+      haystacks.push(cls.javaLikeCode.slice(0, 1200));
+    }
+  }
+
+  const combined = haystacks.join('\n');
+  let bestConfidence: PackerStubAssessment['confidence'] = 'NONE';
+  let bestFamily: string | undefined;
+
+  for (const rule of PACKER_CLASS_OR_CODE_PATTERNS) {
+    if (rule.re.test(combined)) {
+      indicators.add(rule.label);
+      if (CONFIDENCE_RANK[rule.confidence] > CONFIDENCE_RANK[bestConfidence]) {
+        bestConfidence = rule.confidence;
+        bestFamily = rule.family;
+      }
+    }
+  }
+
+  if ((decompilerData?.classes.length ?? 0) > 0 && (decompilerData?.classes.length ?? 0) <= 5) {
+    if (combined.includes('loadLibrary') && combined.includes('Application')) {
+      indicators.add('Minimal Application stub with native library load');
+      if (CONFIDENCE_RANK.MEDIUM > CONFIDENCE_RANK[bestConfidence]) {
+        bestConfidence = 'MEDIUM';
+        bestFamily = bestFamily ?? 'Native Application Stub';
+      }
+    }
+  }
+
+  const suspectedPacker = bestConfidence === 'HIGH' || bestConfidence === 'MEDIUM' || indicators.size >= 2;
+  const remediation = suspectedPacker
+    ? 'Encrypted or runtime-loaded DEX/layouts cannot be unpacked statically. Use Actual Preview on a physical Android device for authorized inspection.'
+    : 'No packer stub signatures detected.';
+
+  return {
+    suspectedPacker,
+    confidence: indicators.size === 0 ? 'NONE' : bestConfidence,
+    family: bestFamily,
+    indicators: Array.from(indicators),
+    remediation,
   };
 }

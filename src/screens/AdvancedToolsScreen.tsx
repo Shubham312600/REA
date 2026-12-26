@@ -254,7 +254,7 @@ export function AdvancedToolsScreen({
     setSelectedElfPath(null);
     setPrivacy({ ...DEFAULT_ADVANCED_PRIVACY, disabledToolIds: [...DEFAULT_ADVANCED_PRIVACY.disabledToolIds] });
     setConfirmDeleteOpen(false);
-    recordActivity('Advanced Inspection Cleared', `Deleted Part 15 data for ${project?.name ?? projectId}.`);
+    recordActivity('Advanced Inspection Cleared', `Deleted advanced inspection data for ${project?.name ?? projectId}.`);
     showSnackbar('Project-local advanced inspection data cleared.');
   };
 
@@ -861,13 +861,13 @@ export function AdvancedToolsScreen({
                         </div>
                       )}
 
-                      {/* Bounded Read-Only Schema Query */}
+                      {/* Bounded Read-Only Schema & Row Query */}
                       <div className="rounded-lg border border-outline-variant bg-canvas p-2.5 flex flex-col gap-2">
                         <label
                           htmlFor={`ro-sql-${db.archivePath.replace(/[^a-z0-9]/gi, '_')}`}
                           className="text-[11px] font-semibold text-ink-primary"
                         >
-                          Read-Only Metadata Query (mutating SQL blocked; no row payloads dumped)
+                          Read-Only SQLite Query (mutating SQL blocked; sensitive columns auto-redacted)
                         </label>
                         <div className="flex items-center gap-2 flex-col sm:flex-row">
                           <input
@@ -882,8 +882,9 @@ export function AdvancedToolsScreen({
                           />
                           <button
                             type="button"
-                            onClick={() => {
-                              const res = runReadOnlySqliteInspectQuery(db, queryText);
+                            onClick={async () => {
+                              const rawBytes = await localStore.getExtractedEntry(projectId, db.archivePath);
+                              const res = runReadOnlySqliteInspectQuery(db, queryText, 50, rawBytes ?? undefined);
                               setDbQueryResultMap((prev) => ({ ...prev, [db.archivePath]: res }));
                             }}
                             className="h-8 px-3 rounded-md bg-primary text-on-primary text-[11px] font-semibold shrink-0 hover:opacity-90"
@@ -1252,7 +1253,7 @@ export function AdvancedToolsScreen({
       <ConfirmDialog
         open={confirmDeleteOpen}
         title="Clear Project Advanced Inspection Data?"
-        body="Deletes only this project's saved Part 15 inspection reports and privacy toggles inside apk_inspector_advanced_db. Original APK files, extracted artifacts, and other projects are untouched."
+        body="Deletes only this project's saved advanced inspection reports and privacy toggles inside apk_inspector_advanced_db. Original APK files, extracted artifacts, and other projects are untouched."
         confirmLabel="Clear Data"
         isDestructive
         onConfirm={clearProjectData}

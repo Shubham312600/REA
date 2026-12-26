@@ -19,6 +19,7 @@ import {
 import {
   compileLayoutToIr,
   DEFAULT_DEVICE_PROFILE,
+  detectPackerStubIndicators,
 } from './previewEngine';
 import {
   applyWorkingCopyEdit,
@@ -91,8 +92,8 @@ function makeNativeHandshake(opts?: {
       release: '15',
       supportedAbis: opts?.supportedAbis ?? ['arm64-v8a'],
       appPackage: 'com.aistudio.apkinspector.vkmqtr',
-      appVersionName: '1.81.0',
-      appVersionCode: 93,
+      appVersionName: '1.84.0',
+      appVersionCode: 94,
       canRequestPackageInstalls: opts?.canRequestPackageInstalls ?? true,
       internalAvailableBytes: 2_000_000_000,
       internalTotalBytes: 64_000_000_000,
@@ -148,6 +149,42 @@ describe('Batch 7 Final Corpus: End-to-End Live Preview & Runtime Repair Verific
     assert.equal(readyCaps.canInstallApk, true);
     assert.equal(readyCaps.androidApiLevel, 35);
     assert.equal(readyCaps.verifiedPluginsReady, 6);
+    assert.equal(readyCaps.canCaptureScreen, false);
+
+    // 2b. Native Android with optional ReaScreenCapture registered
+    const captureHandshake = {
+      ...makeNativeHandshake({ canRequestPackageInstalls: true, sdkInt: 36 }),
+      optionalLocalExecutionPlugins: ['ReaShizuku', 'ReaScreenCapture'],
+    } as NativeCapabilityHandshake & { optionalLocalExecutionPlugins: string[] };
+    const captureCaps = derivePreviewCapabilities(
+      captureHandshake,
+      makeSnapshot({
+        ReaCapabilities: 'READY',
+        ReaDocumentPicker: 'READY',
+        ReaWorkspace: 'READY',
+        ReaPackageInstaller: 'READY',
+        ReaInstalledApps: 'READY',
+        ReaDiagnostics: 'READY',
+      }),
+    );
+    assert.equal(captureCaps.canCaptureScreen, true);
+
+    // 2c. Static packer/stub detector catches dexloader stubs cleanly
+    const packer = detectPackerStubIndicators(
+      {
+        classes: [
+          {
+            classId: 'c1',
+            descriptor: 'LAbdullah/loader;',
+            effectiveDisplayName: 'Abdullah.loader',
+            javaLikeCode: 'System.loadLibrary("dexloader"); class loader extends android.app.Application {}',
+          },
+        ],
+      } as unknown as Parameters<typeof detectPackerStubIndicators>[0],
+      null,
+    );
+    assert.equal(packer.suspectedPacker, true);
+    assert.ok(packer.indicators.length >= 1);
 
     // 3. Native Android permission denied
     const permDeniedCaps = derivePreviewCapabilities(

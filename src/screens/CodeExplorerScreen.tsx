@@ -77,6 +77,11 @@ export function CodeExplorerScreen({
   const [activeDocId, setActiveDocId] = useState<string | null>(initialDocumentId ?? null);
   const [format, setFormat] = useState<ExplorerDocumentFormat>(prefs.preferredFormat);
   const [inDocFind, setInDocFind] = useState('');
+  const [xmlFilter, setXmlFilter] = useState('');
+  const [arscFilter, setArscFilter] = useState('');
+  const [arscPage, setArscPage] = useState(0);
+  const ARSC_PAGE_SIZE = 250;
+  const [mobilePane, setMobilePane] = useState<'BROWSE' | 'VIEW'>(initialDocumentId ? 'VIEW' : 'BROWSE');
 
   // Search pane state
   const [query, setQuery] = useState('');
@@ -149,6 +154,7 @@ export function CodeExplorerScreen({
   const openDocument = (docId: string, label: string, fmt: ExplorerDocumentFormat) => {
     setActiveDocId(docId);
     setFormat(fmt);
+    setMobilePane('VIEW');
     const nextRecents = [
       { id: `${docId}_${Date.now()}`, projectId, documentId: docId, label, format: fmt, openedAtEpochMs: Date.now() },
       ...prefs.recents.filter((r) => r.documentId !== docId),
@@ -193,22 +199,40 @@ export function CodeExplorerScreen({
       };
     }
     if (activeDocId === 'resources:arsc') {
-      const text = data.resources
+      const needle = arscFilter.trim().toLowerCase();
+      const filtered = needle
+        ? data.resources.filter(
+            (r) =>
+              r.name.toLowerCase().includes(needle) ||
+              r.type.toLowerCase().includes(needle) ||
+              r.value.toLowerCase().includes(needle) ||
+              r.resourceIdHex.toLowerCase().includes(needle),
+          )
+        : data.resources;
+      const totalPages = Math.max(1, Math.ceil(filtered.length / ARSC_PAGE_SIZE));
+      const safePage = Math.min(arscPage, totalPages - 1);
+      const start = safePage * ARSC_PAGE_SIZE;
+      const slice = filtered.slice(start, start + ARSC_PAGE_SIZE);
+      const text = slice
         .map((r) => `${r.resourceIdHex}  @${r.type}/${r.name}  [${r.qualifier}]  =  ${r.value}`)
         .join('\n');
       return {
         title: 'resources.arsc',
-        subtitle: `${data.resources.length} decoded entries`,
-        text: text || '(no decoded entries)',
+        subtitle:
+          filtered.length === 0
+            ? `0 matching of ${data.resources.length.toLocaleString()} decoded entries`
+            : `Rows ${(start + 1).toLocaleString()}–${(start + slice.length).toLocaleString()} of ${filtered.length.toLocaleString()} (page ${safePage + 1}/${totalPages})`,
+        text: text || '(no matching decoded entries)',
         mode: 'java' as const,
         isLayout: false,
         hasLines: false,
         docFormat: 'RESOURCE_TABLE' as ExplorerDocumentFormat,
         highlightLine: null as number | null,
+        arscMeta: { page: safePage, totalPages, totalFiltered: filtered.length },
       };
     }
     return null;
-  }, [data, activeDocId, format, initialMethodId]);
+  }, [data, activeDocId, format, initialMethodId, arscFilter, arscPage]);
 
   const isBookmarked = activeDocId
     ? prefs.bookmarks.some((b) => b.documentId === activeDocId)
@@ -254,7 +278,7 @@ export function CodeExplorerScreen({
                 })
               }
               style={{ paddingLeft: `${8 + depth * 12}px` }}
-              className="w-full py-1.5 pr-2 text-left text-xs font-mono-code text-ink-primary hover:bg-surface-container rounded-md flex items-center gap-1.5"
+              className="w-full shrink-0 py-1.5 pr-2 text-left text-xs font-mono-code text-ink-primary hover:bg-surface-container rounded-md flex items-center gap-1.5"
             >
               {expanded ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
               <Folder className="h-3.5 w-3.5 text-primary shrink-0" />
@@ -271,7 +295,7 @@ export function CodeExplorerScreen({
           type="button"
           onClick={() => openDocument(docId, node.name, format === 'SMALI' ? 'SMALI' : 'JAVA_LIKE_RECONSTRUCTED')}
           style={{ paddingLeft: `${20 + depth * 12}px` }}
-          className={`w-full py-1.5 pr-2 text-left text-xs font-mono-code rounded-md flex items-center gap-1.5 truncate ${
+          className={`w-full shrink-0 py-1.5 pr-2 text-left text-xs font-mono-code rounded-md flex items-center gap-1.5 truncate ${
             activeDocId === docId
               ? 'bg-primary-container text-on-primary-container'
               : 'text-ink-secondary hover:bg-surface-container hover:text-ink-primary'
@@ -349,16 +373,46 @@ export function CodeExplorerScreen({
         }
       />
 
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[310px_1fr] overflow-hidden">
+      {/* Mobile Pane Switcher */}
+      <div className="flex lg:hidden items-center gap-2 px-3 py-2 border-b border-outline-variant bg-surface-low shrink-0">
+        <button
+          type="button"
+          onClick={() => setMobilePane('BROWSE')}
+          className={`flex-1 h-8 rounded-lg text-xs font-semibold transition-colors ${
+            mobilePane === 'BROWSE'
+              ? 'bg-primary-container text-on-primary-container'
+              : 'bg-surface text-ink-secondary hover:bg-surface-container'
+          }`}
+        >
+          Browse Files
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePane('VIEW')}
+          className={`flex-1 h-8 rounded-lg text-xs font-semibold transition-colors truncate px-2 ${
+            mobilePane === 'VIEW'
+              ? 'bg-primary-container text-on-primary-container'
+              : 'bg-surface text-ink-secondary hover:bg-surface-container'
+          }`}
+        >
+          {activeDoc ? `Code: ${activeDoc.title.split('/').pop()}` : 'Code Viewer'}
+        </button>
+      </div>
+
+      <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[310px_1fr] overflow-hidden">
         {/* Left Navigation & Search Pane */}
-        <div className="border-r border-outline-variant bg-surface-low flex flex-col min-h-0 overflow-hidden">
-          <div className="flex items-center gap-1 p-2 border-b border-outline-variant overflow-x-auto">
+        <div
+          className={`border-r border-outline-variant bg-surface-low flex-col min-h-0 overflow-hidden flex-1 lg:flex-none ${
+            mobilePane === 'BROWSE' ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
+          <div className="flex items-center gap-1 p-2 border-b border-outline-variant overflow-x-auto shrink-0">
             {(['TREE', 'FILES', 'SEARCH', 'BOOKMARKS', 'RECENTS'] as const).map((t) => (
               <button
                 key={t}
                 type="button"
                 onClick={() => setLeftTab(t)}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap ${
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 ${
                   leftTab === t
                     ? 'bg-primary-container text-on-primary-container'
                     : 'text-ink-secondary hover:bg-surface-container'
@@ -370,9 +424,9 @@ export function CodeExplorerScreen({
           </div>
 
           {leftTab === 'TREE' && (
-            <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-1">
+            <div className="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-1">
               {dexNames.length > 1 && (
-                <div className="flex items-center gap-1 pb-2 overflow-x-auto">
+                <div className="flex items-center gap-1 pb-2 overflow-x-auto shrink-0">
                   <FilterChip selected={dexFilter === null} onClick={() => setDexFilter(null)} label="All DEX" />
                   {dexNames.map((d) => (
                     <FilterChip key={d} selected={dexFilter === d} onClick={() => setDexFilter(d)} label={d} />
@@ -384,32 +438,58 @@ export function CodeExplorerScreen({
           )}
 
           {leftTab === 'FILES' && (
-            <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-1">
-              <button
-                type="button"
-                onClick={() => openDocument('resources:arsc', 'resources.arsc', 'RESOURCE_TABLE')}
-                className={`w-full text-left px-2.5 py-2 rounded-lg text-xs font-mono-code ${
-                  activeDocId === 'resources:arsc'
-                    ? 'bg-primary-container text-on-primary-container'
-                    : 'text-ink-primary hover:bg-surface-container'
-                }`}
-              >
-                resources.arsc ({data.resources.length})
-              </button>
-              {data.xmlDocuments.map((x) => (
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="p-2 border-b border-outline-variant/60 shrink-0">
+                <div className="relative">
+                  <Search className="h-3.5 w-3.5 text-ink-secondary absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={xmlFilter}
+                    onChange={(e) => setXmlFilter(e.target.value)}
+                    placeholder={`Filter ${data.xmlDocuments.length} XML files…`}
+                    className="w-full h-8 rounded-lg border border-outline-variant bg-surface pl-8 pr-2 text-xs text-ink-primary focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
                 <button
-                  key={x.path}
                   type="button"
-                  onClick={() => openDocument(`xml:${x.path}`, x.path, 'DECODED_XML')}
-                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-mono-code truncate ${
-                    activeDocId === `xml:${x.path}`
+                  onClick={() => openDocument('resources:arsc', 'resources.arsc', 'RESOURCE_TABLE')}
+                  className={`w-full shrink-0 text-left px-2.5 py-2 rounded-lg text-xs font-mono-code ${
+                    activeDocId === 'resources:arsc'
                       ? 'bg-primary-container text-on-primary-container'
-                      : 'text-ink-secondary hover:bg-surface-container hover:text-ink-primary'
+                      : 'text-ink-primary hover:bg-surface-container'
                   }`}
                 >
-                  {x.path}
+                  resources.arsc ({data.resources.length.toLocaleString()}
+                  {data.resources.length >= 25000 ||
+                  data.job.warnings.some((w) => w.includes('ARSC_TRUNCATED'))
+                    ? '+'
+                    : ''})
                 </button>
-              ))}
+                {(data.resources.length >= 25000 ||
+                  data.job.warnings.some((w) => w.includes('ARSC_TRUNCATED'))) && (
+                  <div className="rounded-lg border border-caution/40 bg-caution-container/60 px-2.5 py-1.5 text-[10px] text-caution">
+                    Large table capped at 25,000 decoded entries in browser memory (paginated at 250 rows/page).
+                  </div>
+                )}
+                {data.xmlDocuments
+                  .filter((x) => !xmlFilter.trim() || x.path.toLowerCase().includes(xmlFilter.trim().toLowerCase()))
+                  .map((x) => (
+                    <button
+                      key={x.path}
+                      type="button"
+                      onClick={() => openDocument(`xml:${x.path}`, x.path, 'DECODED_XML')}
+                      className={`w-full shrink-0 text-left px-2.5 py-2 rounded-lg text-xs font-mono-code truncate block ${
+                        activeDocId === `xml:${x.path}`
+                          ? 'bg-primary-container text-on-primary-container'
+                          : 'text-ink-secondary hover:bg-surface-container hover:text-ink-primary'
+                      }`}
+                    >
+                      {x.path}
+                    </button>
+                  ))}
+              </div>
             </div>
           )}
 
@@ -526,13 +606,13 @@ export function CodeExplorerScreen({
                   <span>{searchIndex.length} indexed</span>
                 </div>
               )}
-              <div className="flex-1 overflow-y-auto flex flex-col gap-1">
+              <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-1">
                 {searchOutcome.results.map((r) => (
                   <button
                     key={r.id}
                     type="button"
                     onClick={() => openDocument(r.documentId, r.title, r.documentFormat)}
-                    className="text-left rounded-lg bg-surface-container hover:bg-surface-high p-2 flex flex-col gap-0.5"
+                    className="w-full shrink-0 text-left rounded-lg bg-surface-container hover:bg-surface-high p-2 flex flex-col gap-0.5"
                   >
                     <div className="text-[11px] font-mono-code text-ink-primary truncate">{r.title}</div>
                     <div className="text-[10px] text-ink-secondary truncate">{r.snippet}</div>
@@ -546,7 +626,7 @@ export function CodeExplorerScreen({
           )}
 
           {leftTab === 'BOOKMARKS' && (
-            <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-1.5">
+            <div className="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-1.5">
               {prefs.bookmarks.length === 0 ? (
                 <p className="text-xs text-ink-secondary text-center py-6">No bookmarks yet.</p>
               ) : (
@@ -555,7 +635,7 @@ export function CodeExplorerScreen({
                     key={b.id}
                     type="button"
                     onClick={() => openDocument(b.documentId, b.label, b.format)}
-                    className="text-left rounded-lg bg-surface-container p-2 text-xs font-mono-code text-ink-primary hover:bg-surface-high flex items-center gap-2"
+                    className="w-full shrink-0 text-left rounded-lg bg-surface-container p-2 text-xs font-mono-code text-ink-primary hover:bg-surface-high flex items-center gap-2"
                   >
                     <Bookmark className="h-3.5 w-3.5 text-primary shrink-0" />
                     <span className="truncate">{b.label}</span>
@@ -566,7 +646,7 @@ export function CodeExplorerScreen({
           )}
 
           {leftTab === 'RECENTS' && (
-            <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-1.5">
+            <div className="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-1.5">
               {prefs.recents.length === 0 ? (
                 <p className="text-xs text-ink-secondary text-center py-6">No recent history yet.</p>
               ) : (
@@ -575,7 +655,7 @@ export function CodeExplorerScreen({
                     key={r.id}
                     type="button"
                     onClick={() => openDocument(r.documentId, r.label, r.format)}
-                    className="text-left rounded-lg bg-surface-container p-2 text-xs font-mono-code text-ink-primary hover:bg-surface-high flex items-center gap-2"
+                    className="w-full shrink-0 text-left rounded-lg bg-surface-container p-2 text-xs font-mono-code text-ink-primary hover:bg-surface-high flex items-center gap-2"
                   >
                     <Clock className="h-3.5 w-3.5 text-ink-secondary shrink-0" />
                     <span className="truncate">{r.label}</span>
@@ -587,9 +667,13 @@ export function CodeExplorerScreen({
         </div>
 
         {/* Center Code Viewer */}
-        <div className="flex flex-col min-h-0 overflow-hidden bg-canvas">
+        <div
+          className={`flex-col min-h-0 overflow-hidden bg-canvas flex-1 ${
+            mobilePane === 'VIEW' ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
           {!activeDoc ? (
-            <div className="flex-1 flex items-center justify-center p-6 text-sm text-ink-secondary">
+            <div className="flex-1 flex items-center justify-center p-6 text-sm text-ink-secondary text-center">
               Select a class, manifest, XML, or resource file from the explorer pane.
             </div>
           ) : (
@@ -614,7 +698,7 @@ export function CodeExplorerScreen({
                       />
                     </>
                   )}
-                  {!activeDoc.hasLines && <StatusChip label="No source lines" tone="secondary" />}
+                  {!activeDoc.hasLines && <StatusChip label="Decompiled (no debug lines)" tone="secondary" />}
                   <input
                     type="text"
                     value={inDocFind}
@@ -693,6 +777,42 @@ export function CodeExplorerScreen({
                 </div>
               </div>
 
+              {activeDocId === 'resources:arsc' && 'arscMeta' in activeDoc && activeDoc.arscMeta && (
+                <div className="px-3 py-2 border-b border-outline-variant bg-surface-low flex items-center justify-between gap-2 flex-wrap shrink-0">
+                  <input
+                    type="text"
+                    value={arscFilter}
+                    onChange={(e) => {
+                      setArscFilter(e.target.value);
+                      setArscPage(0);
+                    }}
+                    placeholder="Filter resources (name, type, value, hex)…"
+                    className="h-8 flex-1 min-w-[160px] max-w-xs rounded-lg border border-outline-variant bg-surface px-2.5 text-xs text-ink-primary focus:outline-none focus:border-primary"
+                  />
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={activeDoc.arscMeta.page <= 0}
+                      onClick={() => setArscPage((p) => Math.max(0, p - 1))}
+                      className="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary disabled:opacity-40"
+                    >
+                      Prev
+                    </button>
+                    <span className="text-[11px] font-mono-code text-ink-secondary px-1">
+                      {activeDoc.arscMeta.page + 1}/{activeDoc.arscMeta.totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={activeDoc.arscMeta.page + 1 >= activeDoc.arscMeta.totalPages}
+                      onClick={() => setArscPage((p) => p + 1)}
+                      className="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div
                 className="flex-1 overflow-auto p-3 font-mono-code leading-5"
                 style={{ fontSize: `${prefs.fontSizePx}px` }}
@@ -714,8 +834,12 @@ export function CodeExplorerScreen({
                       }
                     >
                       {prefs.showGutter && (
-                        <span className="w-10 pr-3 text-right select-none text-ink-secondary/60 shrink-0">
-                          {activeDoc.hasLines ? idx + 1 : '—'}
+                        <span
+                          className={`w-9 pr-2.5 text-right select-none shrink-0 ${
+                            activeDoc.hasLines ? 'text-ink-secondary/60' : 'text-ink-secondary/40 italic'
+                          }`}
+                        >
+                          {idx + 1}
                         </span>
                       )}
                       <span>

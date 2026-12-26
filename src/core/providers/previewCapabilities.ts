@@ -118,6 +118,23 @@ export function derivePreviewCapabilities(
     installerProbedReady &&
     device?.canRequestPackageInstalls !== false;
 
+  const optionalRegistered = [
+    ...(handshake.registeredPlugins ?? []),
+    ...((handshake as NativeCapabilityHandshake & { optionalLocalExecutionPlugins?: string[] }).optionalLocalExecutionPlugins ?? []),
+  ];
+  const hasScreenCapturePlugin =
+    optionalRegistered.includes('ReaScreenCapture') &&
+    (device?.sdkInt ?? 0) >= 21;
+
+  const nonReadyPlugins: string[] = [];
+  if (pluginHealth?.plugins) {
+    for (const [id, health] of Object.entries(pluginHealth.plugins)) {
+      if (health && health.state !== 'READY') {
+        nonReadyPlugins.push(`${id}: ${health.state}`);
+      }
+    }
+  }
+
   return {
     hostRuntime: 'android-native',
     hostLabel: deviceLabel,
@@ -128,7 +145,7 @@ export function derivePreviewCapabilities(
     canInstallSplitSet: canInstall,
     canLaunchInstalledPackage: installerProbedReady,
     canObserveInstallStatus: installerProbedReady || installerHealth?.state === 'PERMISSION_REQUIRED',
-    canCaptureScreen: false,
+    canCaptureScreen: hasScreenCapturePlugin,
     androidApiLevel: device?.sdkInt,
     androidRelease: device?.release,
     deviceLabel,
@@ -137,7 +154,10 @@ export function derivePreviewCapabilities(
     pluginVersion: installerHealth?.pluginVersion ?? undefined,
     verifiedPluginsReady: summary.ready,
     verifiedPluginsTotal: summary.total || 6,
-    limitations,
+    limitations:
+      nonReadyPlugins.length > 0
+        ? [...limitations, `Non-ready core plugin(s): ${nonReadyPlugins.join(', ')}.`]
+        : limitations,
   };
 }
 

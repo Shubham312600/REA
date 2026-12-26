@@ -33,6 +33,11 @@ import {
   recoverInterruptedTransactions,
 } from '../engines/liveUpdateEngine';
 import {
+  checkHostRebuildHealth,
+  validateHostRebuildEndpoint,
+  type HostRebuildHealthStatus,
+} from '../engines/hostRebuildClient';
+import {
   ConfirmDialog,
   EmptyState,
   LoadingIndicator,
@@ -55,6 +60,8 @@ function outcomeTone(outcome: UpdateOutcome): 'ready' | 'info' | 'caution' | 'er
       return 'caution';
     case 'FAILED':
       return 'error';
+    case 'NO_CHANGES':
+      return 'secondary';
     case 'UNSUPPORTED':
     default:
       return 'secondary';
@@ -117,6 +124,35 @@ export function LiveUpdateScreen({
   const [executing, setExecuting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [part14ModalOpen, setPart14ModalOpen] = useState(false);
+  // Ephemeral in-memory host rebuild probe settings (bearer token is NEVER persisted to storage).
+  const [hostEndpointUrl, setHostEndpointUrl] = useState('');
+  const [hostBearerToken, setHostBearerToken] = useState('');
+  const [hostChecking, setHostChecking] = useState(false);
+  const [hostHealth, setHostHealth] = useState<HostRebuildHealthStatus | null>(null);
+
+  const handleProbeHostRebuild = async () => {
+    const check = validateHostRebuildEndpoint(hostEndpointUrl);
+    if (!check.ok) {
+      setHostHealth({
+        reachable: false,
+        toolchainVersion: null,
+        supportedTools: [],
+        error: check.message,
+      });
+      return;
+    }
+    setHostChecking(true);
+    try {
+      const status = await checkHostRebuildHealth({
+        enabled: true,
+        endpointUrl: hostEndpointUrl,
+        bearerToken: hostBearerToken || null,
+      });
+      setHostHealth(status);
+    } finally {
+      setHostChecking(false);
+    }
+  };
 
   const loadState = useCallback(async () => {
     setLoading(true);
@@ -251,9 +287,9 @@ export function LiveUpdateScreen({
         <div className="rounded-xl border border-caution/40 bg-caution-container/80 p-3.5 flex items-start gap-2.5">
           <ShieldAlert className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
           <div className="text-xs text-ink-primary leading-relaxed">
-            <strong>No Arbitrary APK Hot Patching:</strong> Saving working-copy revisions in Part 12 never modifies a
+            <strong>No Arbitrary APK Hot Patching:</strong> Saving working-copy revisions in the Code Editor never modifies a
             running target app automatically. Arbitrary imported/release APKs always require a full rebuild and
-            reinstall in <strong>Part 14</strong>. Only the inspector&apos;s static <strong>Reconstructed Preview</strong>{' '}
+            reinstall via the <strong>Rebuild &amp; Signing Pipeline</strong>. Only the inspector&apos;s static <strong>Reconstructed Preview</strong>{' '}
             can refresh locally in this browser sandbox.
           </div>
         </div>
@@ -307,7 +343,7 @@ export function LiveUpdateScreen({
                       title: 'Imported / Release APK',
                       badge: 'REBUILD REQ',
                       tone: 'info' as const,
-                      desc: 'Safe default for arbitrary APKs. Hot-patching is prohibited; routes cleanly to Part 14 rebuild.',
+                      desc: 'Safe default for arbitrary APKs. Hot-patching is prohibited; routes cleanly to the Rebuild & Signing Pipeline.',
                     },
                   ]
                 ).map((opt) => {
@@ -353,7 +389,7 @@ export function LiveUpdateScreen({
                 <EmptyState
                   icon={<Code2 className="h-6 w-6" />}
                   title="No saved working-copy revisions yet"
-                  body="Edit and save an XML, text resource, or Smali file in Part 12 Code Editor, then return here to evaluate its update strategy."
+                  body="Edit and save an XML, text resource, or Smali file in the Code Editor, then return here to evaluate its update strategy."
                   action={
                     <button
                       type="button"
@@ -479,6 +515,60 @@ export function LiveUpdateScreen({
               )}
             </div>
 
+            {/* Isolated Host Rebuild Service Probe (in-memory only; fail-closed) */}
+            <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+              <SectionHeader title="Isolated Host Rebuild Service" icon={<Wrench className="h-4.5 w-4.5" />} />
+              <p className="text-xs text-ink-secondary">
+                Connect an optional self-hosted Linux/Docker worker running <span className="font-mono-code">server/rebuild/hostServer.ts</span> for full APK rebuild, alignment, and signing. Requires HTTPS (or HTTP loopback only). Tokens stay in memory and are never saved.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_220px_auto] gap-2">
+                <input
+                  type="url"
+                  value={hostEndpointUrl}
+                  onChange={(e) => setHostEndpointUrl(e.target.value)}
+                  placeholder="https://rebuild.example.com or http://127.0.0.1:4100"
+                  className="h-9 rounded-lg border border-outline-variant bg-surface px-3 text-xs font-mono-code text-ink-primary focus:outline-none focus:border-primary"
+                />
+                <input
+                  type="password"
+                  value={hostBearerToken}
+                  onChange={(e) => setHostBearerToken(e.target.value)}
+                  placeholder="Bearer token (memory only)"
+                  autoComplete="off"
+                  className="h-9 rounded-lg border border-outline-variant bg-surface px-3 text-xs font-mono-code text-ink-primary focus:outline-none focus:border-primary"
+                />
+                <button
+                  type="button"
+                  disabled={hostChecking || !hostEndpointUrl.trim()}
+                  onClick={handleProbeHostRebuild}
+                  className="h-9 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40 shrink-0"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${hostChecking ? 'animate-spin' : ''}`} />
+                  {hostChecking ? 'Checking…' : 'Check Health'}
+                </button>
+              </div>
+              {hostHealth && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-xs ${
+                    hostHealth.reachable
+                      ? 'border-ready/40 bg-ready-container/40 text-ready'
+                      : 'border-caution/40 bg-caution-container/50 text-caution'
+                  }`}
+                >
+                  {hostHealth.reachable ? (
+                    <span>
+                      Reachable • Toolchain: <strong className="font-mono-code">{hostHealth.toolchainVersion ?? 'unconfigured'}</strong>
+                      {hostHealth.supportedTools.length > 0
+                        ? ` • Tools: ${hostHealth.supportedTools.join(', ')}`
+                        : ' • No Android SDK build tools detected on host.'}
+                    </span>
+                  ) : (
+                    <span>{hostHealth.error ?? 'Host rebuild service is unreachable.'}</span>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Compatibility Matrix */}
             <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
               <SectionHeader title="Provider Compatibility Matrix" icon={<Layers className="h-4.5 w-4.5" />} />
@@ -557,11 +647,11 @@ export function LiveUpdateScreen({
         onConfirm={executePlan}
       />
 
-      {/* Part 14 Rebuild Boundary Modal */}
+      {/* Rebuild & Signing Pipeline Boundary Modal */}
       <ConfirmDialog
         open={part14ModalOpen}
-        title="Part 14 Rebuild Pipeline Required"
-        body="Full APK re-encoding (AXML/resources), Smali-to-DEX reassembly, APK signing, and user-confirmed reinstall belong to Part 14 (Build & Signing Pipeline).\n\nYour original APK and extracted originals remain completely untouched. Your saved revisions remain safely preserved in the isolated working copy."
+        title="Rebuild & Signing Pipeline Required"
+        body="Full APK re-encoding (AXML/resources), Smali-to-DEX reassembly, APK signing, and user-confirmed reinstall require the Build & Signing Pipeline.\n\nYour original APK and extracted originals remain completely untouched. Your saved revisions remain safely preserved in the isolated working copy."
         confirmLabel="Understood"
         isDestructive={false}
         onCancel={() => setPart14ModalOpen(false)}

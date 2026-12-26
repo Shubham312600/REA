@@ -203,6 +203,14 @@ describe('Part 13 liveUpdateEngine', () => {
     assert.equal(invPlan.plan.outcome, 'FAILED');
     assert.equal(invPlan.plan.canExecuteNow, false);
     assert.equal(invPlan.plan.validationPassed, false);
+
+    // Empty revision set reports neutral NO_CHANGES instead of alarming FAILED
+    const emptyReq = buildUpdateRequestFromRevisions('proj-13', 'RECONSTRUCTED_PREVIEW', 'Preview', false, []);
+    const emptyPlan = planLiveUpdate(emptyReq);
+    assert.equal(emptyPlan.plan.outcome, 'NO_CHANGES');
+    assert.equal(emptyPlan.plan.canExecuteNow, false);
+    const emptyReleaseReq = buildUpdateRequestFromRevisions('proj-13', 'IMPORTED_RELEASE_APK', 'Demo.apk', false, []);
+    assert.equal(planLiveUpdate(emptyReleaseReq, [createImportedApkProvider()]).plan.outcome, 'NO_CHANGES');
   });
 
   it('handles partial failure, verification mismatch, rollback success, and rollback unavailable', async () => {

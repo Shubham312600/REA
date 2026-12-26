@@ -985,7 +985,7 @@ export function CodeEditorScreen({
               type="button"
               onClick={() => navigate({ name: 'live_update', projectId, initialTarget: 'RECONSTRUCTED_PREVIEW' })}
               className="inline-flex items-center gap-1 rounded-md border border-info/40 bg-info-container px-2 py-1 text-[11px] font-medium text-info hover:opacity-90"
-              title="Open Part 13 Live Update & Preview Sync"
+              title="Open Live Update & Preview Sync"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Live Update</span>
@@ -1037,7 +1037,7 @@ export function CodeEditorScreen({
         <span className="text-ink-secondary">→</span>
         <span className="inline-flex items-center gap-1 rounded border border-caution/40 bg-caution-container px-2 py-0.5 text-caution">
           <ShieldAlert className="h-3 w-3" />
-          <strong>Build Output</strong> Part 14 (Not rebuilt)
+          <strong>Build Output</strong> Not rebuilt
         </span>
       </div>
 
@@ -1609,13 +1609,13 @@ export function CodeEditorScreen({
                 {activeTab === 'EVENTS' && (
                   <div className="min-h-0 flex-1 overflow-y-auto p-4">
                     <div className="mb-3 rounded-lg border border-info/40 bg-info-container p-3 text-xs text-info">
-                      <strong>Sync Contract Notice (Part 13):</strong> Saving edits writes only to the isolated working copy. Running apps and live runtime processes are <strong>never</strong> automatically patched (<code className="font-mono-code">appliedToRunningProcess: false</code>).
+                      <strong>Sync Contract Notice:</strong> Saving edits writes only to the isolated working copy. Running apps and live runtime processes are <strong>never</strong> automatically patched (<code className="font-mono-code">appliedToRunningProcess: false</code>).
                     </div>
                     {allEvents.length === 0 ? (
                       <EmptyState
                         icon={<Radio className="h-5 w-5" />}
                         title="No change events emitted yet"
-                        body="Save a working-copy revision to emit a stable schema v1.0 change event for Part 13 preview synchronization."
+                        body="Save a working-copy revision to emit a stable schema v1.0 change event for preview synchronization."
                       />
                     ) : (
                       <pre className="overflow-x-auto rounded-lg border border-outline-variant bg-[#080d1a] p-3 font-mono-code text-[11px] text-slate-100">
