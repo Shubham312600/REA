@@ -16,6 +16,8 @@ export interface AiHealthStatus {
   configured: boolean;
   model: string;
   toolCount: number;
+  errorCode?: 'BACKEND_NOT_CONNECTED' | 'NETWORK_ERROR' | 'HTTP_ERROR';
+  endpoint?: string;
   error?: string;
 }
 
@@ -68,48 +70,175 @@ interface ApiStepResponse {
   message?: string;
 }
 
+export const AI_BACKEND_URL_STORAGE_KEY = 'apkinspector.ai_backend_url.v1';
+
 function getConfiguredAiApiBaseUrl(): string | undefined {
   const meta = import.meta as unknown as { env?: Record<string, string | undefined> };
   return meta.env?.VITE_AI_API_BASE_URL;
 }
 
-export function resolveAiApiUrl(path: string, rawBase?: string): string {
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const candidate = (rawBase ?? getConfiguredAiApiBaseUrl() ?? '').trim();
-  if (!candidate) return normalizedPath;
+export function normalizeAiApiBaseUrl(raw?: string | null): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
   try {
-    const parsed = new URL(candidate);
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+      return null;
+    }
     const isLocalHttp =
       parsed.protocol === 'http:' &&
       (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
     if (parsed.protocol !== 'https:' && !isLocalHttp) {
-      return normalizedPath;
+      return null;
     }
     const basePath = parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.origin}${basePath}${normalizedPath}`;
+    return `${parsed.origin}${basePath}`;
   } catch {
-    return normalizedPath;
+    return null;
+  }
+}
+
+export function getStoredAiBackendUrl(storage?: Pick<Storage, 'getItem'>): string | null {
+  try {
+    const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    if (!target) return null;
+    return normalizeAiApiBaseUrl(target.getItem(AI_BACKEND_URL_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredAiBackendUrl(
+  rawUrl: string | null,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'>,
+): string | null {
+  const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+  const normalized = normalizeAiApiBaseUrl(rawUrl);
+  if (rawUrl && rawUrl.trim().length > 0 && !normalized) {
+    throw new Error(
+      'Enter a valid HTTPS server URL (e.g. https://your-service.onrender.com). HTTP is allowed only for localhost.',
+    );
+  }
+  if (!target) return normalized;
+  try {
+    if (!normalized) {
+      target.removeItem(AI_BACKEND_URL_STORAGE_KEY);
+    } else {
+      target.setItem(AI_BACKEND_URL_STORAGE_KEY, normalized);
+    }
+  } catch {
+    // Ignore storage write errors in restricted webviews
+  }
+  return normalized;
+}
+
+export function getEffectiveAiBackendUrl(): string | null {
+  return getStoredAiBackendUrl() ?? normalizeAiApiBaseUrl(getConfiguredAiApiBaseUrl());
+}
+
+export function resolveAiApiUrl(path: string, rawBase?: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const base =
+    rawBase !== undefined
+      ? normalizeAiApiBaseUrl(rawBase)
+      : getEffectiveAiBackendUrl();
+  if (!base) return normalizedPath;
+  return `${base}${normalizedPath}`;
+}
+
+export interface ParsedAiResponse<T> {
+  ok: boolean;
+  data?: T;
+  isHtmlFallback?: boolean;
+  error?: string;
+}
+
+export function parseAiJsonResponse<T>(
+  rawText: string,
+  contentType: string | null,
+  endpoint: string,
+): ParsedAiResponse<T> {
+  const trimmed = rawText.trim();
+  const looksLikeHtml =
+    Boolean(contentType && /text\/html|application\/xhtml\+xml/i.test(contentType)) ||
+    /^<!doctype\s+html/i.test(trimmed) ||
+    /^<html[\s>]/i.test(trimmed) ||
+    trimmed.startsWith('<');
+
+  if (looksLikeHtml) {
+    return {
+      ok: false,
+      isHtmlFallback: true,
+      error: `No AI backend API found at ${endpoint}. Connect your Render HTTPS backend URL (or set VITE_AI_API_BASE_URL when building the APK).`,
+    };
+  }
+
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: `AI backend returned an empty response from ${endpoint}.`,
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed) as T;
+    if (typeof parsed !== 'object' || parsed === null) {
+      return {
+        ok: false,
+        error: `AI backend returned an unexpected response from ${endpoint}.`,
+      };
+    }
+    return { ok: true, data: parsed };
+  } catch {
+    return {
+      ok: false,
+      error: `AI backend returned invalid JSON from ${endpoint}. Check your Render server URL and logs.`,
+    };
   }
 }
 
 export async function checkReaAiHealth(): Promise<AiHealthStatus> {
+  const endpoint = resolveAiApiUrl('/api/ai/health');
   try {
-    const res = await fetch(resolveAiApiUrl('/api/ai/health'), { cache: 'no-store' });
+    const res = await fetch(endpoint, { cache: 'no-store' });
+    const rawText = await res.text();
+    const parsed = parseAiJsonResponse<AiHealthStatus & { message?: string }>(
+      rawText,
+      res.headers.get('content-type'),
+      endpoint,
+    );
+
+    if (!parsed.ok || !parsed.data) {
+      return {
+        ok: false,
+        configured: false,
+        model: REA_AI_MODEL,
+        toolCount: 0,
+        endpoint,
+        errorCode: parsed.isHtmlFallback ? 'BACKEND_NOT_CONNECTED' : 'HTTP_ERROR',
+        error: parsed.error || `AI server returned HTTP ${res.status}.`,
+      };
+    }
+
     if (!res.ok) {
       return {
         ok: false,
         configured: false,
         model: REA_AI_MODEL,
         toolCount: 0,
-        error: `AI server returned HTTP ${res.status}.`,
+        endpoint,
+        errorCode: 'HTTP_ERROR',
+        error: redactPotentialSecrets(parsed.data.message || `AI server returned HTTP ${res.status}.`),
       };
     }
-    const json = (await res.json()) as AiHealthStatus;
+
+    const json = parsed.data;
     return {
       ok: Boolean(json.ok),
       configured: Boolean(json.configured),
       model: json.model || REA_AI_MODEL,
       toolCount: typeof json.toolCount === 'number' ? json.toolCount : 0,
+      endpoint,
     };
   } catch (err) {
     return {
@@ -117,7 +246,13 @@ export async function checkReaAiHealth(): Promise<AiHealthStatus> {
       configured: false,
       model: REA_AI_MODEL,
       toolCount: 0,
-      error: redactPotentialSecrets(err instanceof Error ? err.message : 'Server unreachable.'),
+      endpoint,
+      errorCode: 'NETWORK_ERROR',
+      error: redactPotentialSecrets(
+        err instanceof Error
+          ? `${err.message} (If using Render Free tier, wait 30–60s for the server to wake up.)`
+          : 'AI backend server is unreachable.',
+      ),
     };
   }
 }
@@ -169,7 +304,8 @@ async function callServerStep(
   activeProjectContext: string,
   signal: AbortSignal,
 ): Promise<ApiStepResponse> {
-  const res = await fetch(resolveAiApiUrl('/api/ai/step'), {
+  const endpoint = resolveAiApiUrl('/api/ai/step');
+  const res = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,
@@ -180,7 +316,18 @@ async function callServerStep(
     }),
   });
 
-  const payload = (await res.json().catch(() => ({}))) as ApiStepResponse;
+  const rawText = await res.text();
+  const parsed = parseAiJsonResponse<ApiStepResponse>(
+    rawText,
+    res.headers.get('content-type'),
+    endpoint,
+  );
+
+  if (!parsed.ok || !parsed.data) {
+    throw new Error(redactPotentialSecrets(parsed.error || `AI request failed with HTTP ${res.status}.`));
+  }
+
+  const payload = parsed.data;
   if (!res.ok || !payload.ok) {
     const msg = payload.message || `AI request failed with HTTP ${res.status}.`;
     throw new Error(redactPotentialSecrets(msg));

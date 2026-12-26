@@ -1,19 +1,24 @@
-# REA v2.0.0 — Production Android Release
+# REA v2.0.1 — AI Backend Connection Fix for Android APK
 
-Major release aligning version parity (`2.0.0`, `versionCode: 102`) for the signed Android APK release workflow, bundling the autonomous 31-tool Gemini 3.5 Flash-Lite AI Agent, local AI chat history, Render backend deployment readiness, and Vite/TypeScript production build fixes.
+Fixes the AI Agent showing `Unexpected token '<', "<!doctype "... is not valid JSON` and `AI request failed with HTTP 200.` inside the installed Android APK when no remote Render backend URL was baked into the build.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.0`
-- **Version code:** `102`
-- **Release tag:** `v2.0.0`
+- **App version:** `2.0.1`
+- **Version code:** `103`
+- **Release tag:** `v2.0.1`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.0
+## What's New in v2.0.1
 
+- **HTML Fallback Detection (`reaAgentClient.ts`):** Cleanly detects when `/api/ai/health` or `/api/ai/step` returns HTML (`index.html` SPA fallback with HTTP 200 inside Capacitor Android WebView) and shows a clear backend connection prompt instead of raw JSON parse errors.
+- **Connect Backend URL Panel (`AiScreen.tsx`):** Added a public HTTPS server URL control (strictly validated — no API keys ever entered or stored in the app) so an installed Android APK can connect to a Render backend immediately without rebuilding, plus auto-expand when disconnected.
+- **Render Cold-Start Hint:** Adds a helpful note on network errors that Render Free-tier servers may take 30–60s to wake up.
+
+### Previous (v2.0.0)
 - **Version Alignment for Public Release (`v2.0.0`, `versionCode: 102`):** Synchronized version metadata across `package.json`, `package-lock.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, release docs, workflow example, and version-parity tests.
 - **Preserved Production Integrations:** Keeps application ID `com.aistudio.apkinspector.vkmqtr`, all 4 GitHub Android signing secrets, `VITE_AI_API_BASE_URL` Render backend routing, Shizuku integration, native plugins, and all release/secret policy checks intact.
 

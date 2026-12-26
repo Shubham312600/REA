@@ -12,7 +12,14 @@ import {
   redactPotentialSecrets,
   truncateToolText,
 } from '../features/ai/reaAgentTools';
-import { extractThoughtTexts, resolveAiApiUrl } from '../features/ai/reaAgentClient';
+import {
+  extractThoughtTexts,
+  getStoredAiBackendUrl,
+  normalizeAiApiBaseUrl,
+  parseAiJsonResponse,
+  resolveAiApiUrl,
+  setStoredAiBackendUrl,
+} from '../features/ai/reaAgentClient';
 import { executeReaTool } from '../features/ai/reaToolExecutor';
 import {
   LEGACY_AI_CHAT_STORAGE_KEY,
@@ -284,5 +291,50 @@ describe('REA AI Agent (Gemini 3.5 Flash-Lite)', () => {
 
     const viteEnv = readFileSync('src/vite-env.d.ts', 'utf8');
     assert.match(viteEnv, /\/\/\/\s*<reference types="vite\/client"\s*\/>/);
+
+    // HTML SPA fallback (common in Capacitor Android WebView when VITE_AI_API_BASE_URL is unset)
+    const htmlFallback = parseAiJsonResponse(
+      '<!doctype html><html><body>App</body></html>',
+      'text/html; charset=utf-8',
+      '/api/ai/health',
+    );
+    assert.equal(htmlFallback.ok, false);
+    assert.equal(htmlFallback.isHtmlFallback, true);
+    assert.match(htmlFallback.error ?? '', /No AI backend API found/);
+
+    const validJson = parseAiJsonResponse<{ ok: boolean; toolCount: number }>(
+      '{"ok":true,"toolCount":31}',
+      'application/json',
+      'https://apk-inspector-rea-backend.onrender.com/api/ai/health',
+    );
+    assert.equal(validJson.ok, true);
+    assert.equal(validJson.data?.toolCount, 31);
+
+    // Strict backend URL validation & storage
+    assert.equal(normalizeAiApiBaseUrl('https://user:pass@evil.example'), null);
+    assert.equal(normalizeAiApiBaseUrl('https://ok.onrender.com/?q=1'), null);
+    assert.equal(normalizeAiApiBaseUrl('http://remote.example.com'), null);
+    assert.equal(
+      normalizeAiApiBaseUrl('https://ok.onrender.com///'),
+      'https://ok.onrender.com',
+    );
+    const store = new Map<string, string>();
+    const mem = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+    assert.equal(
+      setStoredAiBackendUrl('https://ok.onrender.com/', mem),
+      'https://ok.onrender.com',
+    );
+    assert.equal(getStoredAiBackendUrl(mem), 'https://ok.onrender.com');
+    assert.throws(() => setStoredAiBackendUrl('http://insecure.example.com', mem));
+    setStoredAiBackendUrl(null, mem);
+    assert.equal(getStoredAiBackendUrl(mem), null);
   });
 });

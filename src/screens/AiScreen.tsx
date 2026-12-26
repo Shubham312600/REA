@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Server,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -37,7 +38,10 @@ import {
 } from '../features/ai/reaAgentTools';
 import {
   checkReaAiHealth,
+  getEffectiveAiBackendUrl,
+  getStoredAiBackendUrl,
   runReaAgentTurn,
+  setStoredAiBackendUrl,
   type AiChatMessage,
   type AiHealthStatus,
   type AiToolCallTrace,
@@ -257,6 +261,11 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   const [editingTitle, setEditingTitle] = useState('');
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
+  const [serverConfigOpen, setServerConfigOpen] = useState(false);
+  const [backendUrlInput, setBackendUrlInput] = useState(() => getEffectiveAiBackendUrl() ?? '');
+  const [backendUrlError, setBackendUrlError] = useState<string | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+
   const priorStepsRef = useRef<unknown[]>(initialSession?.priorSteps ?? []);
   const lastSavedKeyRef = useRef<string>(
     initialSession
@@ -310,15 +319,60 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     }
   }, [initialSessionId, projects, selectProject]);
 
+  const refreshAiHealth = async () => {
+    setCheckingHealth(true);
+    try {
+      const status = await checkReaAiHealth();
+      setHealth(status);
+      if (status.errorCode === 'BACKEND_NOT_CONNECTED') {
+        setServerConfigOpen(true);
+      }
+      return status;
+    } finally {
+      setCheckingHealth(false);
+    }
+  };
+
   useEffect(() => {
     let active = true;
     checkReaAiHealth().then((status) => {
-      if (active) setHealth(status);
+      if (!active) return;
+      setHealth(status);
+      if (status.errorCode === 'BACKEND_NOT_CONNECTED') {
+        setServerConfigOpen(true);
+      }
     });
     return () => {
       active = false;
     };
   }, []);
+
+  const handleSaveBackendUrl = async () => {
+    setBackendUrlError(null);
+    try {
+      const trimmed = backendUrlInput.trim();
+      const saved = setStoredAiBackendUrl(trimmed || null);
+      setBackendUrlInput(saved ?? '');
+      const status = await refreshAiHealth();
+      if (status.ok && status.configured) {
+        setServerConfigOpen(false);
+        showSnackbar(`Connected to AI backend (${status.toolCount} tools).`);
+      } else if (status.ok && !status.configured) {
+        setBackendUrlError('Connected to server, but the Gemini server key is not configured on it yet.');
+      } else if (status.error) {
+        setBackendUrlError(status.error);
+      }
+    } catch (err) {
+      setBackendUrlError(err instanceof Error ? err.message : 'Invalid backend URL.');
+    }
+  };
+
+  const handleClearBackendUrl = async () => {
+    setBackendUrlError(null);
+    setStoredAiBackendUrl(null);
+    setBackendUrlInput(getEffectiveAiBackendUrl() ?? '');
+    await refreshAiHealth();
+  };
 
   // Auto-save current session only when its content or explicit metadata actually changes
   useEffect(() => {
@@ -638,6 +692,23 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
           <button
             type="button"
             onClick={() => {
+              setBackendUrlError(null);
+              setBackendUrlInput(getEffectiveAiBackendUrl() ?? '');
+              setServerConfigOpen((v) => !v);
+            }}
+            aria-label="AI backend server"
+            title="AI backend server URL"
+            className={`h-9 w-9 rounded-xl flex items-center justify-center transition-colors ${
+              health && !health.ok
+                ? 'text-caution bg-caution-container/60 hover:bg-caution-container'
+                : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
+            }`}
+          >
+            <Server className="h-4.5 w-4.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               setSessions(loadAiChatSessions());
               setConfirmClearAll(false);
               setEditingSessionId(null);
@@ -737,13 +808,84 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
       {/* Conversation Area */}
       <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-3 flex flex-col gap-3 max-w-[900px] w-full mx-auto">
         {health && (!health.ok || !health.configured) && (
-          <div className="shrink-0 rounded-xl border border-caution/50 bg-caution-container px-3 py-2 flex items-start gap-2 text-xs text-ink-primary">
-            <AlertTriangle className="h-4 w-4 text-caution shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              {health.ok && !health.configured
-                ? "Gemini is ready to use once the server key is configured in AI Studio's Settings > Secrets (not the app's internal Settings screen)."
-                : health.error || 'AI backend is currently unreachable.'}
+          <div className="shrink-0 rounded-xl border border-caution/50 bg-caution-container px-3 py-2.5 flex flex-col gap-2 text-xs text-ink-primary">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 text-caution shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1">
+                {health.ok && !health.configured
+                  ? "Gemini is ready to use once the server key is configured in AI Studio's Settings > Secrets or Render Environment Variables."
+                  : health.error || 'AI backend is currently unreachable.'}
+              </div>
+              {health.errorCode === 'BACKEND_NOT_CONNECTED' && !serverConfigOpen && (
+                <button
+                  type="button"
+                  onClick={() => setServerConfigOpen(true)}
+                  className="shrink-0 rounded-lg border border-outline-variant bg-surface px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-surface-container"
+                >
+                  Connect Server
+                </button>
+              )}
             </div>
+          </div>
+        )}
+
+        {serverConfigOpen && (
+          <div className="shrink-0 rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-ink-primary">
+                <Server className="h-4 w-4 text-primary shrink-0" />
+                AI Backend Server URL
+              </div>
+              <button
+                type="button"
+                onClick={() => setServerConfigOpen(false)}
+                aria-label="Close server configuration"
+                className="h-7 w-7 rounded-lg flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-container"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-ink-secondary">
+              Enter your public Render HTTPS URL (no API keys — keep your Gemini key on your server).
+              Leave blank to use this app&apos;s built-in server.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                value={backendUrlInput}
+                onChange={(e) => setBackendUrlInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleSaveBackendUrl();
+                }}
+                placeholder="https://your-service.onrender.com"
+                aria-label="AI backend server URL"
+                className="flex-1 min-w-0 rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-xs font-mono-code text-ink-primary placeholder:text-ink-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              />
+              <div className="flex items-center gap-2 shrink-0">
+                {getStoredAiBackendUrl() && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearBackendUrl()}
+                    disabled={checkingHealth}
+                    className="rounded-lg border border-outline-variant px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-container disabled:opacity-50"
+                  >
+                    Reset
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleSaveBackendUrl()}
+                  disabled={checkingHealth}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary text-on-primary px-3 py-1.5 text-[11px] font-semibold hover:opacity-90 disabled:opacity-50"
+                >
+                  {checkingHealth && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Save & Test
+                </button>
+              </div>
+            </div>
+            {backendUrlError && (
+              <div className="text-[11px] text-error">{backendUrlError}</div>
+            )}
           </div>
         )}
 
