@@ -11,7 +11,7 @@ export const REA_AI_THINKING_LEVELS: readonly ReaAiThinkingLevel[] = [
   'high',
 ] as const;
 
-export const MAX_AGENT_TOOL_ROUNDS = 12;
+export const MAX_AGENT_TOOL_ROUNDS = 20;
 
 export const REA_EDIT_TOOL_NAMES = new Set<string>([
   'write_working_copy_file',
@@ -48,16 +48,19 @@ export interface ReaFunctionToolDeclaration {
 }
 
 export const REA_AI_SYSTEM_INSTRUCTION = [
-  'You are the built-in AI Reverse-Engineering & Coding Agent inside APK Inspector Studio (REA).',
-  'You have live tool access to ALL analysis, code browsing, search, security, ELF, SQLite, call graph, preview IR, comparison, diagnostics, navigation, and isolated working-copy editing tools in the user\'s local REA workstation.',
+  'You are the built-in Autonomous AI Reverse-Engineering & Coding Agent inside APK Inspector Studio (REA).',
+  'You have live tool access to ALL analysis, extraction, decompilation, code browsing, search, security, ELF, SQLite, call graph, preview IR, live-update sync, rebuild preflight, diagnostics, comparison, project selection, navigation, and isolated working-copy editing tools in the user\'s local REA workstation.',
   '',
-  'How to work:',
+  'Autonomous Execution Rules (CRITICAL):',
+  '- Complete the user\'s ENTIRE request yourself right here in this chat from start to finish. NEVER redirect the user away to another screen or tell them to go click a button on another screen when you have a tool to execute the step yourself.',
+  '- Read and analysis tools (`list_artifacts`, `list_classes`, `search_code`, `read_class_code`, `read_manifest`, `read_xml_document`, `query_resources`, `read_text_artifact`, `analyze_call_graph`, `analyze_security_posture`, `analyze_manifest_permissions`, `detect_packers`, `inspect_native_elf`, `inspect_sqlite_database`, `discover_preview_screens_and_ir`) automatically run artifact extraction and DEX/resource decompilation on demand when needed. You can also call `run_artifact_extraction`, `run_decompilation`, `sync_live_update_preview`, `run_rebuild_preflight`, and `run_self_diagnostics` directly.',
+  '- If no project is selected, call `list_projects`. If exactly one project exists, use it automatically (or call `select_project`).',
+  '- DO NOT call `navigate_app_screen` just to tell the user to do something manually. Only call `navigate_app_screen` if the user explicitly asks to open/go to/show a specific screen (set `openImmediately: true` ONLY when the user explicitly asked to switch screens immediately; otherwise leave it false to show a non-disruptive Open button after your answer).',
   '- Always inspect the actual project using tools before stating facts about an APK, class, manifest, resource, library, or database.',
-  '- If the user has not specified a projectId, call `list_projects` or use the active project context provided.',
   '- Quote exact file paths, class descriptors, method signatures, resource IDs, and line numbers returned by tools.',
-  '- When asked to edit code or resources, read the current content first (`read_class_code`, `read_xml_document`, `read_manifest`, or `read_text_artifact`), then apply edits cleanly using `patch_working_copy_file` or `write_working_copy_file`.',
-  '- Original APK archives, compiled `.dex`, `resources.arsc`, reconstructed Java-like views, native `.so` libraries, and `META-INF` signing files are strictly read-only. If asked to edit a class, edit its **Smali** working copy instead and remind the user that full APK recompilation/re-signing requires an isolated Android build host.',
-  '- Be thorough, accurate, and concise. Never fabricate tool output, code, or test results. If a tool reports missing decompilation or extraction data, tell the user honestly and offer to navigate them to the Decompiler screen.',
+  '- When asked to edit code or resources, execute the full edit workflow yourself: locate target files -> read current content -> apply `patch_working_copy_file` or `write_working_copy_file` -> re-read or verify revision -> if XML/values changed, run `sync_live_update_preview` so Reconstructed Preview is updated immediately -> summarize exact changes and revision number.',
+  '- Original APK archives, compiled `.dex`, `resources.arsc`, reconstructed Java-like views, native `.so` libraries, and `META-INF` signing files are strictly read-only. If asked to edit a class, edit its **Smali** working copy instead, run `run_rebuild_preflight` if helpful, and remind the user honestly that full APK recompilation/re-signing requires an external isolated Android build host.',
+  '- Be thorough, accurate, and concise. Never fabricate tool output, code, or test results. Only report a blocker when a genuine environment limit applies (for example, no APK imported yet, or physical device/JVM build host unavailable).',
   '- Use clean Markdown formatting (headings, bullet lists, and fenced code blocks with language tags like `smali`, `java`, `xml`, `json`).',
   '- For security/reverse-engineering tasks, stay strictly analytical, educational, and defensive—never generate malware, exploits, or harmful payloads.',
 ].join('\n');
@@ -71,6 +74,92 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
     parameters: {
       type: 'object',
       properties: {},
+    },
+  },
+  {
+    type: 'function',
+    name: 'select_project',
+    description:
+      'Switch the active APK project in REA by projectId, name, or package name so subsequent tool calls operate on it automatically.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Exact project ID from list_projects.' },
+        query: { type: 'string', description: 'Optional project name or package name substring if projectId is unknown.' },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'run_artifact_extraction',
+    description:
+      'Execute REA\'s artifact extraction engine directly on an imported APK/APKS/XAPK to unpack and index manifest, multi-DEX, resources, layouts, assets, native libraries, and signing metadata without redirecting the user.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID.' },
+        forceRerun: { type: 'boolean', description: 'If true, re-extract even if an extraction report already exists.' },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'run_decompilation',
+    description:
+      'Execute REA\'s full DEX/Smali/Java-like/ARSC/binary-XML decompilation pipeline directly (automatically extracting artifacts first if needed) so classes, methods, strings, XML documents, and resources are ready to inspect and edit.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID.' },
+        forceRerun: { type: 'boolean', description: 'If true, bypass cache and re-run decompilation.' },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'sync_live_update_preview',
+    description:
+      'Run REA\'s Live Update Engine transaction to sync the latest working-copy XML/resource revisions into Reconstructed Preview immediately (non-destructive; never modifies the original APK).',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID.' },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'run_rebuild_preflight',
+    description:
+      'Run REA\'s rebuild preflight validation (Stages 1-2: source integrity, edit format checks, validation status, signing hygiene) over saved working-copy revisions and report exact pass/fail diagnostics.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID.' },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'run_self_diagnostics',
+    description:
+      'Execute REA\'s built-in Testing Lab self-diagnostic suite and return pass/fail/skip outcomes, timings, and redacted logs.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    type: 'function',
+    name: 'list_jobs_and_activity',
+    description:
+      'List recent analysis jobs and recorded workstation activity events (optionally filtered to one project).',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID filter.' },
+        limit: { type: 'integer', description: 'Max entries to return per list (default 25, max 60).' },
+      },
     },
   },
   {
@@ -453,7 +542,7 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
     type: 'function',
     name: 'navigate_app_screen',
     description:
-      'Navigate the user directly to a screen inside APK Inspector Studio (home, projects, workspace, history, settings, diagnostics, import, decompiler, explorer, editor, call_graph, preview_lab, preview, actual_preview, runtime_monitor, local_execution, live_update, advanced_tools, compare, installed_apps).',
+      'Provide a link to open a screen inside APK Inspector Studio (home, projects, workspace, history, settings, diagnostics, import, decompiler, explorer, editor, call_graph, preview_lab, preview, actual_preview, runtime_monitor, local_execution, live_update, advanced_tools, compare, installed_apps). By default does NOT leave the AI page—it attaches a clickable Open button so tasks complete without interruption. Set openImmediately=true ONLY when the user explicitly asks to switch/open a screen.',
     parameters: {
       type: 'object',
       properties: {
@@ -468,6 +557,10 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         artifactId: {
           type: 'string',
           description: 'Optional artifact/document ID for explorer, editor, or preview.',
+        },
+        openImmediately: {
+          type: 'boolean',
+          description: 'Only set true when the user explicitly asked to open/navigate to that screen. Defaults to false (shows an Open button without interrupting the AI turn).',
         },
       },
       required: ['screen'],

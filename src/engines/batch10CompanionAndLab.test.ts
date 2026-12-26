@@ -288,7 +288,7 @@ describe('Phase 9 (P0-06, P2-01, P2-02): Companion Protocol, Read-Only SQLite & 
     const report = await runTestingLabSuite();
     assert.equal(report.disclaimer, TESTING_LAB_DISCLAIMER);
     assert.equal(report.evidenceType, 'TEST_FIXTURE');
-    assert.equal(report.runnerVersion, '1.85.0');
+    assert.equal(report.runnerVersion, '1.86.0');
     assert.ok(report.results.length >= 14);
     assert.equal(report.passedCount, report.results.length);
     assert.equal(report.failedCount, 0);

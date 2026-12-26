@@ -1,21 +1,29 @@
 import type {
+  ActivityEventRecord,
+  AnalysisJobRecord,
   DecompiledClassRecord,
+  DecompilerProjectData,
   EditableArtifactFormat,
+  ExtractionReport,
   InspectorProject,
   LogEntry,
   LogLevel,
   SearchMatchMode,
   SearchScope,
+  SecurityLimits,
   WorkingCopyRevision,
 } from '../../core/models';
 import { inspectCapabilities } from '../../core/capabilities';
 import { editorStorage } from '../../core/editorStorage';
+import { liveUpdateStorage } from '../../core/liveUpdateStorage';
 import { localStore } from '../../core/storage';
 import { createSecurityLimitsFromPreset, validateSafeArchivePath } from '../../core/security';
 import { analyzeManifestAndPermissions, parseSqliteStatic, runReadOnlySqliteInspectQuery } from '../../engines/advancedInspectionEngine';
 import { compareApkPackages } from '../../engines/apkCompareEngine';
+import { runArtifactExtraction } from '../../engines/apkEngine';
 import { decodeBinaryXmlToString, isBinaryXml } from '../../engines/binaryXmlDecoder';
 import { buildStaticCallGraph, extractBoundedNeighborhood } from '../../engines/callGraphEngine';
+import { runDecompilationWithWorker } from '../../engines/decompilerWorkerClient';
 import {
   EDIT_CAPABILITY_MATRIX,
   computeSha256Hex,
@@ -24,37 +32,54 @@ import {
 import { parseElfStatic } from '../../engines/elfInspectorEngine';
 import { buildSearchIndex, executeIndexedSearch } from '../../engines/explorerEngine';
 import {
+  buildUpdateRequestFromRevisions,
+  executeLiveUpdateTransaction,
+  planLiveUpdate,
+} from '../../engines/liveUpdateEngine';
+import {
   DEFAULT_DEVICE_PROFILE,
   compileLayoutToIr,
   detectPackerStubIndicators,
   discoverPreviewScreens,
 } from '../../engines/previewEngine';
+import { evaluateRebuildPreflight } from '../../engines/rebuildPipelineEngine';
 import { evaluateStaticSecurityFindings, summarizeSecurityPosture } from '../../engines/securityPostureEngine';
+import { runTestingLabSuite } from '../../engines/testingLabEngine';
 import type { AppRoute } from '../../state/AppStateContext';
 import { REA_EDITABLE_FORMATS, truncateToolText } from './reaAgentTools';
 
 export interface ReaToolExecutionContext {
   projects: InspectorProject[];
   selectedProjectId: string | null;
+  activeProjectIdRef?: { current: string | null };
   logs: LogEntry[];
+  jobs?: AnalysisJobRecord[];
+  activity?: ActivityEventRecord[];
+  securityLimits?: SecurityLimits;
   navigate: (next: AppRoute) => void;
   selectProject: (projectId: string | null) => void;
+  upsertProject?: (project: InspectorProject) => void;
+  recordJob?: (job: AnalysisJobRecord) => void;
   recordActivity: (title: string, detail: string) => void;
   appendLog: (level: LogLevel, tag: string, message: string, diagnosticId?: string) => LogEntry | null;
   showSnackbar: (message: string) => void;
+  onToolProgress?: (statusText: string) => void;
+  signal?: AbortSignal;
 }
 
 export interface ReaToolExecutionResult {
   ok: boolean;
   summary: string;
   data: unknown;
+  deferredRoute?: AppRoute;
   mutated?: {
-    kind: 'EDIT' | 'RESTORE' | 'NAVIGATE';
+    kind: 'EDIT' | 'RESTORE' | 'NAVIGATE' | 'NAVIGATE_SUGGESTION' | 'EXTRACT' | 'DECOMPILE' | 'LIVE_UPDATE' | 'SELECT_PROJECT';
     projectId?: string;
     artifactPath?: string;
     artifactId?: string;
     revisionNumber?: number;
     screen?: string;
+    route?: AppRoute;
   };
 }
 
@@ -91,10 +116,154 @@ function sliceLines(text: string, startLine = 1, maxLines = 220): {
   };
 }
 
+function getCurrentProjectId(ctx: ReaToolExecutionContext): string | null {
+  return ctx.activeProjectIdRef?.current ?? ctx.selectedProjectId;
+}
+
+function setCurrentProjectId(ctx: ReaToolExecutionContext, projectId: string | null): void {
+  if (ctx.activeProjectIdRef) ctx.activeProjectIdRef.current = projectId;
+  ctx.selectProject(projectId);
+}
+
 function resolveProject(ctx: ReaToolExecutionContext, requestedId?: unknown): InspectorProject | null {
-  const id = typeof requestedId === 'string' && requestedId.trim() ? requestedId.trim() : ctx.selectedProjectId;
-  if (!id) return null;
-  return ctx.projects.find((p) => p.id === id) ?? null;
+  const req = typeof requestedId === 'string' && requestedId.trim() ? requestedId.trim() : null;
+  if (req) {
+    const exact = ctx.projects.find((p) => p.id === req);
+    if (exact) return exact;
+    const reqLower = req.toLowerCase();
+    return (
+      ctx.projects.find(
+        (p) =>
+          p.name.toLowerCase() === reqLower ||
+          (p.packageNameHint ?? '').toLowerCase() === reqLower,
+      ) ?? null
+    );
+  }
+  const activeId = getCurrentProjectId(ctx);
+  if (activeId) {
+    const found = ctx.projects.find((p) => p.id === activeId);
+    if (found) return found;
+  }
+  if (ctx.projects.length === 1) {
+    return ctx.projects[0];
+  }
+  return null;
+}
+
+function getEffectiveLimits(ctx: ReaToolExecutionContext): SecurityLimits {
+  return ctx.securityLimits ?? createSecurityLimitsFromPreset('STANDARD');
+}
+
+async function ensureExtraction(
+  ctx: ReaToolExecutionContext,
+  project: InspectorProject,
+  forceRerun = false,
+): Promise<{ ok: true; report: ExtractionReport; autoRan: boolean } | { ok: false; error: string }> {
+  if (!forceRerun) {
+    const existing = await localStore.getExtractionReport(project.id);
+    if (existing) return { ok: true, report: existing, autoRan: false };
+  }
+
+  ctx.onToolProgress?.(`Extracting ${project.name}…`);
+  const outcome = await runArtifactExtraction(
+    project,
+    getEffectiveLimits(ctx),
+    (percent, detail) => {
+      ctx.onToolProgress?.(`Extracting (${Math.round(percent)}%): ${detail}`);
+    },
+    ctx.signal,
+  );
+  if (!outcome.ok) {
+    return {
+      ok: false,
+      error: outcome.cancelled ? 'Extraction cancelled by user.' : outcome.error.userMessage,
+    };
+  }
+
+  const report = outcome.report;
+  ctx.upsertProject?.({
+    ...project,
+    latestExtractionStatus: report.status,
+    latestExtractionVersion: report.extractionVersion,
+    analysisStatus: project.analysisStatus === 'NOT_ANALYZED' ? 'INDEXED' : project.analysisStatus,
+    packageNameHint: report.manifestOverview?.packageName ?? project.packageNameHint,
+    minSdkVersion: report.manifestOverview?.minSdkVersion ?? project.minSdkVersion,
+    targetSdkVersion: report.manifestOverview?.targetSdkVersion ?? project.targetSdkVersion,
+    appLabel: report.manifestOverview?.appLabel ?? project.appLabel,
+  });
+  // Keep in-memory reference synced for subsequent steps in the same turn
+  project.latestExtractionStatus = report.status;
+  project.latestExtractionVersion = report.extractionVersion;
+  if (report.manifestOverview?.packageName) project.packageNameHint = report.manifestOverview.packageName;
+  if (report.manifestOverview?.minSdkVersion != null) project.minSdkVersion = report.manifestOverview.minSdkVersion;
+  if (report.manifestOverview?.targetSdkVersion != null) project.targetSdkVersion = report.manifestOverview.targetSdkVersion;
+  if (report.manifestOverview?.appLabel) project.appLabel = report.manifestOverview.appLabel;
+
+  ctx.recordJob?.({
+    jobId: `ext_ai_${Date.now().toString(36)}`,
+    projectId: project.id,
+    projectName: project.name,
+    sessionType: 'STATIC_ANALYSIS',
+    jobType: `EXTRACTION_V${report.extractionVersion}`,
+    stateKind: 'SUCCEEDED',
+    completedAtEpochMs: Date.now(),
+    createdAtEpochMs: Date.now(),
+    updatedAtEpochMs: Date.now(),
+  });
+  ctx.recordActivity('AI Extracted Artifacts', `${project.name} v${report.extractionVersion}: ${report.totalEntries} entries indexed.`);
+  ctx.appendLog('INFO', 'AiAgent', `Extracted ${report.totalEntries} entries for ${project.name} (v${report.extractionVersion})`);
+
+  return { ok: true, report, autoRan: true };
+}
+
+async function ensureDecompilation(
+  ctx: ReaToolExecutionContext,
+  project: InspectorProject,
+  forceRerun = false,
+): Promise<{ ok: true; data: DecompilerProjectData; extraction: ExtractionReport; autoRan: boolean; autoExtracted: boolean } | { ok: false; error: string }> {
+  const extRes = await ensureExtraction(ctx, project, false);
+  if (!extRes.ok) return { ok: false, error: extRes.error };
+
+  if (!forceRerun) {
+    const existing = await localStore.getDecompilerData(project.id);
+    if (existing) {
+      return { ok: true, data: existing, extraction: extRes.report, autoRan: false, autoExtracted: extRes.autoRan };
+    }
+  }
+
+  ctx.onToolProgress?.(`Decompiling ${project.name}…`);
+  const mappings = localStore.getMappings(project.id);
+  const activeMapping = mappings.find((m) => m.isActive) ?? null;
+
+  const data = await runDecompilationWithWorker(
+    project,
+    extRes.report,
+    activeMapping,
+    getEffectiveLimits(ctx),
+    forceRerun,
+    (percent, detail) => {
+      ctx.onToolProgress?.(`Decompiling (${Math.round(percent)}%): ${detail}`);
+    },
+  );
+
+  ctx.recordJob?.({
+    jobId: data.job.jobId,
+    projectId: project.id,
+    projectName: project.name,
+    sessionType: 'STATIC_ANALYSIS',
+    jobType: 'DEX_DECOMPILE',
+    stateKind: 'SUCCEEDED',
+    completedAtEpochMs: Date.now(),
+    createdAtEpochMs: Date.now(),
+    updatedAtEpochMs: Date.now(),
+  });
+  ctx.recordActivity(
+    'AI Decompiled APK',
+    `${data.job.decompiledClassCount} classes and ${data.job.decodedResourceCount} resources decoded for ${project.name}.`,
+  );
+  ctx.appendLog('INFO', 'AiAgent', `Decompiled ${project.name}: ${data.job.decompiledClassCount} classes, ${data.job.decodedResourceCount} resources`);
+
+  return { ok: true, data, extraction: extRes.report, autoRan: true, autoExtracted: extRes.autoRan };
 }
 
 function makeArtifactIdForPath(artifactPath: string): string {
@@ -133,7 +302,8 @@ async function getLatestRevisionMap(projectId: string): Promise<Map<string, Work
 }
 
 async function readArtifactWithOverlay(
-  projectId: string,
+  ctx: ReaToolExecutionContext,
+  project: InspectorProject,
   artifactPath: string,
 ): Promise<{
   ok: true;
@@ -148,15 +318,22 @@ async function readArtifactWithOverlay(
   ok: false;
   error: string;
 }> {
+  const projectId = project.id;
   const cleanPath = artifactPath.trim();
-  const dec = await localStore.getDecompilerData(projectId);
-  const ext = await localStore.getExtractionReport(projectId);
+  const extEnsured = await ensureExtraction(ctx, project, false);
+  const ext = extEnsured.ok ? extEnsured.report : null;
+  let dec = await localStore.getDecompilerData(projectId);
+  const needsDecompile = cleanPath.startsWith('smali:') || cleanPath.toLowerCase().endsWith('.xml');
+  if (!dec && needsDecompile && extEnsured.ok) {
+    const decEnsured = await ensureDecompilation(ctx, project, false);
+    if (decEnsured.ok) dec = decEnsured.data;
+  }
   const revisions = await getLatestRevisionMap(projectId);
 
   // Case 1: Smali class (`smali:Lpkg/Class;` or matching descriptor)
   if (cleanPath.startsWith('smali:')) {
     const desc = cleanPath.slice('smali:'.length).trim();
-    if (!dec) return { ok: false, error: 'Decompiler data is not available yet. Run Decompiler first.' };
+    if (!dec) return { ok: false, error: 'Decompiler data is unavailable for this project.' };
     const cls = findClassByIdentifier(dec.classes, desc);
     if (!cls) return { ok: false, error: `Class not found for identifier: ${desc}` };
     const canonicalPath = `smali:${cls.descriptor}`;
@@ -329,13 +506,211 @@ export async function executeReaTool(
           validationStatus: p.validationStatus,
           analysisStatus: p.analysisStatus,
           latestExtractionStatus: p.latestExtractionStatus,
-          isSelected: p.id === ctx.selectedProjectId,
+          isSelected: p.id === getCurrentProjectId(ctx),
           lastOpenedAtEpochMs: p.lastOpenedAtEpochMs,
         }));
         return {
           ok: true,
           summary: `Found ${list.length} imported project${list.length === 1 ? '' : 's'}.`,
-          data: { total: list.length, selectedProjectId: ctx.selectedProjectId, projects: list },
+          data: { total: list.length, selectedProjectId: getCurrentProjectId(ctx), projects: list },
+        };
+      }
+
+      case 'select_project': {
+        const reqId = asString(args.projectId).trim();
+        const query = asString(args.query).trim().toLowerCase();
+        const match = reqId
+          ? ctx.projects.find((p) => p.id === reqId)
+          : query
+            ? ctx.projects.find(
+                (p) =>
+                  p.name.toLowerCase().includes(query) ||
+                  (p.packageNameHint ?? '').toLowerCase().includes(query) ||
+                  p.id.toLowerCase().includes(query),
+              )
+            : ctx.projects.length === 1
+              ? ctx.projects[0]
+              : undefined;
+        if (!match) {
+          return {
+            ok: false,
+            summary: 'Project not found.',
+            data: {
+              error: 'No matching project found.',
+              availableProjects: ctx.projects.map((p) => ({ id: p.id, name: p.name, packageName: p.packageNameHint })),
+            },
+          };
+        }
+        setCurrentProjectId(ctx, match.id);
+        return {
+          ok: true,
+          summary: `Selected project "${match.name}".`,
+          data: { selectedProjectId: match.id, name: match.name, packageName: match.packageNameHint },
+          mutated: { kind: 'SELECT_PROJECT', projectId: match.id },
+        };
+      }
+
+      case 'run_artifact_extraction': {
+        const project = resolveProject(ctx, args.projectId);
+        if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'Import or select an APK project first.' } };
+        const forceRerun = Boolean(args.forceRerun);
+        const res = await ensureExtraction(ctx, project, forceRerun);
+        if (!res.ok) return { ok: false, summary: 'Extraction failed.', data: { error: res.error } };
+        setCurrentProjectId(ctx, project.id);
+        return {
+          ok: true,
+          summary: `${res.autoRan ? 'Extracted' : 'Loaded existing extraction for'} ${project.name} (${res.report.totalEntries} entries).`,
+          data: {
+            projectId: project.id,
+            autoRan: res.autoRan,
+            status: res.report.status,
+            extractionVersion: res.report.extractionVersion,
+            totalEntries: res.report.totalEntries,
+            totalUncompressedBytes: res.report.totalUncompressedBytes,
+            categoryCounts: res.report.categoryCounts,
+            warningsCount: res.report.warnings.length,
+            manifestSummary: res.report.manifestOverview
+              ? {
+                  packageName: res.report.manifestOverview.packageName,
+                  versionName: res.report.manifestOverview.versionName,
+                  minSdkVersion: res.report.manifestOverview.minSdkVersion,
+                  targetSdkVersion: res.report.manifestOverview.targetSdkVersion,
+                  permissionsCount: res.report.manifestOverview.permissions.length,
+                  componentsCount: res.report.manifestOverview.components.length,
+                }
+              : null,
+          },
+          mutated: { kind: 'EXTRACT', projectId: project.id },
+        };
+      }
+
+      case 'run_decompilation': {
+        const project = resolveProject(ctx, args.projectId);
+        if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'Import or select an APK project first.' } };
+        const forceRerun = Boolean(args.forceRerun);
+        const res = await ensureDecompilation(ctx, project, forceRerun);
+        if (!res.ok) return { ok: false, summary: 'Decompilation failed.', data: { error: res.error } };
+        setCurrentProjectId(ctx, project.id);
+        return {
+          ok: true,
+          summary: `${res.autoRan ? 'Decompiled' : 'Loaded decompiled cache for'} ${project.name} (${res.data.job.totalClassCount} classes, ${res.data.job.decodedResourceCount} resources).`,
+          data: {
+            projectId: project.id,
+            autoExtracted: res.autoExtracted,
+            autoRan: res.autoRan,
+            cacheHit: res.data.job.cacheHit,
+            status: res.data.job.status,
+            totalDexCount: res.data.job.totalDexCount,
+            totalClassCount: res.data.job.totalClassCount,
+            decompiledClassCount: res.data.job.decompiledClassCount,
+            totalMethodCount: res.data.job.totalMethodCount,
+            decodedResourceCount: res.data.job.decodedResourceCount,
+            xmlDocumentsCount: res.data.xmlDocuments.length,
+            warnings: res.data.job.warnings.slice(0, 12),
+          },
+          mutated: { kind: 'DECOMPILE', projectId: project.id },
+        };
+      }
+
+      case 'sync_live_update_preview': {
+        const project = resolveProject(ctx, args.projectId);
+        if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
+        const allRevs = await editorStorage.getRevisions(project.id);
+        const latestMap = new Map<string, WorkingCopyRevision>();
+        for (const rev of allRevs) latestMap.set(rev.artifactPath, rev);
+        const latestRevisions = [...latestMap.values()];
+        if (latestRevisions.length === 0) {
+          return { ok: true, summary: 'No working-copy revisions to sync yet.', data: { syncedCount: 0 } };
+        }
+        const request = buildUpdateRequestFromRevisions(
+          project.id,
+          'RECONSTRUCTED_PREVIEW',
+          `${project.name} Reconstructed Preview`,
+          false,
+          latestRevisions,
+        );
+        const { plan, provider } = planLiveUpdate(request);
+        const res = await executeLiveUpdateTransaction(plan, request, provider, liveUpdateStorage);
+        ctx.recordActivity(
+          'AI Live Update Sync',
+          `Synced ${res.appliedArtifactIds.length} working-copy artifact(s) to Reconstructed Preview (${res.state}).`,
+        );
+        return {
+          ok: res.state === 'SUCCEEDED' || res.state === 'PARTIALLY_APPLIED',
+          summary: `Live Update sync ${res.state}: ${res.appliedArtifactIds.length} applied, ${res.failedArtifactIds.length} skipped/failed.`,
+          data: {
+            state: res.state,
+            appliedArtifactIds: res.appliedArtifactIds,
+            failedArtifactIds: res.failedArtifactIds,
+            transactionId: res.transactionId,
+          },
+          mutated: { kind: 'LIVE_UPDATE', projectId: project.id },
+        };
+      }
+
+      case 'run_rebuild_preflight': {
+        const project = resolveProject(ctx, args.projectId);
+        if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
+        const allRevs = await editorStorage.getRevisions(project.id);
+        const latestMap = new Map<string, WorkingCopyRevision>();
+        for (const rev of allRevs) latestMap.set(rev.artifactPath, rev);
+        const latestRevisions = [...latestMap.values()];
+        const preflight = evaluateRebuildPreflight({
+          projectId: project.id,
+          sourceApkSha256: project.fileMetadata.sha256Hex ?? '',
+          sourcePackageName: project.packageNameHint ?? null,
+          sourceSigningCertSha256: null,
+          revisions: latestRevisions,
+          signingProfile: null,
+        });
+        return {
+          ok: true,
+          summary: preflight.ok
+            ? `Rebuild preflight passed (${latestRevisions.length} revisions).`
+            : `Rebuild preflight reported: ${preflight.reason}`,
+          data: {
+            preflightOk: preflight.ok,
+            revisionsCount: latestRevisions.length,
+            revisions: latestRevisions.map(summarizeRevision),
+            diagnostics: preflight.diagnostics,
+            note: 'Full APK compilation, alignment, and signing require an external isolated JVM/Android build host.',
+          },
+        };
+      }
+
+      case 'run_self_diagnostics': {
+        ctx.onToolProgress?.('Running Testing Lab self-diagnostics…');
+        const report = await runTestingLabSuite({ environment: 'BROWSER_WEB' });
+        return {
+          ok: report.failedCount === 0,
+          summary: `Self-diagnostics complete: ${report.passedCount} passed, ${report.failedCount} failed, ${report.skippedCount} skipped.`,
+          data: {
+            runnerVersion: report.runnerVersion,
+            totalDurationMs: report.totalDurationMs,
+            passedCount: report.passedCount,
+            failedCount: report.failedCount,
+            skippedCount: report.skippedCount,
+            results: report.results.map((r) => ({
+              testId: r.testId,
+              title: r.title,
+              category: r.category,
+              outcome: r.outcome,
+              durationMs: r.durationMs,
+              diagnostic: r.diagnostic,
+            })),
+          },
+        };
+      }
+
+      case 'list_jobs_and_activity': {
+        const project = resolveProject(ctx, args.projectId);
+        const limit = asInt(args.limit, 25, 1, 60);
+        const jobs = (ctx.jobs ?? []).filter((j) => (project ? j.projectId === project.id : true)).slice(0, limit);
+        const activity = (ctx.activity ?? []).slice(0, limit);
+        return {
+          ok: true,
+          summary: `Retrieved ${jobs.length} jobs and ${activity.length} activity events.`,
+          data: { jobs, activity },
         };
       }
 
@@ -416,8 +791,9 @@ export async function executeReaTool(
       case 'list_artifacts': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const ext = await localStore.getExtractionReport(project.id);
-        if (!ext) return { ok: false, summary: 'No extraction report.', data: { error: 'Run artifact extraction first.' } };
+        const extRes = await ensureExtraction(ctx, project, false);
+        if (!extRes.ok) return { ok: false, summary: 'Extraction failed.', data: { error: extRes.error } };
+        const ext = extRes.report;
         const category = asString(args.category).trim().toUpperCase();
         const pathContains = asString(args.pathContains).trim().toLowerCase();
         const offset = asInt(args.offset, 0, 0, 100000);
@@ -441,8 +817,9 @@ export async function executeReaTool(
       case 'list_classes': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const dec = await localStore.getDecompilerData(project.id);
-        if (!dec) return { ok: false, summary: 'Not decompiled yet.', data: { error: 'Run Decompiler first.' } };
+        const decRes = await ensureDecompilation(ctx, project, false);
+        if (!decRes.ok) return { ok: false, summary: 'Decompilation failed.', data: { error: decRes.error } };
+        const dec = decRes.data;
         const query = asString(args.query).trim().toLowerCase();
         const dexFilter = asString(args.dexFileName).trim();
         const onlyObfuscated = Boolean(args.onlyObfuscated);
@@ -479,8 +856,9 @@ export async function executeReaTool(
       case 'search_code': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const dec = await localStore.getDecompilerData(project.id);
-        if (!dec) return { ok: false, summary: 'Not decompiled yet.', data: { error: 'Run Decompiler first.' } };
+        const decRes = await ensureDecompilation(ctx, project, false);
+        if (!decRes.ok) return { ok: false, summary: 'Decompilation failed.', data: { error: decRes.error } };
+        const dec = decRes.data;
         const query = asString(args.query).trim();
         if (!query) return { ok: false, summary: 'Empty query.', data: { error: 'Provide a non-empty search query.' } };
         const rawMode = asString(args.matchMode, 'SUBSTRING').toUpperCase();
@@ -528,8 +906,9 @@ export async function executeReaTool(
       case 'read_class_code': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const dec = await localStore.getDecompilerData(project.id);
-        if (!dec) return { ok: false, summary: 'Not decompiled yet.', data: { error: 'Run Decompiler first.' } };
+        const decRes = await ensureDecompilation(ctx, project, false);
+        if (!decRes.ok) return { ok: false, summary: 'Decompilation failed.', data: { error: decRes.error } };
+        const dec = decRes.data;
         const identifier = asString(args.identifier).trim();
         const cls = findClassByIdentifier(dec.classes, identifier);
         if (!cls) return { ok: false, summary: `Class "${identifier}" not found.`, data: { error: `No class matched "${identifier}".` } };
@@ -565,8 +944,9 @@ export async function executeReaTool(
       case 'read_manifest': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const ext = await localStore.getExtractionReport(project.id);
-        const resolved = await readArtifactWithOverlay(project.id, 'AndroidManifest.xml');
+        const extRes = await ensureExtraction(ctx, project, false);
+        const ext = extRes.ok ? extRes.report : null;
+        const resolved = await readArtifactWithOverlay(ctx, project, 'AndroidManifest.xml');
         return {
           ok: true,
           summary: resolved.ok
@@ -589,7 +969,8 @@ export async function executeReaTool(
       case 'read_xml_document': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const dec = await localStore.getDecompilerData(project.id);
+        const decRes = await ensureDecompilation(ctx, project, false);
+        const dec = decRes.ok ? decRes.data : null;
         const path = asString(args.path).trim();
         if (!path) {
           const filter = asString(args.filter).trim().toLowerCase();
@@ -610,7 +991,7 @@ export async function executeReaTool(
             },
           };
         }
-        const resolved = await readArtifactWithOverlay(project.id, path);
+        const resolved = await readArtifactWithOverlay(ctx, project, path);
         if (!resolved.ok) return { ok: false, summary: `Could not read ${path}.`, data: { error: resolved.error } };
         const startLine = asInt(args.startLine, 1, 1, 200000);
         const maxLines = asInt(args.maxLines, 250, 1, 500);
@@ -630,8 +1011,9 @@ export async function executeReaTool(
       case 'query_resources': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const dec = await localStore.getDecompilerData(project.id);
-        if (!dec) return { ok: false, summary: 'Not decompiled yet.', data: { error: 'Run Decompiler first.' } };
+        const decRes = await ensureDecompilation(ctx, project, false);
+        if (!decRes.ok) return { ok: false, summary: 'Decompilation failed.', data: { error: decRes.error } };
+        const dec = decRes.data;
         const typeFilter = asString(args.type).trim().toLowerCase();
         const query = asString(args.query).trim().toLowerCase();
         const offset = asInt(args.offset, 0, 0, 200000);
@@ -662,7 +1044,7 @@ export async function executeReaTool(
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
         const path = asString(args.path).trim();
-        const resolved = await readArtifactWithOverlay(project.id, path);
+        const resolved = await readArtifactWithOverlay(ctx, project, path);
         if (!resolved.ok) return { ok: false, summary: `Could not read ${path}.`, data: { error: resolved.error } };
         const startLine = asInt(args.startLine, 1, 1, 200000);
         const maxLines = asInt(args.maxLines, 220, 1, 500);
@@ -708,7 +1090,7 @@ export async function executeReaTool(
         const note = asString(args.note, 'Updated by REA AI Agent').slice(0, 200);
         if (!artifactPath) return { ok: false, summary: 'Missing artifactPath.', data: { error: 'artifactPath is required.' } };
 
-        const resolved = await readArtifactWithOverlay(project.id, artifactPath);
+        const resolved = await readArtifactWithOverlay(ctx, project, artifactPath);
         let format: EditableArtifactFormat;
         let originalContent = '';
         let originalSha256 = '';
@@ -794,7 +1176,7 @@ export async function executeReaTool(
         if (!target) {
           return { ok: false, summary: 'Empty target snippet.', data: { error: 'target must be non-empty.' } };
         }
-        const resolved = await readArtifactWithOverlay(project.id, artifactPath);
+        const resolved = await readArtifactWithOverlay(ctx, project, artifactPath);
         if (!resolved.ok) return { ok: false, summary: `Cannot patch ${artifactPath}.`, data: { error: resolved.error } };
 
         const firstIdx = resolved.currentContent.indexOf(target);
@@ -858,7 +1240,7 @@ export async function executeReaTool(
         const artifactPath = asString(args.artifactPath).trim();
         const revisionId = asString(args.revisionId).trim();
         const note = asString(args.note).trim() || undefined;
-        const resolved = await readArtifactWithOverlay(project.id, artifactPath);
+        const resolved = await readArtifactWithOverlay(ctx, project, artifactPath);
         if (!resolved.ok) return { ok: false, summary: 'Could not resolve artifact.', data: { error: resolved.error } };
         const restored = await editorStorage.restoreRevision(
           project.id,
@@ -888,8 +1270,9 @@ export async function executeReaTool(
       case 'analyze_call_graph': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const dec = await localStore.getDecompilerData(project.id);
-        if (!dec) return { ok: false, summary: 'Not decompiled yet.', data: { error: 'Run Decompiler first.' } };
+        const decRes = await ensureDecompilation(ctx, project, false);
+        if (!decRes.ok) return { ok: false, summary: 'Decompilation failed.', data: { error: decRes.error } };
+        const dec = decRes.data;
         const graph = buildStaticCallGraph(project, dec, { includeExternalNodes: true, maxNodes: 1500 });
         const focus = asString(args.focusSymbol).trim().toLowerCase();
         const maxNodes = asInt(args.maxNodes, 30, 5, 80);
@@ -958,10 +1341,9 @@ export async function executeReaTool(
       case 'analyze_security_posture': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const [ext, dec] = await Promise.all([
-          localStore.getExtractionReport(project.id),
-          localStore.getDecompilerData(project.id),
-        ]);
+        const decRes = await ensureDecompilation(ctx, project, false);
+        const ext = decRes.ok ? decRes.extraction : await localStore.getExtractionReport(project.id);
+        const dec = decRes.ok ? decRes.data : await localStore.getDecompilerData(project.id);
         const analysis = evaluateStaticSecurityFindings({
           manifest: ext?.manifestOverview ?? null,
           decompilerData: dec ?? null,
@@ -991,7 +1373,8 @@ export async function executeReaTool(
       case 'analyze_manifest_permissions': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const ext = await localStore.getExtractionReport(project.id);
+        const extRes = await ensureExtraction(ctx, project, false);
+        const ext = extRes.ok ? extRes.report : null;
         const report = analyzeManifestAndPermissions(ext ?? null, project);
         return {
           ok: true,
@@ -1003,10 +1386,9 @@ export async function executeReaTool(
       case 'detect_packers': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const [ext, dec] = await Promise.all([
-          localStore.getExtractionReport(project.id),
-          localStore.getDecompilerData(project.id),
-        ]);
+        const decRes = await ensureDecompilation(ctx, project, false);
+        const ext = decRes.ok ? decRes.extraction : await localStore.getExtractionReport(project.id);
+        const dec = decRes.ok ? decRes.data : await localStore.getDecompilerData(project.id);
         const assessment = detectPackerStubIndicators(dec ?? null, ext ?? null);
         return {
           ok: true,
@@ -1020,8 +1402,9 @@ export async function executeReaTool(
       case 'inspect_native_elf': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const ext = await localStore.getExtractionReport(project.id);
-        if (!ext) return { ok: false, summary: 'No extraction report.', data: { error: 'Extract artifacts first.' } };
+        const extRes = await ensureExtraction(ctx, project, false);
+        if (!extRes.ok) return { ok: false, summary: 'Extraction failed.', data: { error: extRes.error } };
+        const ext = extRes.report;
         const path = asString(args.path).trim();
         if (!path) {
           const libs = ext.artifacts
@@ -1051,8 +1434,9 @@ export async function executeReaTool(
       case 'inspect_sqlite_database': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const ext = await localStore.getExtractionReport(project.id);
-        if (!ext) return { ok: false, summary: 'No extraction report.', data: { error: 'Extract artifacts first.' } };
+        const extRes = await ensureExtraction(ctx, project, false);
+        if (!extRes.ok) return { ok: false, summary: 'Extraction failed.', data: { error: extRes.error } };
+        const ext = extRes.report;
         const path = asString(args.path).trim();
         if (!path) {
           const candidates = ext.artifacts
@@ -1110,10 +1494,9 @@ export async function executeReaTool(
       case 'discover_preview_screens_and_ir': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const [ext, dec] = await Promise.all([
-          localStore.getExtractionReport(project.id),
-          localStore.getDecompilerData(project.id),
-        ]);
+        const decRes = await ensureDecompilation(ctx, project, false);
+        const ext = decRes.ok ? decRes.extraction : await localStore.getExtractionReport(project.id);
+        const dec = decRes.ok ? decRes.data : await localStore.getDecompilerData(project.id);
         const screens = discoverPreviewScreens(ext ?? null, dec ?? null);
         const layoutPath = asString(args.layoutPath).trim();
         if (!layoutPath) {
@@ -1136,7 +1519,7 @@ export async function executeReaTool(
           qualifierLabel: 'default',
           kind: 'LAYOUT_ONLY' as const,
         };
-        const resolved = await readArtifactWithOverlay(project.id, layoutPath);
+        const resolved = await readArtifactWithOverlay(ctx, project, layoutPath);
         if (!resolved.ok) return { ok: false, summary: `Layout not readable: ${layoutPath}`, data: { error: resolved.error } };
         const ir = compileLayoutToIr(
           screen,
@@ -1184,22 +1567,33 @@ export async function executeReaTool(
       case 'navigate_app_screen': {
         const screen = asString(args.screen).trim().toLowerCase();
         const project = resolveProject(ctx, args.projectId);
-        const targetId = project?.id ?? ctx.selectedProjectId;
+        const targetId = project?.id ?? getCurrentProjectId(ctx);
         const route = buildNavRoute(screen, targetId, asString(args.artifactId).trim() || undefined);
+        const openImmediately = Boolean(args.openImmediately);
         if (!route) {
           return {
             ok: false,
-            summary: `Cannot navigate to "${screen}".`,
+            summary: `Cannot open "${screen}".`,
             data: { error: `Unknown screen "${screen}" or no project selected for a project-scoped route.` },
           };
         }
-        if (project) ctx.selectProject(project.id);
-        ctx.navigate(route);
+        if (project) setCurrentProjectId(ctx, project.id);
+        // Never navigate mid-turn (unmounting AiScreen aborts the agent loop).
+        // By default attach a clickable Open button; if openImmediately=true, defer navigation until after the reply finishes.
         return {
           ok: true,
-          summary: `Navigated to ${screen}.`,
-          data: { navigatedTo: route },
-          mutated: { kind: 'NAVIGATE', screen, projectId: targetId ?? undefined },
+          summary: openImmediately
+            ? `Will open ${screen} once this reply completes.`
+            : `Added Open ${screen} shortcut (kept you in AI chat).`,
+          data: { route, openImmediately },
+          deferredRoute: openImmediately ? route : undefined,
+          mutated: {
+            kind: openImmediately ? 'NAVIGATE' : 'NAVIGATE_SUGGESTION',
+            screen,
+            projectId: targetId ?? undefined,
+            artifactId: asString(args.artifactId).trim() || undefined,
+            route,
+          },
         };
       }
 

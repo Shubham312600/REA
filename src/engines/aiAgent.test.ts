@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  MAX_AGENT_TOOL_ROUNDS,
   REA_AGENT_TOOL_DECLARATIONS,
   REA_AI_MODEL,
   REA_AI_SYSTEM_INSTRUCTION,
@@ -12,6 +13,7 @@ import {
   truncateToolText,
 } from '../features/ai/reaAgentTools';
 import { extractThoughtTexts } from '../features/ai/reaAgentClient';
+import { executeReaTool } from '../features/ai/reaToolExecutor';
 
 function collectClientFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -30,7 +32,8 @@ describe('REA AI Agent (Gemini 3.5 Flash-Lite)', () => {
   it('uses gemini-3.5-flash-lite with valid unique lowercase JSON Schema tool declarations', () => {
     assert.equal(REA_AI_MODEL, 'gemini-3.5-flash-lite');
     assert.ok(REA_AI_SYSTEM_INSTRUCTION.length > 100);
-    assert.ok(REA_AGENT_TOOL_DECLARATIONS.length >= 20);
+    assert.ok(MAX_AGENT_TOOL_ROUNDS >= 20);
+    assert.ok(REA_AGENT_TOOL_DECLARATIONS.length >= 30);
 
     const names = new Set<string>();
     const allowedPropTypes = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object']);
@@ -49,6 +52,52 @@ describe('REA AI Agent (Gemini 3.5 Flash-Lite)', () => {
         );
       }
     }
+
+    for (const requiredTool of [
+      'select_project',
+      'run_artifact_extraction',
+      'run_decompilation',
+      'sync_live_update_preview',
+      'run_rebuild_preflight',
+      'run_self_diagnostics',
+      'list_jobs_and_activity',
+    ]) {
+      assert.ok(names.has(requiredTool), `Missing autonomous tool: ${requiredTool}`);
+    }
+  });
+
+  it('prevents mid-turn screen redirects by returning shortcuts or deferred routes', async () => {
+    assert.match(REA_AI_SYSTEM_INSTRUCTION, /NEVER redirect the user away/i);
+
+    let immediateNavCalls = 0;
+    const baseCtx = {
+      projects: [],
+      selectedProjectId: null,
+      logs: [],
+      navigate: () => {
+        immediateNavCalls += 1;
+      },
+      selectProject: () => {},
+      recordActivity: () => {},
+      appendLog: () => null,
+      showSnackbar: () => {},
+    };
+
+    const suggestion = await executeReaTool(baseCtx, 'navigate_app_screen', { screen: 'diagnostics' });
+    assert.equal(suggestion.ok, true);
+    assert.equal(immediateNavCalls, 0);
+    assert.equal(suggestion.deferredRoute, undefined);
+    assert.equal(suggestion.mutated?.kind, 'NAVIGATE_SUGGESTION');
+    assert.deepEqual(suggestion.mutated?.route, { name: 'diagnostics' });
+
+    const explicit = await executeReaTool(baseCtx, 'navigate_app_screen', {
+      screen: 'settings',
+      openImmediately: true,
+    });
+    assert.equal(explicit.ok, true);
+    assert.equal(immediateNavCalls, 0);
+    assert.deepEqual(explicit.deferredRoute, { name: 'settings' });
+    assert.equal(explicit.mutated?.kind, 'NAVIGATE');
   });
 
   it('classifies edit tools, thinking levels, thought extraction, truncation, and redaction safely', () => {

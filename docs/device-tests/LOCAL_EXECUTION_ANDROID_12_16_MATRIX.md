@@ -1,13 +1,13 @@
 # Local Android Execution — Android 12–16 Physical-Device Test Matrix
 
-> **Current Status (`v1.85.0`, `versionCode: 97`):** All entries below remain **`NOT TESTED`** until executed on real physical Android hardware by the repository owner. Public production release remains **`NO-GO`** until every mandatory row passes. *(Batch 18 remote emulator retirement was executed on explicit owner direction prior to hardware verification.)*
+> **Current Status (`v1.86.0`, `versionCode: 98`):** All entries below remain **`NOT TESTED`** until executed on real physical Android hardware by the repository owner. Public production release remains **`NO-GO`** until every mandatory row passes. *(Batch 18 remote emulator retirement was executed on explicit owner direction prior to hardware verification.)*
 
 ## 1. Execution Record Header (Copy per Test Run)
 - **Tester / Date:** `TBD`
 - **Device Model / OEM:** `TBD`
 - **Android Version / API Level:** `TBD` (`12/API 31`, `13/API 33`, `14/API 34`, `15/API 35`, or `16/API 36`)
 - **ABI / RAM / Free Storage:** `TBD`
-- **REA `versionName` / `versionCode`:** `1.85.0` / `97`
+- **REA `versionName` / `versionCode`:** `1.86.0` / `98`
 - **Git Commit SHA:** `TBD`
 - **Signed APK SHA-256 / Signer SHA-256:** `TBD`
 - **Shizuku Version & Startup Backend:** `Not installed` / `ADB (UID 2000)` / `Root (UID 0)`

@@ -136,6 +136,7 @@ export interface RunAgentTurnResult {
   toolCalls: AiToolCallTrace[];
   nextSteps: unknown[];
   aborted?: boolean;
+  deferredRoute?: ReaToolExecutionResult['deferredRoute'];
 }
 
 async function callServerStep(
@@ -179,6 +180,10 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
   const allThoughts: string[] = [];
   const allToolCalls: AiToolCallTrace[] = [];
   let finalText = '';
+  let deferredRoute: ReaToolExecutionResult['deferredRoute'];
+  const activeProjectIdRef = params.toolContext.activeProjectIdRef ?? {
+    current: params.toolContext.selectedProjectId,
+  };
 
   for (let round = 0; round < MAX_AGENT_TOOL_ROUNDS; round += 1) {
     if (params.signal.aborted) {
@@ -262,7 +267,22 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
       }
 
       const started = performance.now();
-      const execResult = await executeReaTool(params.toolContext, call.name, callArgs);
+      const execResult = await executeReaTool(
+        {
+          ...params.toolContext,
+          activeProjectIdRef,
+          signal: params.signal,
+          onToolProgress: (statusText) => {
+            trace.summary = statusText;
+            params.onProgress({ thoughts: [...allThoughts], toolCalls: [...allToolCalls] });
+          },
+        },
+        call.name,
+        callArgs,
+      );
+      if (execResult.deferredRoute) {
+        deferredRoute = execResult.deferredRoute;
+      }
       trace.durationMs = Math.round(performance.now() - started);
       trace.status = execResult.ok ? 'done' : 'error';
       trace.summary = execResult.summary;
@@ -288,5 +308,6 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
     thoughts: allThoughts,
     toolCalls: allToolCalls,
     nextSteps: workingSteps,
+    deferredRoute,
   };
 }

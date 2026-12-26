@@ -1,19 +1,25 @@
-# REA v1.85.0 — Built-In Gemini 3.5 Flash-Lite AI Agent
+# REA v1.86.0 — Autonomous AI Agent Execution
 
-Adds a runnable authenticated isolated host rebuild server (`server/rebuild/hostServer.ts`), safe `execFile` Android build-tool probing (`toolchainRunner.ts`), a rootless Docker worker recipe (`Dockerfile`), an HTTPS/loopback debug self-test reload bridge (`debugSelfTestBridge.ts`), a live host health probe card inside Live Update, and a safe Shizuku UserService binder lifecycle host (`ReaShizukuUserServiceHost.kt`).
+Fixes the AI Agent redirecting users to other screens instead of executing tasks end-to-end inside the chat. Adds autonomous pipeline tools (`select_project`, `run_artifact_extraction`, `run_decompilation`, `sync_live_update_preview`, `run_rebuild_preflight`, `run_self_diagnostics`, `list_jobs_and_activity`), automatic on-demand extraction/decompilation inside read/analysis tools, and non-disruptive navigation shortcuts that never abort active turns.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.85.0`
-- **Version code:** `97`
-- **Release tag:** `v1.85.0`
+- **App version:** `1.86.0`
+- **Version code:** `98`
+- **Release tag:** `v1.86.0`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or run the web workstation locally.
 
-## What's New in v1.85.0
+## What's New in v1.86.0
 
+- **Autonomous End-to-End Task Execution:** Expanded the AI Agent from 24 to **31 live REA tools** with `select_project`, `run_artifact_extraction`, `run_decompilation`, `sync_live_update_preview`, `run_rebuild_preflight`, `run_self_diagnostics`, and `list_jobs_and_activity`.
+- **On-Demand Auto-Extraction & Decompilation:** Read, search, analysis, and edit tools now automatically extract and decompile imported APKs inside the AI turn instead of returning "Run Decompiler first" errors.
+- **No More Mid-Turn Redirects:** `navigate_app_screen` now attaches a non-disruptive **Open Screen** shortcut button by default so tasks finish completely in chat; explicit screen switches defer until after the reply finishes.
+- **Live Sub-Step Progress & Higher Tool Cap:** Shows real-time extraction/decompilation progress in tool cards and raises the multi-step tool limit from 12 to 20 rounds.
+
+### Previous (v1.85.0)
 - Replaced the bottom-right Settings tab with the new **AI** page powered by **Gemini 3.5 Flash-Lite** via a server-side Express proxy (`/api/ai/step`, `/api/ai/health`).
 - Connected **24 live REA tools** covering project overview, artifact browsing, class/code reading, indexed search, Manifest/XML/ARSC inspection, static call graph, security posture, permission analysis, packer detection, ELF parser, SQLite inspector, APK comparison, preview IR, diagnostics, navigation, and isolated working-copy editing (write, patch, restore).
 - Added optional **Approve Edits** vs **Auto-Apply** confirmation gate, reasoning-level toggle (`minimal`/`low`/`medium`/`high`), snippet/file attachment, collapsible live tool-call traces, and safe React Markdown rendering.

@@ -78,9 +78,11 @@ function saveMessages(messages: AiChatMessage[]): void {
 function ToolCallCard({
   trace,
   onOpenEditor,
+  onNavigateRoute,
 }: {
   trace: AiToolCallTrace;
   onOpenEditor?: (projectId: string, artifactId?: string) => void;
+  onNavigateRoute?: (route: NonNullable<AiToolCallTrace['mutated']>['route']) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -153,6 +155,17 @@ function ToolCallCard({
               <Code2 className="h-3 w-3" /> Open Editor
             </button>
           )}
+          {(trace.mutated?.kind === 'NAVIGATE_SUGGESTION' || trace.mutated?.kind === 'NAVIGATE') &&
+            trace.mutated.route &&
+            onNavigateRoute && (
+              <button
+                type="button"
+                onClick={() => onNavigateRoute(trace.mutated!.route)}
+                className="shrink-0 inline-flex items-center gap-1 text-[10px] font-semibold text-primary hover:underline capitalize"
+              >
+                Open {trace.mutated.screen?.replace(/_/g, ' ') || 'Screen'}
+              </button>
+            )}
         </div>
       )}
 
@@ -189,6 +202,11 @@ export function AiScreen() {
     selectedProjectId,
     selectedProject,
     selectProject,
+    upsertProject,
+    jobs,
+    recordJob,
+    activity,
+    settings,
     logs,
     navigate,
     recordActivity,
@@ -323,9 +341,15 @@ export function AiScreen() {
         toolContext: {
           projects,
           selectedProjectId,
+          activeProjectIdRef: { current: selectedProjectId },
           logs,
+          jobs,
+          activity,
+          securityLimits: settings.securityLimits,
           navigate,
           selectProject,
+          upsertProject,
+          recordJob,
           recordActivity,
           appendLog,
           showSnackbar,
@@ -364,6 +388,10 @@ export function AiScreen() {
             : m,
         ),
       );
+      if (!result.aborted && result.deferredRoute) {
+        const nextRoute = result.deferredRoute;
+        setTimeout(() => navigate(nextRoute), 50);
+      }
     } catch (err) {
       const msg =
         err instanceof Error && err.name === 'AbortError'
@@ -586,6 +614,9 @@ export function AiScreen() {
                           onOpenEditor={(projectId, artifactId) =>
                             navigate({ name: 'editor', projectId, initialArtifactId: artifactId })
                           }
+                          onNavigateRoute={(nextRoute) => {
+                            if (nextRoute) navigate(nextRoute);
+                          }}
                         />
                       ))}
                     </div>
