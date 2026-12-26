@@ -281,11 +281,20 @@ export function WorkspaceScreen() {
       onToggleExpand={() => setExecutionExpanded((v) => !v)}
     >
       {!selectedProject ? (
-        <FeatureUnavailableNotice
-          title="Execution Panel"
-          description="Runtime inspection and execution tracing require a selected project. No target process is attached or simulated."
-          icon={<Terminal className="h-4 w-4" />}
-        />
+        <div className="flex flex-col gap-2">
+          <FeatureUnavailableNotice
+            title="Execution Panel"
+            description="Runtime tracing requires a selected project. Local Execution can still be configured and checked directly."
+            icon={<Terminal className="h-4 w-4" />}
+          />
+          <button
+            type="button"
+            onClick={() => navigate({ name: 'local_execution' })}
+            className="w-full h-11 rounded-xl border border-primary/40 bg-surface text-xs font-semibold text-primary flex items-center justify-center gap-2 hover:bg-primary-container/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <Smartphone className="h-4 w-4" /> Open Local Execution
+          </button>
+        </div>
       ) : (
         <div className="flex flex-col gap-2">
           <div className="rounded-lg border border-info/40 bg-info-container p-2.5 flex flex-col gap-1">
@@ -303,6 +312,13 @@ export function WorkspaceScreen() {
             className="w-full h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-2 hover:opacity-90"
           >
             <Terminal className="h-4 w-4" /> Open Runtime Monitor
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate({ name: 'local_execution', projectId: selectedProject.id })}
+            className="w-full h-10 rounded-xl border border-primary/40 bg-surface text-xs font-semibold text-primary flex items-center justify-center gap-2 hover:bg-primary-container/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <Smartphone className="h-4 w-4" /> Open Local Execution
           </button>
         </div>
       )}

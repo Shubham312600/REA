@@ -301,10 +301,10 @@ describe('Dual Preview Batch 5: Actual Android Execution Fixes (C/D/E) & Safe La
     if (!res.ok) assert.equal(res.error.code, 'BRIDGE_UNAVAILABLE');
   });
 
-  it('verifies ReaPackageInstallerPlugin.kt safety invariants and plugin count stays strictly 6', () => {
+  it('verifies ReaPackageInstallerPlugin.kt safety invariants and plugin count stays strictly 8', () => {
     const pluginsDir = join(process.cwd(), 'native', 'android', 'plugins');
     const ktFiles = readdirSync(pluginsDir).filter((f) => f.endsWith('.kt'));
-    assert.equal(ktFiles.length, 6);
+    assert.equal(ktFiles.length, 8);
 
     const src = readFileSync(join(pluginsDir, 'ReaPackageInstallerPlugin.kt'), 'utf8');
     assert.match(src, /@PluginMethod\s+fun launchInstalledPackage\(/);
@@ -314,7 +314,7 @@ describe('Dual Preview Batch 5: Actual Android Execution Fixes (C/D/E) & Safe La
     assert.match(src, /NO_LAUNCHER_ACTIVITY/);
     assert.match(src, /does not prove app rendered correctly/i);
     assert.match(src, /put\("launchInstalledPackage"\)/);
-    assert.match(src, /put\("pluginVersion", "1\.4\.0"\)/);
+    assert.match(src, /put\("pluginVersion", "1\.5\.0"\)/);
 
     const executable = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
     assert.equal(/Runtime\.getRuntime\(\)\.exec/.test(executable), false);

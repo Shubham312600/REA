@@ -3,10 +3,12 @@ package com.aistudio.apkinspector.vkmqtr.plugins
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import android.provider.Settings
 import com.aistudio.apkinspector.vkmqtr.receivers.ReaPackageInstallerReceiver
 import com.getcapacitor.JSArray
@@ -18,16 +20,20 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.lang.ref.WeakReference
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.zip.ZipFile
 
 /**
- * User-confirmed Android PackageInstaller session plugin (single APK or split set).
+ * User-confirmed Android PackageInstaller session plugin (single APK, split set, .apks/.xapk).
  * Security invariants:
  * - Never executes shell commands (no `pm install`).
  * - Accepts only canonical files inside app-private `rea_workspace` (and project-scoped when projectId provided).
+ * - Rejects duplicate paths, path traversal, oversized/zip-bomb archives, and >64 splits.
+ * - Verifies cross-split packageName, versionCode, and full sorted multi-signer SHA-256 sets before session creation.
  * - Optionally verifies staged file SHA-256 against caller-supplied expected digest before writing session.
  * - Distinguishes `SUBMITTED_PENDING_USER` from `CONFIRMED_INSTALLED` via PackageManager.
  */
@@ -35,6 +41,24 @@ import java.util.concurrent.Executors
 class ReaPackageInstallerPlugin : Plugin() {
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    private data class SplitApkMeta(
+        val relativePath: String,
+        val file: File,
+        val packageName: String,
+        val versionCode: Long,
+        val versionName: String?,
+        val signingCertSha256s: List<String>,
+        val hasMultipleSigners: Boolean,
+    )
+
+    private data class SplitCoherenceOutcome(
+        val coherent: Boolean,
+        val reasonCode: String,
+        val safeMessage: String,
+        val base: SplitApkMeta?,
+        val splits: List<SplitApkMeta>,
+    )
 
     private fun recordDiagnostic(
         operation: String,
@@ -59,12 +83,24 @@ class ReaPackageInstallerPlugin : Plugin() {
     }
 
     private fun isSafeId(value: String): Boolean =
-        value.isNotEmpty() && Regex("^[A-Za-z0-9._-]+$").matches(value)
+        value.isNotEmpty() && SAFE_ID_RE.matches(value)
 
-    private fun resolveWorkspaceApk(relativePath: String, projectId: String?): File? {
-        if (relativePath.isBlank() || relativePath.startsWith("/") || relativePath.contains("\\")) return null
-        val segments = relativePath.split('/').filter { it.isNotEmpty() }
-        if (segments.isEmpty() || segments.any { it == "." || it == ".." }) return null
+    private fun isSafeRelativeEntryPath(entryName: String): Boolean {
+        if (entryName.isBlank() || entryName.startsWith("/") || entryName.contains("\\") || entryName.contains('\u0000')) {
+            return false
+        }
+        val segments = entryName.split('/')
+        if (segments.any { it.isEmpty() || it == "." || it == ".." }) return false
+        return true
+    }
+
+    private fun resolveWorkspaceFile(
+        relativePath: String,
+        projectId: String?,
+        allowedExtensions: Set<String>,
+    ): File? {
+        if (!isSafeRelativeEntryPath(relativePath)) return null
+        val segments = relativePath.split('/')
         if (!projectId.isNullOrBlank()) {
             if (!isSafeId(projectId)) return null
             if (segments.size < 3 || segments[0] != "projects" || segments[1] != projectId) return null
@@ -72,9 +108,14 @@ class ReaPackageInstallerPlugin : Plugin() {
         val root = File(context.filesDir, "rea_workspace").canonicalFile
         val target = File(root, segments.joinToString(File.separator)).canonicalFile
         if (!target.path.startsWith(root.path + File.separator)) return null
-        if (!target.exists() || !target.isFile || !target.name.endsWith(".apk", ignoreCase = true)) return null
+        if (!target.exists() || !target.isFile) return null
+        val ext = target.extension.lowercase()
+        if (!allowedExtensions.contains(ext)) return null
         return target
     }
+
+    private fun resolveWorkspaceApk(relativePath: String, projectId: String?): File? =
+        resolveWorkspaceFile(relativePath, projectId, setOf("apk"))
 
     private fun computeFileSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -89,6 +130,154 @@ class ReaPackageInstallerPlugin : Plugin() {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    private fun extractAllCertSha256s(info: PackageInfo): Pair<List<String>, Boolean> {
+        val md = MessageDigest.getInstance("SHA-256")
+        val rawCerts: List<ByteArray>
+        val hasMultipleSigners: Boolean
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo ?: return Pair(emptyList(), false)
+            hasMultipleSigners = signingInfo.hasMultipleSigners()
+            val sigs = if (hasMultipleSigners) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+            rawCerts = sigs?.map { it.toByteArray() } ?: emptyList()
+        } else {
+            @Suppress("DEPRECATION")
+            val sigs = info.signatures
+            hasMultipleSigners = (sigs?.size ?: 0) > 1
+            rawCerts = sigs?.map { it.toByteArray() } ?: emptyList()
+        }
+        val digests = rawCerts
+            .map { bytes ->
+                md.reset()
+                md.digest(bytes).joinToString("") { "%02x".format(it) }
+            }
+            .distinct()
+            .sorted()
+        return Pair(digests, hasMultipleSigners)
+    }
+
+    private fun extractVersionCode(info: PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+
+    private fun inspectArchiveSplitSet(resolvedEntries: List<Pair<String, File>>): SplitCoherenceOutcome {
+        if (resolvedEntries.isEmpty()) {
+            return SplitCoherenceOutcome(
+                coherent = false,
+                reasonCode = "INVALID_INPUT",
+                safeMessage = "No APK entries were provided for split coherence check.",
+                base = null,
+                splits = emptyList(),
+            )
+        }
+        if (resolvedEntries.size > MAX_SPLIT_APK_COUNT) {
+            return SplitCoherenceOutcome(
+                coherent = false,
+                reasonCode = "SPLIT_APK_MISMATCH",
+                safeMessage = "Split count (${resolvedEntries.size}) exceeds safe maximum of $MAX_SPLIT_APK_COUNT.",
+                base = null,
+                splits = emptyList(),
+            )
+        }
+
+        val pm = context.packageManager
+        val sigFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+
+        val metas = mutableListOf<SplitApkMeta>()
+        for ((rel, file) in resolvedEntries) {
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(file.absolutePath, PackageManager.PackageInfoFlags.of(sigFlags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(file.absolutePath, sigFlags)
+            } ?: return SplitCoherenceOutcome(
+                coherent = false,
+                reasonCode = "INVALID_INPUT",
+                safeMessage = "Unable to parse APK metadata for $rel.",
+                base = null,
+                splits = metas,
+            )
+
+            val pkgName = archiveInfo.packageName?.trim().orEmpty()
+            if (!PACKAGE_NAME_RE.matches(pkgName)) {
+                return SplitCoherenceOutcome(
+                    coherent = false,
+                    reasonCode = "INVALID_PACKAGE_NAME",
+                    safeMessage = "Invalid package name declared in $rel.",
+                    base = null,
+                    splits = metas,
+                )
+            }
+            val (digests, multi) = extractAllCertSha256s(archiveInfo)
+            metas.add(
+                SplitApkMeta(
+                    relativePath = rel,
+                    file = file,
+                    packageName = pkgName,
+                    versionCode = extractVersionCode(archiveInfo),
+                    versionName = archiveInfo.versionName,
+                    signingCertSha256s = digests,
+                    hasMultipleSigners = multi,
+                ),
+            )
+        }
+
+        val base = metas.first()
+        for (meta in metas.drop(1)) {
+            if (meta.packageName != base.packageName) {
+                return SplitCoherenceOutcome(
+                    coherent = false,
+                    reasonCode = "SPLIT_APK_MISMATCH",
+                    safeMessage = "Split APKs declare conflicting package names (${base.packageName} vs ${meta.packageName}).",
+                    base = base,
+                    splits = metas,
+                )
+            }
+            if (meta.versionCode != base.versionCode) {
+                return SplitCoherenceOutcome(
+                    coherent = false,
+                    reasonCode = "SPLIT_APK_MISMATCH",
+                    safeMessage = "Split APKs declare conflicting version codes (${base.versionCode} vs ${meta.versionCode}).",
+                    base = base,
+                    splits = metas,
+                )
+            }
+            if (meta.signingCertSha256s != base.signingCertSha256s) {
+                return SplitCoherenceOutcome(
+                    coherent = false,
+                    reasonCode = "SPLIT_APK_MISMATCH",
+                    safeMessage = "Split APKs have mismatched signing certificate sets.",
+                    base = base,
+                    splits = metas,
+                )
+            }
+        }
+
+        return SplitCoherenceOutcome(
+            coherent = true,
+            reasonCode = "OK",
+            safeMessage = if (metas.size == 1) {
+                "Single APK metadata and signer digest verified."
+            } else {
+                "All ${metas.size} splits share matching package, versionCode, and signing certificate set."
+            },
+            base = base,
+            splits = metas,
+        )
+    }
+
     @PluginMethod
     fun checkInstallPermission(call: PluginCall) {
         val allowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -100,7 +289,7 @@ class ReaPackageInstallerPlugin : Plugin() {
             JSObject().apply {
                 put("canRequestPackageInstalls", allowed)
                 put("requiresSettingsIntent", !allowed)
-            }
+            },
         )
     }
 
@@ -117,6 +306,204 @@ class ReaPackageInstallerPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun stageSafeSplitArchive(call: PluginCall) {
+        val projectId = call.getString("projectId")?.trim().orEmpty()
+        val archiveRel = call.getString("archiveRelativePath")?.trim().orEmpty()
+        if (!isSafeId(projectId)) {
+            call.reject("A valid projectId is required for split archive staging.", "INVALID_INPUT")
+            return
+        }
+        val archiveFile = resolveWorkspaceFile(archiveRel, projectId, ALLOWED_ARCHIVE_EXTENSIONS)
+        if (archiveFile == null) {
+            call.reject("Archive path is invalid, out-of-scope, missing, or unsupported.", "INVALID_INPUT")
+            return
+        }
+
+        ioExecutor.execute {
+            val stem = archiveFile.nameWithoutExtension.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64).ifEmpty { "bundle" }
+            val workspaceRoot = File(context.filesDir, "rea_workspace").canonicalFile
+            val stageDir = File(workspaceRoot, "projects${File.separator}$projectId${File.separator}splits${File.separator}$stem").canonicalFile
+            if (!stageDir.path.startsWith(workspaceRoot.path + File.separator)) {
+                call.reject("Computed staging directory escaped app-private workspace.", "INVALID_INPUT")
+                return@execute
+            }
+
+            try {
+                if (stageDir.exists()) stageDir.deleteRecursively()
+                stageDir.mkdirs()
+
+                val stagedEntries = mutableListOf<Pair<String, File>>()
+                val seenNames = HashSet<String>()
+                var entryCount = 0
+                var totalBytes = 0L
+
+                ZipFile(archiveFile).use { zip ->
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        entryCount += 1
+                        if (entryCount > MAX_ARCHIVE_ENTRY_COUNT) {
+                            throw IllegalArgumentException("Archive exceeds safe entry count limit ($MAX_ARCHIVE_ENTRY_COUNT).")
+                        }
+                        if (entry.isDirectory) continue
+                        val name = entry.name
+                        if (!isSafeRelativeEntryPath(name)) {
+                            throw IllegalArgumentException("Rejected unsafe archive entry path.")
+                        }
+                        val lower = name.lowercase()
+                        if (!seenNames.add(lower)) {
+                            throw IllegalArgumentException("Rejected duplicate archive entry name.")
+                        }
+                        if (!lower.endsWith(".apk")) {
+                            continue
+                        }
+                        if (stagedEntries.size >= MAX_SPLIT_APK_COUNT) {
+                            throw IllegalArgumentException("Split APK count exceeds safe maximum ($MAX_SPLIT_APK_COUNT).")
+                        }
+
+                        val safeFlatName = name.substringAfterLast('/')
+                        val outFile = File(stageDir, safeFlatName).canonicalFile
+                        if (!outFile.path.startsWith(stageDir.path + File.separator) || outFile.exists()) {
+                            throw IllegalArgumentException("Rejected colliding or escaping APK output path.")
+                        }
+
+                        val compressed = entry.compressedSize.coerceAtLeast(1L)
+                        var entryBytes = 0L
+                        val buffer = ByteArray(64 * 1024)
+                        zip.getInputStream(entry).use { input ->
+                            FileOutputStream(outFile).use { output ->
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    entryBytes += read
+                                    totalBytes += read
+                                    if (entryBytes > MAX_SINGLE_SPLIT_BYTES || totalBytes > MAX_TOTAL_ARCHIVE_BYTES) {
+                                        throw IllegalArgumentException("Archive exceeds safe extracted size limit.")
+                                    }
+                                    if (entry.compressedSize > 0 && entryBytes > compressed * MAX_EXPANSION_RATIO) {
+                                        throw IllegalArgumentException("Archive entry exceeded safe expansion ratio.")
+                                    }
+                                    output.write(buffer, 0, read)
+                                }
+                            }
+                        }
+                        val relPath = "projects/$projectId/splits/$stem/$safeFlatName"
+                        stagedEntries.add(relPath to outFile)
+                    }
+                }
+
+                if (stagedEntries.isEmpty()) {
+                    stageDir.deleteRecursively()
+                    call.reject("Archive contains no extractable APK splits.", "SPLIT_FORMAT_UNSUPPORTED")
+                    return@execute
+                }
+
+                val coherence = inspectArchiveSplitSet(stagedEntries)
+                if (!coherence.coherent) {
+                    stageDir.deleteRecursively()
+                    call.reject(coherence.safeMessage, coherence.reasonCode)
+                    return@execute
+                }
+
+                val arr = JSArray().apply {
+                    stagedEntries.forEach { (rel, _) -> put(rel) }
+                }
+                val signers = JSArray().apply {
+                    coherence.base?.signingCertSha256s?.forEach { put(it) }
+                }
+                call.resolve(
+                    JSObject().apply {
+                        put("stagedRelativePaths", arr)
+                        put("splitCount", stagedEntries.size)
+                        put("totalBytes", totalBytes)
+                        put("packageName", coherence.base?.packageName)
+                        put("versionCode", coherence.base?.versionCode)
+                        put("versionName", coherence.base?.versionName ?: JSObject.NULL)
+                        put("signingCertSha256", coherence.base?.signingCertSha256s?.firstOrNull() ?: JSObject.NULL)
+                        put("signingCertSha256s", signers)
+                        put("hasMultipleSigners", coherence.base?.hasMultipleSigners ?: false)
+                        put("coherent", true)
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    },
+                )
+            } catch (err: Exception) {
+                stageDir.deleteRecursively()
+                call.reject("Split archive staging failed: ${err.message ?: err.javaClass.simpleName}", "INVALID_INPUT")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun inspectSplitSetCoherence(call: PluginCall) {
+        val pathsArr = call.getArray("apkRelativePaths")
+        if (pathsArr == null || pathsArr.length() == 0) {
+            call.reject("Provide at least one workspace APK path.", "INVALID_INPUT")
+            return
+        }
+        if (pathsArr.length() > MAX_SPLIT_APK_COUNT) {
+            call.reject("Split count exceeds safe maximum of $MAX_SPLIT_APK_COUNT.", "SPLIT_APK_MISMATCH")
+            return
+        }
+        val projectId = call.getString("projectId")?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedEntries = mutableListOf<Pair<String, File>>()
+        val seenRel = HashSet<String>()
+        val seenCanon = HashSet<String>()
+
+        for (i in 0 until pathsArr.length()) {
+            val rel = pathsArr.optString(i, "")
+            if (!seenRel.add(rel.lowercase())) {
+                call.reject("Duplicate split APK relative path at index $i.", "INVALID_INPUT")
+                return
+            }
+            val resolved = resolveWorkspaceApk(rel, projectId) ?: run {
+                call.reject("Rejected invalid, out-of-scope, or missing APK path at index $i.", "INVALID_INPUT")
+                return
+            }
+            if (!seenCanon.add(resolved.path)) {
+                call.reject("Duplicate canonical APK file at index $i.", "INVALID_INPUT")
+                return
+            }
+            resolvedEntries.add(rel to resolved)
+        }
+
+        ioExecutor.execute {
+            val outcome = inspectArchiveSplitSet(resolvedEntries)
+            val splitsJson = JSArray()
+            for (meta in outcome.splits) {
+                val sArr = JSArray().apply { meta.signingCertSha256s.forEach { put(it) } }
+                splitsJson.put(
+                    JSObject().apply {
+                        put("relativePath", meta.relativePath)
+                        put("packageName", meta.packageName)
+                        put("versionCode", meta.versionCode)
+                        put("versionName", meta.versionName ?: JSObject.NULL)
+                        put("signingCertSha256s", sArr)
+                        put("hasMultipleSigners", meta.hasMultipleSigners)
+                    },
+                )
+            }
+            val baseSigners = JSArray().apply {
+                outcome.base?.signingCertSha256s?.forEach { put(it) }
+            }
+            call.resolve(
+                JSObject().apply {
+                    put("coherent", outcome.coherent)
+                    put("reasonCode", outcome.reasonCode)
+                    put("safeMessage", outcome.safeMessage)
+                    put("splitCount", resolvedEntries.size)
+                    put("packageName", outcome.base?.packageName ?: JSObject.NULL)
+                    put("versionCode", outcome.base?.versionCode ?: JSObject.NULL)
+                    put("signingCertSha256", outcome.base?.signingCertSha256s?.firstOrNull() ?: JSObject.NULL)
+                    put("signingCertSha256s", baseSigners)
+                    put("hasMultipleSigners", outcome.base?.hasMultipleSigners ?: false)
+                    put("splits", splitsJson)
+                    put("evidenceType", "OBSERVED_DEVICE")
+                },
+            )
+        }
+    }
+
+    @PluginMethod
     fun commitWorkspaceInstallSession(call: PluginCall) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             call.reject("Unknown-sources install permission is not granted.", "PERMISSION_DENIED")
@@ -128,15 +515,29 @@ class ReaPackageInstallerPlugin : Plugin() {
             call.reject("Provide at least one validated workspace APK path.", "INVALID_INPUT")
             return
         }
+        if (pathsArr.length() > MAX_SPLIT_APK_COUNT) {
+            call.reject("Split count (${pathsArr.length()}) exceeds safe maximum of $MAX_SPLIT_APK_COUNT.", "SPLIT_APK_MISMATCH")
+            return
+        }
 
         val projectId = call.getString("projectId")?.trim()?.takeIf { it.isNotEmpty() }
         val expectedShaMap = call.getObject("expectedSha256s")
 
         val resolvedEntries = mutableListOf<Pair<String, File>>()
+        val seenRel = HashSet<String>()
+        val seenCanon = HashSet<String>()
         for (i in 0 until pathsArr.length()) {
             val rel = pathsArr.optString(i, "")
+            if (!seenRel.add(rel.lowercase())) {
+                call.reject("Rejected duplicate split APK path at index $i.", "INVALID_INPUT")
+                return
+            }
             val resolved = resolveWorkspaceApk(rel, projectId) ?: run {
                 call.reject("Rejected invalid, out-of-scope, or missing APK path at index $i.", "INVALID_INPUT")
+                return
+            }
+            if (!seenCanon.add(resolved.path)) {
+                call.reject("Rejected duplicate canonical APK file at index $i.", "INVALID_INPUT")
                 return
             }
             resolvedEntries.add(rel to resolved)
@@ -161,9 +562,37 @@ class ReaPackageInstallerPlugin : Plugin() {
                     }
                 }
 
-                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                // Enforce cross-split package, versionCode, and full multi-signer coherence before OS install.
+                val coherence = inspectArchiveSplitSet(resolvedEntries)
+                if (!coherence.coherent || coherence.base == null) {
+                    recordDiagnostic(
+                        operation = "commitWorkspaceInstallSession",
+                        statusCode = "REJECTED",
+                        reasonCode = coherence.reasonCode,
+                        safeMessage = coherence.safeMessage,
+                    )
+                    call.reject(coherence.safeMessage, coherence.reasonCode)
+                    return@execute
+                }
+
                 val totalSize = resolvedEntries.sumOf { it.second.length() }
+                if (totalSize <= 0L) {
+                    call.reject("Staged APK payload is empty.", "INVALID_INPUT")
+                    return@execute
+                }
+
+                val availBytes = StatFs(context.filesDir.absolutePath).availableBytes
+                if (availBytes < totalSize + MIN_INSTALL_RESERVE_BYTES) {
+                    call.reject(
+                        "Insufficient internal storage for PackageInstaller session.",
+                        "INSUFFICIENT_STORAGE",
+                    )
+                    return@execute
+                }
+
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
                 params.setSize(totalSize)
+                params.setAppPackageName(coherence.base.packageName)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
                 }
@@ -198,6 +627,9 @@ class ReaPackageInstallerPlugin : Plugin() {
                     session.commit(pending.intentSender)
                 }
 
+                val signers = JSArray().apply {
+                    coherence.base.signingCertSha256s.forEach { put(it) }
+                }
                 recordDiagnostic(
                     operation = "commitWorkspaceInstallSession",
                     statusCode = "SUBMITTED_PENDING_USER",
@@ -210,9 +642,13 @@ class ReaPackageInstallerPlugin : Plugin() {
                         put("sessionId", sessionId)
                         put("status", "SUBMITTED_PENDING_USER")
                         put("splitCount", resolvedEntries.size)
+                        put("packageName", coherence.base.packageName)
+                        put("versionCode", coherence.base.versionCode)
+                        put("signingCertSha256", coherence.base.signingCertSha256s.firstOrNull() ?: JSObject.NULL)
+                        put("signingCertSha256s", signers)
                         put("confirmedInstalled", false)
                         put("note", "Session committed to Android PackageInstaller. Confirm installation via PackageManager after user approval.")
-                    }
+                    },
                 )
             } catch (err: Exception) {
                 if (sessionId >= 0) {
@@ -255,7 +691,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                     put("isActive", activeInfo != null)
                     put("progress", activeInfo?.progress ?: 0f)
                     put("hasPendingConfirmationIntent", hasIntent)
-                }
+                },
             )
             return
         }
@@ -271,7 +707,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                 put("progress", activeInfo?.progress ?: 0f)
                 put("hasPendingConfirmationIntent", hasIntent || obj.optBoolean("hasPendingConfirmationIntent", false))
                 put("updatedAtMs", obj.optLong("updatedAtMs", 0L))
-            }
+            },
         )
     }
 
@@ -289,7 +725,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                     put("sessionId", sessionId)
                     put("launched", false)
                     put("reason", "Confirmation intent is no longer cached in memory.")
-                }
+                },
             )
             return
         }
@@ -305,7 +741,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                 JSObject().apply {
                     put("sessionId", sessionId)
                     put("launched", true)
-                }
+                },
             )
         } catch (err: Exception) {
             call.reject("Unable to launch Android confirmation dialog: ${err.javaClass.simpleName}", "LAUNCH_FAILED")
@@ -342,7 +778,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                         put("progress", info.progress)
                         put("active", info.isActive)
                         put("hasPendingConfirmationIntent", pendingConfirmIntents.containsKey(info.sessionId))
-                    }
+                    },
                 )
             }
         } catch (_: Exception) {
@@ -354,7 +790,7 @@ class ReaPackageInstallerPlugin : Plugin() {
     @PluginMethod
     fun verifyInstalledPackage(call: PluginCall) {
         val packageName = call.getString("packageName")?.trim() ?: ""
-        if (packageName.isEmpty() || !Regex("^[A-Za-z0-9._]+$").matches(packageName)) {
+        if (!PACKAGE_NAME_RE.matches(packageName)) {
             call.reject("Invalid Android package name.", "INVALID_INPUT")
             return
         }
@@ -372,13 +808,9 @@ class ReaPackageInstallerPlugin : Plugin() {
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(packageName, flags)
             }
-            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                info.longVersionCode
-            } else {
-                @Suppress("DEPRECATION")
-                info.versionCode.toLong()
-            }
-            val certSha256 = extractFirstCertSha256(info)
+            val versionCode = extractVersionCode(info)
+            val (certSha256s, hasMultipleSigners) = extractAllCertSha256s(info)
+            val certArray = JSArray().apply { certSha256s.forEach { put(it) } }
 
             call.resolve(
                 JSObject().apply {
@@ -386,9 +818,11 @@ class ReaPackageInstallerPlugin : Plugin() {
                     put("packageName", info.packageName)
                     put("versionName", info.versionName ?: "unknown")
                     put("versionCode", versionCode)
-                    put("signingCertSha256", certSha256)
+                    put("signingCertSha256", certSha256s.firstOrNull() ?: JSObject.NULL)
+                    put("signingCertSha256s", certArray)
+                    put("hasMultipleSigners", hasMultipleSigners)
                     put("evidenceType", "OBSERVED_DEVICE")
-                }
+                },
             )
         } catch (_: PackageManager.NameNotFoundException) {
             call.resolve(
@@ -396,7 +830,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                     put("installed", false)
                     put("packageName", packageName)
                     put("evidenceType", "OBSERVED_DEVICE")
-                }
+                },
             )
         }
     }
@@ -404,8 +838,7 @@ class ReaPackageInstallerPlugin : Plugin() {
     @PluginMethod
     fun launchInstalledPackage(call: PluginCall) {
         val packageName = call.getString("packageName")?.trim() ?: ""
-        val validPackageRegex = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
-        if (!validPackageRegex.matches(packageName)) {
+        if (!PACKAGE_NAME_RE.matches(packageName)) {
             recordDiagnostic("launchInstalledPackage", "REJECTED", "INVALID_INPUT", "Invalid Android package name.")
             call.reject("Invalid Android package name.", "INVALID_INPUT")
             return
@@ -433,7 +866,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                         put("reasonCode", "APP_DISABLED")
                         put("note", "Package is installed but currently disabled by the user or device policy.")
                         put("evidenceType", "OBSERVED_DEVICE")
-                    }
+                    },
                 )
                 return
             }
@@ -461,7 +894,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                             put("reasonCode", "ACTIVITY_NOT_FOUND")
                             put("note", "Requested activity does not exist in this installed package.")
                             put("evidenceType", "OBSERVED_DEVICE")
-                        }
+                        },
                     )
                     return
                 }
@@ -474,7 +907,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                             put("reasonCode", "ACTIVITY_NOT_EXPORTED")
                             put("note", "Only exported, enabled activities may be launched directly.")
                             put("evidenceType", "OBSERVED_DEVICE")
-                        }
+                        },
                     )
                     return
                 }
@@ -493,7 +926,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                             put("reasonCode", "NO_LAUNCHER_ACTIVITY")
                             put("note", "Package is installed but declares no launchable main activity.")
                             put("evidenceType", "OBSERVED_DEVICE")
-                        }
+                        },
                     )
                     return
                 }
@@ -516,7 +949,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                     put("componentName", componentName)
                     put("evidenceType", "OBSERVED_DEVICE")
                     put("note", "Launch requested via PackageManager; does not prove app rendered correctly.")
-                }
+                },
             )
         } catch (_: PackageManager.NameNotFoundException) {
             recordDiagnostic("launchInstalledPackage", "BLOCKED", "PACKAGE_NOT_FOUND", "Package not installed or hidden by visibility rules.")
@@ -527,7 +960,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                     put("reasonCode", "PACKAGE_NOT_FOUND")
                     put("note", "Package is not installed or is hidden by Android package visibility rules.")
                     put("evidenceType", "OBSERVED_DEVICE")
-                }
+                },
             )
         } catch (err: SecurityException) {
             recordDiagnostic("launchInstalledPackage", "FAILED", "PERMISSION_DENIED", "Android denied launching package: ${err.javaClass.simpleName}")
@@ -556,18 +989,21 @@ class ReaPackageInstallerPlugin : Plugin() {
         call.resolve(
             JSObject().apply {
                 put("pluginId", "ReaPackageInstaller")
-                put("pluginVersion", "1.4.0")
+                put("pluginVersion", "1.5.0")
                 put("contractVersion", 1)
                 put("androidApiLevel", Build.VERSION.SDK_INT)
                 put("packageInstallerAvailable", installerAvailable)
                 put("canRequestPackageInstalls", canInstall)
                 put("canInstallApk", installerAvailable && canInstall)
                 put("canInstallSplitSet", installerAvailable && canInstall)
+                put("canExtractSplitArchive", true)
+                put("supportsMultiSignerVerification", true)
+                put("maxSplitApkCount", MAX_SPLIT_APK_COUNT)
                 put("canLaunchInstalledPackage", true)
                 put("canObserveInstallStatus", installerAvailable)
                 put("canCaptureScreen", false)
                 put("evidenceType", "OBSERVED_DEVICE")
-            }
+            },
         )
     }
 
@@ -579,7 +1015,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                 JSObject().apply {
                     put("hasDiagnostic", false)
                     put("evidenceType", "OBSERVED_DEVICE")
-                }
+                },
             )
             return
         }
@@ -593,27 +1029,8 @@ class ReaPackageInstallerPlugin : Plugin() {
                 if (diag.sessionId != null) put("sessionId", diag.sessionId)
                 put("timestampMs", diag.timestampMs)
                 put("evidenceType", "OBSERVED_DEVICE")
-            }
+            },
         )
-    }
-
-    private fun extractFirstCertSha256(info: android.content.pm.PackageInfo): String? {
-        val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val signingInfo = info.signingInfo ?: return null
-            val sigs = if (signingInfo.hasMultipleSigners()) {
-                signingInfo.apkContentsSigners
-            } else {
-                signingInfo.signingCertificateHistory
-            }
-            sigs?.firstOrNull()?.toByteArray()
-        } else {
-            @Suppress("DEPRECATION")
-            info.signatures?.firstOrNull()?.toByteArray()
-        } ?: return null
-
-        return MessageDigest.getInstance("SHA-256")
-            .digest(sigBytes)
-            .joinToString("") { "%02x".format(it) }
     }
 
     @PluginMethod
@@ -637,6 +1054,8 @@ class ReaPackageInstallerPlugin : Plugin() {
             val supported = JSArray().apply {
                 put("checkInstallPermission")
                 put("openUnknownSourcesSettings")
+                put("stageSafeSplitArchive")
+                put("inspectSplitSetCoherence")
                 put("commitWorkspaceInstallSession")
                 put("getInstallSessionStatus")
                 put("launchPendingConfirmation")
@@ -651,7 +1070,7 @@ class ReaPackageInstallerPlugin : Plugin() {
             call.resolve(
                 JSObject().apply {
                     put("pluginId", "ReaPackageInstaller")
-                    put("pluginVersion", "1.4.0")
+                    put("pluginVersion", "1.5.0")
                     put("contractVersion", 1)
                     put("state", state)
                     if (!installerAvailable) {
@@ -665,11 +1084,11 @@ class ReaPackageInstallerPlugin : Plugin() {
                             "READY" -> "Android PackageInstaller is available and install permission is granted."
                             "PERMISSION_REQUIRED" -> "Unknown-sources install permission must be granted in Android settings before installing APKs."
                             else -> "Android PackageInstaller service is unavailable on this device."
-                        }
+                        },
                     )
                     put("supportedOperations", supported)
                     put("evidenceType", "OBSERVED_DEVICE")
-                }
+                },
             )
         } catch (err: Exception) {
             call.reject("ReaPackageInstaller health check failed: ${err.javaClass.simpleName}", "HEALTH_CHECK_FAILED")
@@ -702,6 +1121,16 @@ class ReaPackageInstallerPlugin : Plugin() {
     }
 
     companion object {
+        private val PACKAGE_NAME_RE = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+        private val SAFE_ID_RE = Regex("^[A-Za-z0-9._-]+$")
+        private const val MAX_SPLIT_APK_COUNT = 64
+        private const val MAX_ARCHIVE_ENTRY_COUNT = 128
+        private const val MAX_SINGLE_SPLIT_BYTES = 512L * 1024L * 1024L
+        private const val MAX_TOTAL_ARCHIVE_BYTES = 1536L * 1024L * 1024L
+        private const val MAX_EXPANSION_RATIO = 20L
+        private const val MIN_INSTALL_RESERVE_BYTES = 64L * 1024L * 1024L
+        private val ALLOWED_ARCHIVE_EXTENSIONS = setOf("apks", "xapk", "zip")
+
         private data class OperationDiagnosticRecord(
             val operation: String,
             val statusCode: String,

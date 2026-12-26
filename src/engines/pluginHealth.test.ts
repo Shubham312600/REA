@@ -136,7 +136,7 @@ describe('Phase 1 (P0-01): Independent Native Plugin Health & Capability Truth',
   it('verifies every Kotlin plugin implements read-only checkHealth and ReaCapabilities no longer hard-codes unprobed plugins', () => {
     const dir = join(process.cwd(), 'native', 'android', 'plugins');
     const files = readdirSync(dir).filter((f) => f.endsWith('.kt'));
-    assert.equal(files.length, 6);
+    assert.equal(files.length, 8);
 
     for (const file of files) {
       const content = readFileSync(join(dir, file), 'utf8');

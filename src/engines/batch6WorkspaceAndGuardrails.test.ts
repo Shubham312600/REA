@@ -158,7 +158,7 @@ describe('Batch 6: Resizable Split Workspace, Rebuild Guardrails & Installer Con
     assert.match(ktSrc, /ACTIVITY_NOT_FOUND/);
     assert.match(ktSrc, /put\("getCapabilities"\)/);
     assert.match(ktSrc, /put\("getLastOperationDiagnostics"\)/);
-    assert.match(ktSrc, /put\("pluginVersion", "1\.4\.0"\)/);
+    assert.match(ktSrc, /put\("pluginVersion", "1\.5\.0"\)/);
   });
 
   it('wires resizable split workspace in ReconstructedPreviewScreen and rebuild guardrails in ActualPreviewScreen', () => {

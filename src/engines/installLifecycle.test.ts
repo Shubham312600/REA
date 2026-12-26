@@ -377,7 +377,7 @@ describe('Phase 3 (P0-03): Android PackageInstaller Lifecycle', () => {
       mod.injectAndroidPlugins(tempRoot);
       const manifest2 = readFileSync(join(tempRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
 
-      assert.equal(first.copiedFiles.length, 6);
+      assert.equal(first.copiedFiles.length, 8);
       assert.deepEqual(first.copiedReceivers, ['ReaPackageInstallerReceiver.kt']);
       assert.equal(manifest1, manifest2);
       assert.match(manifest1, /android:name="\.receivers\.ReaPackageInstallerReceiver"/);

@@ -48,6 +48,7 @@ export type AppRoute =
   | { name: 'preview'; projectId: string; documentId?: string }
   | { name: 'actual_preview'; projectId: string }
   | { name: 'runtime_monitor'; projectId: string }
+  | { name: 'local_execution'; projectId?: string }
   | {
       name: 'call_graph';
       projectId: string;

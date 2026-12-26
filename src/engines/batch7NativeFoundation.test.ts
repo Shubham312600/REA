@@ -164,7 +164,7 @@ describe('Batch 7: Native Android Capacitor Foundation & CI Injection', () => {
         snapManifest,
       );
 
-      assert.equal(first.copiedFiles.length, 6);
+      assert.equal(first.copiedFiles.length, 8);
       assert.equal(first.javaVersion, '21');
       assert.match(snapRoot, /kotlin-gradle-plugin/);
       assert.match(snapApp, /apply plugin: 'kotlin-android'/);
@@ -244,7 +244,7 @@ describe('Batch 7: Native Android Capacitor Foundation & CI Injection', () => {
       assert.equal(readFileSync(join(tempRoot, 'android', 'build.gradle'), 'utf8'), snapRoot);
       assert.equal(readFileSync(join(tempRoot, 'android', 'app', 'build.gradle'), 'utf8'), snapApp);
 
-      assert.equal(first.copiedFiles.length, 6);
+      assert.equal(first.copiedFiles.length, 8);
       assert.equal(first.javaVersion, '21');
       assert.equal(snapRoot.includes('kotlin-gradle-plugin'), false);
       assert.equal(snapApp.includes('kotlin-android'), false);
@@ -342,7 +342,7 @@ describe('Batch 7: Native Android Capacitor Foundation & CI Injection', () => {
   it('enforces strict security hygiene across all Kotlin Capacitor plugin sources', () => {
     const dir = join(process.cwd(), 'native', 'android', 'plugins');
     const files = readdirSync(dir).filter((f) => f.endsWith('.kt'));
-    assert.equal(files.length, 6);
+    assert.equal(files.length, 8);
 
     const forbidden = [
       /Runtime\.getRuntime\(\)\.exec/,

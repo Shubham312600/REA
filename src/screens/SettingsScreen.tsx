@@ -12,6 +12,7 @@ import {
   Palette,
   Shield,
   ShieldCheck,
+  Smartphone,
   Sun,
   Terminal,
   Trash2,
@@ -27,6 +28,7 @@ import {
   SectionHeader,
   StatusChip,
 } from '../components/WorkstationUI';
+import { AdvancedAndroidAccessSection } from '../components/localExecution';
 
 const THEME_OPTIONS: {
   value: ThemeMode;
@@ -66,6 +68,7 @@ export function SettingsScreen() {
     logs,
     navigate,
     clearAllLocalData,
+    showSnackbar,
   } = useAppState();
 
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
@@ -287,6 +290,13 @@ export function SettingsScreen() {
             </div>
           </div>
         </div>
+
+        {/* Advanced Android Access */}
+        <SectionHeader title="Advanced Android Access" icon={<Smartphone className="h-4.5 w-4.5" />} />
+        <AdvancedAndroidAccessSection
+          onOpenLocalExecution={() => navigate({ name: 'local_execution' })}
+          onNotify={showSnackbar}
+        />
 
         {/* Privacy & Permissions Audit */}
         <SectionHeader title="Privacy & Permissions Audit" icon={<ShieldCheck className="h-4.5 w-4.5" />} />

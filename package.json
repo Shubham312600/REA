@@ -1,7 +1,7 @@
 {
   "name": "apk-inspector-studio",
   "private": true,
-  "version": "1.62.0",
+  "version": "1.78.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
@@ -9,7 +9,7 @@
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "npx --yes tsx --test src/engines/*.test.ts",
+    "test": "npx --yes tsx --test src/engines/*.test.ts src/features/localExecution/tests/*.test.ts",
     "check": "npm run typecheck && npm run test && npm run build",
     "android:init": "cap add android",
     "android:sync": "cap sync android",

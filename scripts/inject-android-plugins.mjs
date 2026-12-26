@@ -13,6 +13,22 @@ export const APP_PACKAGE = 'com.aistudio.apkinspector.vkmqtr';
 export const PLUGIN_PACKAGE = `${APP_PACKAGE}.plugins`;
 export const KOTLIN_VERSION = '2.1.20';
 
+/**
+ * Official RikkaApps/Shizuku-API Maven version (verify resolution in GitHub Actions CI).
+ * Can be overridden safely via REA_SHIZUKU_API_VERSION (strict semver only).
+ */
+export const DEFAULT_SHIZUKU_API_VERSION = '13.1.5';
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/;
+
+export function resolveShizukuApiVersion(override = process.env.REA_SHIZUKU_API_VERSION) {
+  if (!override || !String(override).trim()) return DEFAULT_SHIZUKU_API_VERSION;
+  const clean = String(override).trim();
+  if (!SEMVER_RE.test(clean)) {
+    throw new Error(`Invalid Shizuku API version "${clean}". Expected strict semver (e.g. 13.1.5).`);
+  }
+  return clean;
+}
+
 export const REA_PLUGIN_CLASSES = [
   'ReaCapabilitiesPlugin',
   'ReaDocumentPickerPlugin',
@@ -22,10 +38,27 @@ export const REA_PLUGIN_CLASSES = [
   'ReaDiagnosticsPlugin',
 ];
 
+export const OPTIONAL_LOCAL_EXECUTION_PLUGINS = [
+  'ReaShizukuPlugin',
+  'ReaScreenCapturePlugin',
+];
+
+export const FORBIDDEN_MANIFEST_PERMISSIONS = [
+  'android.permission.QUERY_ALL_PACKAGES',
+  'android.permission.READ_LOGS',
+  'android.permission.MANAGE_EXTERNAL_STORAGE',
+];
+
 const GRADLE_MARKER = '// REA_KOTLIN_PLUGINS_CONFIG';
+const SHIZUKU_DEPS_MARKER = '// REA_SHIZUKU_DEPENDENCIES';
 const REGISTER_MARKER = '// REA_NATIVE_PLUGIN_REGISTRATION';
 const MANIFEST_MARKER = '<!-- REA_LEAST_PRIVILEGE_DECLARATIONS -->';
 const RECEIVER_MARKER = '<!-- REA_INSTALL_STATUS_RECEIVER -->';
+const SHIZUKU_MANIFEST_MARKER = '<!-- REA_SHIZUKU_PROVIDER -->';
+const SHIZUKU_QUERY_MARKER = '<!-- REA_SHIZUKU_QUERY -->';
+const ACCESSIBILITY_MANIFEST_MARKER = '<!-- REA_ACCESSIBILITY_SERVICE -->';
+const CAPTURE_MANIFEST_MARKER = '<!-- REA_SCREEN_CAPTURE_SERVICE -->';
+const CAPTURE_PERMS_MARKER = '<!-- REA_SCREEN_CAPTURE_PERMISSIONS -->';
 
 export function detectJavaVersion(appGradleText, capacitorBuildGradleText = '') {
   const combined = `${appGradleText}\n${capacitorBuildGradleText}`;
@@ -178,11 +211,29 @@ android {
   return updated;
 }
 
-export function patchMainActivityJava(content) {
+export function patchAppShizukuDependencies(content, options = {}) {
+  const version = resolveShizukuApiVersion(options.shizukuApiVersion);
+  if (
+    content.includes(SHIZUKU_DEPS_MARKER) ||
+    content.includes('dev.rikka.shizuku:api')
+  ) {
+    return content;
+  }
+  const depsBlock = `
+${SHIZUKU_DEPS_MARKER}
+dependencies {
+    implementation "dev.rikka.shizuku:api:${version}"
+    implementation "dev.rikka.shizuku:provider:${version}"
+}
+`;
+  return `${content.trimEnd()}\n${depsBlock}`;
+}
+
+export function patchMainActivityJava(content, pluginClasses = REA_PLUGIN_CLASSES) {
   if (content.includes(REGISTER_MARKER)) {
     return content;
   }
-  const imports = REA_PLUGIN_CLASSES.map(
+  const imports = pluginClasses.map(
     (cls) => `import ${PLUGIN_PACKAGE}.${cls};`,
   ).join('\n');
 
@@ -193,7 +244,7 @@ export function patchMainActivityJava(content) {
   }
   updated = updated.replace(packagePattern, `$1\n${imports}\n`);
 
-  const registerCalls = REA_PLUGIN_CLASSES.map(
+  const registerCalls = pluginClasses.map(
     (cls) => `        registerPlugin(${cls}.class);`,
   ).join('\n');
 
@@ -216,11 +267,11 @@ export function patchMainActivityJava(content) {
   return updated;
 }
 
-export function patchMainActivityKotlin(content) {
+export function patchMainActivityKotlin(content, pluginClasses = REA_PLUGIN_CLASSES) {
   if (content.includes(REGISTER_MARKER)) {
     return content;
   }
-  const imports = REA_PLUGIN_CLASSES.map(
+  const imports = pluginClasses.map(
     (cls) => `import ${PLUGIN_PACKAGE}.${cls}`,
   ).join('\n');
 
@@ -231,7 +282,7 @@ export function patchMainActivityKotlin(content) {
   }
   updated = updated.replace(packagePattern, `$1\n${imports}\n`);
 
-  const registerCalls = REA_PLUGIN_CLASSES.map(
+  const registerCalls = pluginClasses.map(
     (cls) => `        registerPlugin(${cls}::class.java)`,
   ).join('\n');
 
@@ -253,8 +304,12 @@ export function patchMainActivityKotlin(content) {
   return updated;
 }
 
-export function patchAndroidManifest(content) {
+export function patchAndroidManifest(content, options = {}) {
+  const enableShizuku = Boolean(options.enableShizuku);
+  const enableAccessibility = Boolean(options.enableAccessibility);
+  const enableScreenCapture = Boolean(options.enableScreenCapture);
   let updated = content;
+
   if (!updated.includes(MANIFEST_MARKER)) {
     const appTagPattern = /(<application\b)/;
     if (!appTagPattern.test(updated)) {
@@ -281,23 +336,135 @@ export function patchAndroidManifest(content) {
     updated = updated.replace(appTagPattern, `${additions}\n\n    $1`);
   }
 
+  // Optional Shizuku package visibility query (avoids QUERY_ALL_PACKAGES on Android 11+)
+  if (
+    enableShizuku &&
+    !updated.includes(SHIZUKU_QUERY_MARKER) &&
+    !updated.includes('moe.shizuku.privileged.api')
+  ) {
+    if (updated.includes('</queries>')) {
+      updated = updated.replace(
+        /<\/queries>/,
+        `        ${SHIZUKU_QUERY_MARKER}\n        <package android:name="moe.shizuku.privileged.api" />\n    </queries>`,
+      );
+    }
+  }
+
+  // Optional MediaProjection foreground-service permissions (API 28–34+)
+  if (enableScreenCapture && !updated.includes(CAPTURE_PERMS_MARKER)) {
+    const permLines = [
+      `    ${CAPTURE_PERMS_MARKER}`,
+      updated.includes('android.permission.FOREGROUND_SERVICE"')
+        ? null
+        : `    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />`,
+      updated.includes('android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION')
+        ? null
+        : `    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    updated = updated.replace(/(<application\b)/, `${permLines}\n\n    $1`);
+  }
+
+  const appAdditions = [];
   if (!updated.includes(RECEIVER_MARKER) && !updated.includes('ReaPackageInstallerReceiver')) {
+    appAdditions.push(`        ${RECEIVER_MARKER}
+        <receiver
+            android:name=".receivers.ReaPackageInstallerReceiver"
+            android:exported="false" />`);
+  }
+
+  if (
+    enableShizuku &&
+    !updated.includes(SHIZUKU_MANIFEST_MARKER) &&
+    !updated.includes('rikka.shizuku.ShizukuProvider')
+  ) {
+    appAdditions.push(`        ${SHIZUKU_MANIFEST_MARKER}
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="\${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />`);
+  }
+
+  if (
+    enableAccessibility &&
+    !updated.includes(ACCESSIBILITY_MANIFEST_MARKER) &&
+    !updated.includes('ReaAccessibilityService')
+  ) {
+    appAdditions.push(`        ${ACCESSIBILITY_MANIFEST_MARKER}
+        <service
+            android:name=".services.ReaAccessibilityService"
+            android:exported="false"
+            android:label="REA Local UI Test Assistant"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/rea_accessibility_service_config" />
+        </service>`);
+  }
+
+  if (
+    enableScreenCapture &&
+    !updated.includes(CAPTURE_MANIFEST_MARKER) &&
+    !updated.includes('ReaScreenCaptureService')
+  ) {
+    appAdditions.push(`        ${CAPTURE_MANIFEST_MARKER}
+        <service
+            android:name=".services.ReaScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />`);
+  }
+
+  if (appAdditions.length > 0) {
     const appClosePattern = /(<\/application>)/;
     if (!appClosePattern.test(updated)) {
       throw new Error('Could not locate </application> closing tag in AndroidManifest.xml.');
     }
-    const receiverBlock = `        ${RECEIVER_MARKER}
-        <receiver
-            android:name=".receivers.ReaPackageInstallerReceiver"
-            android:exported="false" />
-    `;
-    updated = updated.replace(appClosePattern, `${receiverBlock}$1`);
+    updated = updated.replace(appClosePattern, `${appAdditions.join('\n')}\n    $1`);
   }
 
   return updated;
 }
 
-export function injectAndroidPlugins(repoRoot = process.cwd()) {
+/** Validates that a manifest contains zero forbidden permissions and safe component export flags. */
+export function validateInjectedManifestHygiene(manifestXml = '') {
+  const errors = [];
+  for (const perm of FORBIDDEN_MANIFEST_PERMISSIONS) {
+    if (manifestXml.includes(perm)) {
+      errors.push(`Forbidden broad permission found: ${perm}`);
+    }
+  }
+  if (manifestXml.includes('ReaAccessibilityService')) {
+    if (!manifestXml.includes('android.permission.BIND_ACCESSIBILITY_SERVICE')) {
+      errors.push('ReaAccessibilityService must require BIND_ACCESSIBILITY_SERVICE.');
+    }
+    if (/ReaAccessibilityService[\s\S]{0,160}android:exported="true"/.test(manifestXml)) {
+      errors.push('ReaAccessibilityService must set android:exported="false".');
+    }
+  }
+  if (manifestXml.includes('ReaScreenCaptureService')) {
+    if (!manifestXml.includes('android:foregroundServiceType="mediaProjection"')) {
+      errors.push('ReaScreenCaptureService must declare foregroundServiceType="mediaProjection".');
+    }
+    if (/ReaScreenCaptureService[\s\S]{0,160}android:exported="true"/.test(manifestXml)) {
+      errors.push('ReaScreenCaptureService must set android:exported="false".');
+    }
+  }
+  if (manifestXml.includes('rikka.shizuku.ShizukuProvider')) {
+    if (!manifestXml.includes('android.permission.INTERACT_ACROSS_USERS_FULL')) {
+      errors.push('ShizukuProvider must require INTERACT_ACROSS_USERS_FULL.');
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+export function injectAndroidPlugins(repoRoot = process.cwd(), options = {}) {
   const sourceDir = join(repoRoot, 'native', 'android', 'plugins');
   const androidDir = join(repoRoot, 'android');
   const appDir = join(androidDir, 'app');
@@ -321,6 +488,17 @@ export function injectAndroidPlugins(repoRoot = process.cwd()) {
     copyFileSync(join(sourceDir, file), join(destPluginsDir, file));
   }
 
+  // Build dynamic registration list: always include core 6 + any staged optional Local Execution plugins
+  const availableClassNames = new Set(pluginFiles.map((f) => f.replace(/\.kt$/, '')));
+  const registeredClasses = [...REA_PLUGIN_CLASSES];
+  for (const optCls of OPTIONAL_LOCAL_EXECUTION_PLUGINS) {
+    if (availableClassNames.has(optCls) && !registeredClasses.includes(optCls)) {
+      registeredClasses.push(optCls);
+    }
+  }
+  const hasShizukuPlugin =
+    Boolean(options.enableShizuku) || availableClassNames.has('ReaShizukuPlugin');
+
   // Optional non-exported native receivers (e.g. ReaPackageInstallerReceiver)
   const receiversSourceDir = join(repoRoot, 'native', 'android', 'receivers');
   const copiedReceivers = [];
@@ -335,6 +513,43 @@ export function injectAndroidPlugins(repoRoot = process.cwd()) {
       }
     }
   }
+
+  // Optional Local Execution native services (AccessibilityService, MediaProjection FGS)
+  const servicesSourceDir = join(repoRoot, 'native', 'android', 'services');
+  const copiedServices = [];
+  if (existsSync(servicesSourceDir)) {
+    const serviceFiles = readdirSync(servicesSourceDir).filter((name) => name.endsWith('.kt'));
+    if (serviceFiles.length > 0) {
+      const destServicesDir = join(appDir, 'src', 'main', 'java', packagePath, 'services');
+      mkdirSync(destServicesDir, { recursive: true });
+      for (const file of serviceFiles) {
+        copyFileSync(join(servicesSourceDir, file), join(destServicesDir, file));
+        copiedServices.push(file);
+      }
+    }
+  }
+
+  // Optional Android XML resources (e.g. rea_accessibility_service_config.xml)
+  const resXmlSourceDir = join(repoRoot, 'native', 'android', 'res', 'xml');
+  const copiedXmlResources = [];
+  if (existsSync(resXmlSourceDir)) {
+    const xmlFiles = readdirSync(resXmlSourceDir).filter((name) => name.endsWith('.xml'));
+    if (xmlFiles.length > 0) {
+      const destXmlDir = join(appDir, 'src', 'main', 'res', 'xml');
+      mkdirSync(destXmlDir, { recursive: true });
+      for (const file of xmlFiles) {
+        copyFileSync(join(resXmlSourceDir, file), join(destXmlDir, file));
+        copiedXmlResources.push(file);
+      }
+    }
+  }
+
+  const hasAccessibilityService =
+    Boolean(options.enableAccessibility) ||
+    copiedServices.includes('ReaAccessibilityService.kt');
+  const hasScreenCaptureService =
+    Boolean(options.enableScreenCapture) ||
+    copiedServices.includes('ReaScreenCaptureService.kt');
 
   // Root & app Gradle configuration for Kotlin plugins
   const rootGradlePath = join(androidDir, 'build.gradle');
@@ -372,7 +587,12 @@ export function injectAndroidPlugins(repoRoot = process.cwd()) {
     : '';
   const javaVersion = detectJavaVersion(appGradle, capGradle);
   const compileSdkVersion = detectCompileSdkVersion(variablesGradle, appGradle, capLibGradle);
-  const patchedAppGradle = patchAppBuildGradle(appGradle, javaVersion, { agpMajor, compileSdkVersion });
+  let patchedAppGradle = patchAppBuildGradle(appGradle, javaVersion, { agpMajor, compileSdkVersion });
+  if (hasShizukuPlugin) {
+    patchedAppGradle = patchAppShizukuDependencies(patchedAppGradle, {
+      shizukuApiVersion: options.shizukuApiVersion,
+    });
+  }
   if (agpMajor >= 9 && !hasExplicitNumericCompileSdk(patchedAppGradle)) {
     throw new Error(
       'android/app/build.gradle is still missing an explicit numeric compileSdk for AGP 9+. Check android/variables.gradle.',
@@ -385,25 +605,40 @@ export function injectAndroidPlugins(repoRoot = process.cwd()) {
   const mainKtPath = join(appDir, 'src', 'main', 'java', packagePath, 'MainActivity.kt');
   if (existsSync(mainJavaPath)) {
     const content = readFileSync(mainJavaPath, 'utf8');
-    writeFileSync(mainJavaPath, patchMainActivityJava(content));
+    writeFileSync(mainJavaPath, patchMainActivityJava(content, registeredClasses));
   } else if (existsSync(mainKtPath)) {
     const content = readFileSync(mainKtPath, 'utf8');
-    writeFileSync(mainKtPath, patchMainActivityKotlin(content));
+    writeFileSync(mainKtPath, patchMainActivityKotlin(content, registeredClasses));
   } else {
     throw new Error(`Could not locate MainActivity.java or MainActivity.kt under ${packagePath}.`);
   }
 
-  // Least-privilege manifest declarations (no QUERY_ALL_PACKAGES, no MANAGE_EXTERNAL_STORAGE)
+  // Least-privilege manifest declarations (no QUERY_ALL_PACKAGES, no READ_LOGS, no MANAGE_EXTERNAL_STORAGE)
   const manifestPath = join(appDir, 'src', 'main', 'AndroidManifest.xml');
   if (!existsSync(manifestPath)) {
     throw new Error('Could not locate android/app/src/main/AndroidManifest.xml.');
   }
   const manifest = readFileSync(manifestPath, 'utf8');
-  writeFileSync(manifestPath, patchAndroidManifest(manifest));
+  const patchedManifest = patchAndroidManifest(manifest, {
+    enableShizuku: hasShizukuPlugin,
+    enableAccessibility: hasAccessibilityService,
+    enableScreenCapture: hasScreenCaptureService,
+  });
+  const hygiene = validateInjectedManifestHygiene(patchedManifest);
+  if (!hygiene.valid) {
+    throw new Error(`Manifest hygiene validation failed: ${hygiene.errors.join(' | ')}`);
+  }
+  writeFileSync(manifestPath, patchedManifest);
 
   return {
     copiedFiles: pluginFiles.sort(),
     copiedReceivers: copiedReceivers.sort(),
+    copiedServices: copiedServices.sort(),
+    copiedXmlResources: copiedXmlResources.sort(),
+    registeredClasses,
+    shizukuEnabled: hasShizukuPlugin,
+    accessibilityEnabled: hasAccessibilityService,
+    screenCaptureEnabled: hasScreenCaptureService,
     javaVersion,
     destPluginsDir,
   };
@@ -412,6 +647,6 @@ export function injectAndroidPlugins(repoRoot = process.cwd()) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const result = injectAndroidPlugins(process.cwd());
   console.log(
-    `Injected ${result.copiedFiles.length} native Kotlin Capacitor plugins (jvmTarget=${result.javaVersion}): ${result.copiedFiles.join(', ')}`,
+    `Injected ${result.copiedFiles.length} native Kotlin Capacitor plugins (jvmTarget=${result.javaVersion}, shizuku=${result.shizukuEnabled}, accessibility=${result.accessibilityEnabled}, capture=${result.screenCaptureEnabled}): ${result.copiedFiles.join(', ')}`,
   );
 }

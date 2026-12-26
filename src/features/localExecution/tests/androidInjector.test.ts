@@ -1,0 +1,205 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+interface InjectorModule {
+  DEFAULT_SHIZUKU_API_VERSION: string;
+  resolveShizukuApiVersion: (override?: string) => string;
+  patchAppShizukuDependencies: (content: string, options?: { shizukuApiVersion?: string }) => string;
+  validateInjectedManifestHygiene: (manifestXml: string) => { valid: boolean; errors: string[] };
+  injectAndroidPlugins: (
+    repoRoot: string,
+    options?: {
+      enableShizuku?: boolean;
+      enableAccessibility?: boolean;
+      enableScreenCapture?: boolean;
+      shizukuApiVersion?: string;
+    },
+  ) => {
+    copiedFiles: string[];
+    copiedReceivers: string[];
+    copiedServices: string[];
+    copiedXmlResources: string[];
+    registeredClasses: string[];
+    shizukuEnabled: boolean;
+    accessibilityEnabled: boolean;
+    screenCaptureEnabled: boolean;
+    javaVersion: string;
+  };
+}
+
+const PKG_REL = join('android', 'app', 'src', 'main', 'java', 'com', 'aistudio', 'apkinspector', 'vkmqtr');
+
+function createSyntheticAndroidProject(tempRoot: string, options: { mainKt?: boolean; includeLocalExecution?: boolean } = {}) {
+  const realPluginsDir = join(process.cwd(), 'native', 'android', 'plugins');
+  const tempPluginsSrc = join(tempRoot, 'native', 'android', 'plugins');
+  mkdirSync(tempPluginsSrc, { recursive: true });
+  for (const file of readdirSync(realPluginsDir)) {
+    if (!options.includeLocalExecution && (file === 'ReaShizukuPlugin.kt' || file === 'ReaScreenCapturePlugin.kt')) {
+      continue;
+    }
+    writeFileSync(join(tempPluginsSrc, file), readFileSync(join(realPluginsDir, file), 'utf8'));
+  }
+
+  const realReceiversDir = join(process.cwd(), 'native', 'android', 'receivers');
+  if (existsSync(realReceiversDir)) {
+    const tempReceiversSrc = join(tempRoot, 'native', 'android', 'receivers');
+    mkdirSync(tempReceiversSrc, { recursive: true });
+    for (const file of readdirSync(realReceiversDir)) {
+      writeFileSync(join(tempReceiversSrc, file), readFileSync(join(realReceiversDir, file), 'utf8'));
+    }
+  }
+
+  if (options.includeLocalExecution) {
+    writeFileSync(join(tempPluginsSrc, 'ReaShizukuPlugin.kt'), 'class ReaShizukuPlugin {}');
+    writeFileSync(join(tempPluginsSrc, 'ReaScreenCapturePlugin.kt'), 'class ReaScreenCapturePlugin {}');
+
+    const svcDir = join(tempRoot, 'native', 'android', 'services');
+    mkdirSync(svcDir, { recursive: true });
+    writeFileSync(join(svcDir, 'ReaAccessibilityService.kt'), 'class ReaAccessibilityService {}');
+    writeFileSync(join(svcDir, 'ReaScreenCaptureService.kt'), 'class ReaScreenCaptureService {}');
+
+    const xmlDir = join(tempRoot, 'native', 'android', 'res', 'xml');
+    mkdirSync(xmlDir, { recursive: true });
+    writeFileSync(
+      join(xmlDir, 'rea_accessibility_service_config.xml'),
+      '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android" />',
+    );
+  }
+
+  const pkgDir = join(tempRoot, PKG_REL);
+  mkdirSync(pkgDir, { recursive: true });
+  writeFileSync(
+    join(tempRoot, 'android', 'build.gradle'),
+    `buildscript {\n    dependencies {\n        classpath 'com.android.tools.build:gradle:9.0.0'\n    }\n}\n`,
+  );
+  writeFileSync(
+    join(tempRoot, 'android', 'variables.gradle'),
+    `ext {\n    compileSdkVersion = 35\n}\n`,
+  );
+  writeFileSync(
+    join(tempRoot, 'android', 'app', 'build.gradle'),
+    `apply plugin: 'com.android.application'\nandroid {\n    compileSdk = rootProject.ext.compileSdkVersion\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_21\n        targetCompatibility JavaVersion.VERSION_21\n    }\n}\n`,
+  );
+  if (options.mainKt) {
+    writeFileSync(
+      join(pkgDir, 'MainActivity.kt'),
+      `package com.aistudio.apkinspector.vkmqtr\n\nimport com.getcapacitor.BridgeActivity\n\nclass MainActivity : BridgeActivity() {}\n`,
+    );
+  } else {
+    writeFileSync(
+      join(pkgDir, 'MainActivity.java'),
+      `package com.aistudio.apkinspector.vkmqtr;\n\nimport com.getcapacitor.BridgeActivity;\n\npublic class MainActivity extends BridgeActivity {}\n`,
+    );
+  }
+  writeFileSync(
+    join(tempRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
+    `<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <application android:label="REA">\n    </application>\n</manifest>\n`,
+  );
+  return pkgDir;
+}
+
+describe('Local Execution Batch 7: Reproducible Android Plugin Injector Upgrade', () => {
+  it('stays clean and idempotent with the existing 6 plugins (no unused Shizuku/FGS bloat)', async () => {
+    const mod = (await import('../../../../scripts/inject-android-plugins.mjs')) as InjectorModule;
+    const tempRoot = mkdtempSync(join(tmpdir(), 'rea-batch7-base-'));
+    try {
+      const pkgDir = createSyntheticAndroidProject(tempRoot);
+      const first = mod.injectAndroidPlugins(tempRoot);
+      assert.equal(first.copiedFiles.length, 6);
+      assert.equal(first.registeredClasses.length, 6);
+      assert.equal(first.shizukuEnabled, false);
+      assert.equal(first.accessibilityEnabled, false);
+      assert.equal(first.screenCaptureEnabled, false);
+
+      const snapGradle = readFileSync(join(tempRoot, 'android', 'app', 'build.gradle'), 'utf8');
+      const snapManifest = readFileSync(join(tempRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
+      const snapMain = readFileSync(join(pkgDir, 'MainActivity.java'), 'utf8');
+      assert.equal(snapGradle.includes('dev.rikka.shizuku'), false);
+      assert.equal(snapManifest.includes('ShizukuProvider'), false);
+      assert.equal(snapManifest.includes('ReaAccessibilityService'), false);
+
+      // Re-run must be byte-for-byte identical
+      mod.injectAndroidPlugins(tempRoot);
+      assert.equal(readFileSync(join(tempRoot, 'android', 'app', 'build.gradle'), 'utf8'), snapGradle);
+      assert.equal(readFileSync(join(tempRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8'), snapManifest);
+      assert.equal(readFileSync(join(pkgDir, 'MainActivity.java'), 'utf8'), snapMain);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('copies optional plugins, services, XML resources, and patches Gradle + Kotlin MainActivity idempotently', async () => {
+    const mod = (await import('../../../../scripts/inject-android-plugins.mjs')) as InjectorModule;
+    const tempRoot = mkdtempSync(join(tmpdir(), 'rea-batch7-full-'));
+    try {
+      const pkgDir = createSyntheticAndroidProject(tempRoot, { mainKt: true, includeLocalExecution: true });
+      const first = mod.injectAndroidPlugins(tempRoot);
+      assert.equal(first.copiedFiles.length, 8);
+      assert.equal(first.registeredClasses.length, 8);
+      assert.equal(first.copiedServices.length, 2);
+      assert.equal(first.copiedXmlResources.length, 1);
+      assert.equal(first.shizukuEnabled, true);
+      assert.equal(first.accessibilityEnabled, true);
+      assert.equal(first.screenCaptureEnabled, true);
+
+      assert.ok(existsSync(join(pkgDir, 'services', 'ReaAccessibilityService.kt')));
+      assert.ok(existsSync(join(pkgDir, 'services', 'ReaScreenCaptureService.kt')));
+      assert.ok(existsSync(join(tempRoot, 'android', 'app', 'src', 'main', 'res', 'xml', 'rea_accessibility_service_config.xml')));
+
+      const snapGradle = readFileSync(join(tempRoot, 'android', 'app', 'build.gradle'), 'utf8');
+      const snapManifest = readFileSync(join(tempRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
+      const snapMain = readFileSync(join(pkgDir, 'MainActivity.kt'), 'utf8');
+
+      assert.match(snapGradle, /dev\.rikka\.shizuku:api:13\.1\.5/);
+      assert.match(snapGradle, /dev\.rikka\.shizuku:provider:13\.1\.5/);
+      assert.match(snapMain, /registerPlugin\(ReaShizukuPlugin::class\.java\)/);
+      assert.match(snapMain, /registerPlugin\(ReaScreenCapturePlugin::class\.java\)/);
+      assert.match(snapManifest, /moe\.shizuku\.privileged\.api/);
+      assert.match(snapManifest, /rikka\.shizuku\.ShizukuProvider/);
+      assert.match(snapManifest, /BIND_ACCESSIBILITY_SERVICE/);
+      assert.match(snapManifest, /foregroundServiceType="mediaProjection"/);
+      assert.equal(snapManifest.includes('QUERY_ALL_PACKAGES'), false);
+      assert.equal(snapManifest.includes('READ_LOGS'), false);
+      assert.equal(snapManifest.includes('MANAGE_EXTERNAL_STORAGE'), false);
+      assert.equal(mod.validateInjectedManifestHygiene(snapManifest).valid, true);
+
+      // Re-run must be byte-for-byte identical
+      mod.injectAndroidPlugins(tempRoot);
+      assert.equal(readFileSync(join(tempRoot, 'android', 'app', 'build.gradle'), 'utf8'), snapGradle);
+      assert.equal(readFileSync(join(tempRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8'), snapManifest);
+      assert.equal(readFileSync(join(pkgDir, 'MainActivity.kt'), 'utf8'), snapMain);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects malformed Shizuku version overrides and catches unsafe manifest permissions', async () => {
+    const mod = (await import('../../../../scripts/inject-android-plugins.mjs')) as InjectorModule;
+    assert.equal(mod.resolveShizukuApiVersion('13.1.5'), '13.1.5');
+    assert.throws(() => mod.resolveShizukuApiVersion('13.1.5"; exec "evil'));
+    assert.throws(() => mod.patchAppShizukuDependencies('', { shizukuApiVersion: 'not-semver' }));
+
+    const badPerm = mod.validateInjectedManifestHygiene(
+      '<uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />',
+    );
+    assert.equal(badPerm.valid, false);
+    assert.equal(badPerm.errors.length, 1);
+
+    const badService = mod.validateInjectedManifestHygiene(
+      '<service android:name=".services.ReaAccessibilityService" android:exported="true" />',
+    );
+    assert.equal(badService.valid, false);
+    assert.ok(badService.errors.length >= 2);
+  });
+});

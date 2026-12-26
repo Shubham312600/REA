@@ -61,6 +61,9 @@ const ApkCompareScreen = lazy(() =>
 const InstalledAppsScreen = lazy(() =>
   import('./screens/InstalledAppsScreen').then((m) => ({ default: m.InstalledAppsScreen })),
 );
+const LocalExecutionScreen = lazy(() =>
+  import('./screens/LocalExecutionScreen').then((m) => ({ default: m.LocalExecutionScreen })),
+);
 
 type TopLevelTab = 'home' | 'projects' | 'workspace' | 'history' | 'settings';
 
@@ -117,6 +120,8 @@ function renderRoute(route: AppRoute) {
       return <ActualPreviewScreen projectId={route.projectId} />;
     case 'runtime_monitor':
       return <RuntimeMonitorScreen projectId={route.projectId} />;
+    case 'local_execution':
+      return <LocalExecutionScreen projectId={route.projectId} />;
     case 'call_graph':
       return (
         <CallGraphScreen

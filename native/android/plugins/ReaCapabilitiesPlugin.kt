@@ -17,6 +17,21 @@ import com.getcapacitor.annotation.CapacitorPlugin
 @CapacitorPlugin(name = "ReaCapabilities")
 class ReaCapabilitiesPlugin : Plugin() {
 
+    private fun isPackageVisible(pkg: String): Boolean {
+        return try {
+            val pm = context.packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(pkg, 0)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     @PluginMethod
     fun getCapabilitySnapshot(call: PluginCall) {
         try {
@@ -60,12 +75,17 @@ class ReaCapabilitiesPlugin : Plugin() {
                 put("ReaPackageInstaller")
                 put("ReaInstalledApps")
                 put("ReaDiagnostics")
+                put("ReaShizuku")
+            }
+            val optionalLocalExecutionPlugins = JSArray().apply {
+                put("ReaShizuku")
+                put("ReaScreenCapture")
             }
 
             val result = JSObject().apply {
                 put("protocolVersion", 1)
                 put("pluginId", "ReaCapabilities")
-                put("pluginVersion", "1.1.0")
+                put("pluginVersion", "1.2.0")
                 put("activeEngine", "NATIVE_ANDROID_HOST")
                 put("platform", "android")
                 put("manufacturer", Build.MANUFACTURER)
@@ -81,6 +101,9 @@ class ReaCapabilitiesPlugin : Plugin() {
                 put("internalTotalBytes", totalBytes)
                 put("registeredPlugins", verifiedSelf)
                 put("expectedPlugins", expectedPlugins)
+                put("optionalLocalExecutionPlugins", optionalLocalExecutionPlugins)
+                put("shizukuAppInstalled", isPackageVisible(SHIZUKU_PACKAGE))
+                put("supportsLocalExecutionContracts", true)
                 put("rootRequired", false)
                 put("evidenceType", "OBSERVED_DEVICE")
             }
@@ -100,16 +123,20 @@ class ReaCapabilitiesPlugin : Plugin() {
             call.resolve(
                 JSObject().apply {
                     put("pluginId", "ReaCapabilities")
-                    put("pluginVersion", "1.1.0")
+                    put("pluginVersion", "1.2.0")
                     put("contractVersion", 1)
                     put("state", "READY")
                     put("safeMessage", "Host capability metadata plugin is callable. Other plugins are probed independently.")
                     put("supportedOperations", supported)
                     put("evidenceType", "OBSERVED_DEVICE")
-                }
+                },
             )
         } catch (err: Exception) {
             call.reject("ReaCapabilities health check failed: ${err.javaClass.simpleName}", "HEALTH_CHECK_FAILED")
         }
+    }
+
+    companion object {
+        private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
     }
 }
