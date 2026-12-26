@@ -1,22 +1,22 @@
-# REA v1.61.0 — Real ADB Adapter & Free Cloud ARM64 Setup (Live Emulator Batch 7)
+# REA v1.62.0 — Docker Startup Fix & Package Auto-Detection (Live Emulator Batch 8)
 
-Adds a real `execFile`-safe ADB backend adapter with live PNG frame streaming and threadtime logcat tailing, installs `android-tools` inside the gateway Dockerfile, adds an optional Caddy automatic HTTPS/WSS Compose profile, and ships a step-by-step free-tier Oracle Cloud Always Free ARM64 setup guide for solo zero-PC live emulator hosting.
+Fixes gateway container startup under `read_only: true` and Node 22 TypeScript module resolution, and adds post-install package name auto-detection for custom APK uploads.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.61.0`
-- **Version code:** `73`
-- **Release tag:** `v1.61.0`
+- **App version:** `1.62.0`
+- **Version code:** `74`
+- **Release tag:** `v1.62.0`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or run the web workstation locally.
 
-## What's New in v1.61.0 (Live Emulator Batch 7)
-- **Real ADB Backend Adapter (`server/emulator/adbAdapter.ts`):** Uses `execFile` and `spawn` with strict allowlisted argument arrays (zero shell invocation), validates `host:port` targets, sanitizes `input text`, installs APKs via self-cleaning temp files, launches packages, forwards taps/scrolls/buttons/rotation, tails `logcat -v threadtime`, captures PNG screenshots, and streams low-bandwidth `VIDEO_FRAME` payloads (default 350ms ≈ 3 FPS for free cloud CPU & mobile data).
-- **Gateway & Docker Wiring (`server/emulator/gatewayServer.ts`, `Dockerfile`, `docker-compose.yml`):** Auto-attaches the ADB adapter when `EMULATOR_ADB_ENABLE=true`, pushes live frames over the WS `stream` channel, installs `android-tools` while staying non-root, and adds an optional `tls` Caddy profile (`Caddyfile.example`).
-- **Free Cloud Setup Guide (`docs/FREE_CLOUD_EMULATOR_SETUP.md`):** Step-by-step guide for hosting Redroid natively on Oracle Cloud Always Free ARM64 with DuckDNS + Caddy HTTPS/WSS so solo users need zero PC/laptop running.
-- **Previously Included (`v1.60.0`–`v1.33.0`):** Hardening, audit & delivery report (`v1.60.0`); Auto-Install, Rebuild Hook & Capture (`v1.59.0`); Live Logcat & Crash Grouping (`v1.58.0`); Live Device Viewport & Input Controls (`v1.57.0`); Docker Compose & Gateway (`v1.56.0`); Live Emulator Contracts (`v1.55.0`); AGP 9 hardening (`v1.54.1`); Live Preview Repair Batches 1–7 (`v1.54.0`).
+## What's New in v1.62.0 (Live Emulator Batch 8)
+- **Gateway Dockerfile Startup Fix (`server/emulator/Dockerfile`):** Installs `tsx@4` globally alongside `android-tools` so extensionless relative TypeScript imports resolve cleanly on startup (`CMD ["tsx", "server/emulator/gatewayServer.ts"]`), while staying non-root (`USER node`).
+- **Writable `adb` Home Under `read_only: true` (`Dockerfile`, `docker-compose.yml`):** Sets `HOME=/tmp` and `ANDROID_USER_HOME=/tmp/.android` so `adb` stores its local key/socket cleanly inside the writable `/tmp` tmpfs.
+- **Package Auto-Detection (`server/emulator/adbAdapter.ts`):** Adds `detectInstalledPackageDiff` using `pm list packages -3` before and after `adb install` so custom APK uploads without a project hint launch automatically.
+- **Previously Included (`v1.61.0`–`v1.33.0`):** Real ADB adapter & Oracle Free ARM64 Caddy TLS guide (`v1.61.0`); hardening, audit & delivery report (`v1.60.0`); Auto-Install, Rebuild Hook & Capture (`v1.59.0`); Live Logcat & Crash Grouping (`v1.58.0`); Live Device Viewport & Input Controls (`v1.57.0`); Docker Compose & Gateway (`v1.56.0`); Live Emulator Contracts (`v1.55.0`); AGP 9 hardening (`v1.54.1`); Live Preview Repair Batches 1–7 (`v1.54.0`).
 
 ## Previously Included (Batches 0–7)
 - Offline-first static inspection (`.apk`/`.apks`/`.xapk`), ZIP integrity audit, binary XML/ARSC/DEX/Smali decoding, Code Explorer, Call Graph, Code Editor, Live Update planning, APK Compare & duplicate detection, ELF/Network/SQLite/SARIF 2.1.0 security tooling, Testing Lab (14 `TEST_FIXTURE` checks), crash diagnostics, code-split lazy loading, keyboard accessibility, and 6 staged native Kotlin Capacitor plugins with idempotent CI injection and TypeScript startup handshake.

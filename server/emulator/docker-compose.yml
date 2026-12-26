@@ -28,6 +28,8 @@ services:
       - "${EMULATOR_BIND_ADDR:-127.0.0.1}:${EMULATOR_PORT:-8787}:8787"
     environment:
       NODE_ENV: production
+      HOME: "/tmp"
+      ANDROID_USER_HOME: "/tmp/.android"
       EMULATOR_PORT: "8787"
       EMULATOR_HOST: "0.0.0.0"
       EMULATOR_BACKEND: "${EMULATOR_BACKEND:-redroid}"

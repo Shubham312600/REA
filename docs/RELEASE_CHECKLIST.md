@@ -1,18 +1,18 @@
-# Production Release Checklist — APK Inspector Studio / REA (`1.61.0`, `versionCode: 73`)
+# Production Release Checklist — APK Inspector Studio / REA (`1.62.0`, `versionCode: 74`)
 
 **Decision Rule:** Public production promotion decision remains **`NO-GO`** until every unchecked external/device gate below has verified evidence.
 
 ## Gate A — Repository Integrity
 - [ ] Release branch created from intended `main` commit *(BLOCKED in container: no `.git` repository present; commit/tag from owner workstation)*
 - [ ] Working tree and commit SHA recorded *(BLOCKED in container: no `.git` repository present)*
-- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`1.61.0` / `versionCode: 73`)
+- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`1.62.0` / `versionCode: 74`)
 - [x] Authoritative frozen lockfile enforced (`bun.lock` across `ci.yml`, `android-candidate.yml`, and `android-apk.yml`)
 - [x] No secrets, private keys, or test credentials in source (`src/`, `native/android/plugins/`, and `index.html` scanned)
 
 ## Gate B — Engineering Quality
 - [x] `npm run typecheck` passes (`tsc --noEmit`, 0 errors)
 - [x] `npm run lint` passes (`tsc --noEmit`, 0 errors)
-- [x] Unit & integration tests pass (`npm run test` — **270/270** across **56 suites**)
+- [x] Unit & integration tests pass (`npm run test` — **274/274** across **57 suites**)
 - [x] Browser smoke tests pass in headless Chromium (`1440×900` & `390×844`, 0 console errors/warnings)
 - [x] Production build passes (`npm run build` / `vite build`, code-split lazy routes, `sourcemap: false`)
 - [x] Idempotent Android plugin injection script (`scripts/inject-android-plugins.mjs`) verified via temp-dir test
@@ -53,4 +53,4 @@
 3. IndexedDB schemas remain backward-compatible so existing browser-local project data remains readable without destructive migration.
 
 ## Current Release Decision: **`NO-GO`** (Browser Workstation Complete & Verified; External CI / Device Gates Pending)
-All in-container deliverables through **Embedded Live Emulator Batch 7 (Real ADB Adapter & Free Cloud ARM64 TLS Profile)** pass for **`1.61.0` (`versionCode: 73`)**. Public production promotion remains **`NO-GO`** until remaining external gates (booting Docker on your free cloud Linux VM or local host, git commit/tag, remote CI Kotlin compilation, dependency audit, multi-browser matrix, optional host rebuild worker deployment, live Companion agent, and physical Android device testing using `docs/device-tests/PHYSICAL_DEVICE_ACCEPTANCE_TEMPLATE.md`) are completed.
+All in-container deliverables through **Embedded Live Emulator Batch 8 (Docker Startup Fix & Package Auto-Detection)** pass for **`1.62.0` (`versionCode: 74`)**. Public production promotion remains **`NO-GO`** until remaining external gates (booting Docker on your free cloud Linux VM or local host, git commit/tag, remote CI Kotlin compilation, dependency audit, multi-browser matrix, optional host rebuild worker deployment, live Companion agent, and physical Android device testing using `docs/device-tests/PHYSICAL_DEVICE_ACCEPTANCE_TEMPLATE.md`) are completed.

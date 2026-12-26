@@ -120,6 +120,27 @@ export function parseWmSize(raw: string): { widthPx: number; heightPx: number } 
   };
 }
 
+function parsePackageSet(raw: string): Set<string> {
+  const out = new Set<string>();
+  for (const line of raw.split(/\r?\n/)) {
+    const match = /^package:(.+)$/.exec(line.trim());
+    if (!match) continue;
+    const valid = validatePackageName(match[1]);
+    if (valid.ok) out.add(valid.data);
+  }
+  return out;
+}
+
+/** Returns the first newly added valid Android package name between two `pm list packages -3` snapshots. */
+export function detectInstalledPackageDiff(beforeOutput: string, afterOutput: string): string | null {
+  const before = parsePackageSet(beforeOutput);
+  const after = parsePackageSet(afterOutput);
+  for (const pkg of after) {
+    if (!before.has(pkg)) return pkg;
+  }
+  return null;
+}
+
 /** Default safe execFile runner (never spawns a shell). */
 export function createExecFileAdbRunner(adbBinary = 'adb'): AdbRunner {
   return (args, options = {}) =>
@@ -297,6 +318,7 @@ export function createAdbEmulatorAdapter(
     async installApk(sessionId, input): Promise<GatewayResult<{ packageName: string | null }>> {
       const tmpApk = join(tmpdir(), `rea-emu-${randomUUID()}.apk`);
       try {
+        const beforePkgsRes = await run(targetArgs('shell', 'pm', 'list', 'packages', '-3'), { timeoutMs: 8_000 });
         await writeFile(tmpApk, input.apkBytes);
         const res = await run(targetArgs('install', '-r', '-d', tmpApk), { timeoutMs: 120_000 });
         if (!res.ok) {
@@ -307,8 +329,18 @@ export function createAdbEmulatorAdapter(
             message: `adb install failed: ${res.stderr.trim() || res.stdout.toString('utf8').trim() || res.errorMessage || 'unknown error'}`,
           };
         }
+        let detectedPkg: string | null = null;
+        if (beforePkgsRes.ok) {
+          const afterPkgsRes = await run(targetArgs('shell', 'pm', 'list', 'packages', '-3'), { timeoutMs: 8_000 });
+          if (afterPkgsRes.ok) {
+            detectedPkg = detectInstalledPackageDiff(
+              beforePkgsRes.stdout.toString('utf8'),
+              afterPkgsRes.stdout.toString('utf8'),
+            );
+          }
+        }
         void sessionId;
-        return { ok: true, data: { packageName: null } };
+        return { ok: true, data: { packageName: detectedPkg } };
       } finally {
         await unlink(tmpApk).catch(() => undefined);
       }

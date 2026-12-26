@@ -126,8 +126,9 @@ describe('Batch 7 — Real ADB Backend Adapter & Free Cloud Profile', () => {
       sha256Hex: 'a'.repeat(64),
     });
     assert.equal(res.ok, false);
-    assert.equal(seenArgs[0][2], 'install');
-    assert.match(seenArgs[0][5], /rea-emu-.*\.apk$/);
+    const installCall = seenArgs.find((a) => a[2] === 'install');
+    assert.ok(installCall, 'Expected adb install call');
+    assert.match(installCall[5], /rea-emu-.*\.apk$/);
   });
 
   it('streams PNG VIDEO_FRAME payloads to subscribers and stops timer on unsubscribe', async () => {
