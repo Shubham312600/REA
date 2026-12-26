@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rea_accessibility_service_description">Allows REA to observe visible interface content in the app you are testing after you explicitly enable the service in Android Settings.</string>
+</resources>

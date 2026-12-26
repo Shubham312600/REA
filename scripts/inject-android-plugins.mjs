@@ -532,6 +532,8 @@ export function injectAndroidPlugins(repoRoot = process.cwd(), options = {}) {
   // Optional Android XML resources (e.g. rea_accessibility_service_config.xml)
   const resXmlSourceDir = join(repoRoot, 'native', 'android', 'res', 'xml');
   const copiedXmlResources = [];
+  const resValuesSourceDir = join(repoRoot, 'native', 'android', 'res', 'values');
+  const copiedValueResources = [];
   if (existsSync(resXmlSourceDir)) {
     const xmlFiles = readdirSync(resXmlSourceDir).filter((name) => name.endsWith('.xml'));
     if (xmlFiles.length > 0) {
@@ -540,6 +542,20 @@ export function injectAndroidPlugins(repoRoot = process.cwd(), options = {}) {
       for (const file of xmlFiles) {
         copyFileSync(join(resXmlSourceDir, file), join(destXmlDir, file));
         copiedXmlResources.push(file);
+      }
+    }
+  }
+
+  // Copy app string resources required by injected native services (for example the
+  // AccessibilityService description referenced from res/xml).
+  if (existsSync(resValuesSourceDir)) {
+    const valueFiles = readdirSync(resValuesSourceDir).filter((name) => name.endsWith('.xml'));
+    if (valueFiles.length > 0) {
+      const destValuesDir = join(appDir, 'src', 'main', 'res', 'values');
+      mkdirSync(destValuesDir, { recursive: true });
+      for (const file of valueFiles) {
+        copyFileSync(join(resValuesSourceDir, file), join(destValuesDir, file));
+        copiedValueResources.push(file);
       }
     }
   }
@@ -635,6 +651,7 @@ export function injectAndroidPlugins(repoRoot = process.cwd(), options = {}) {
     copiedReceivers: copiedReceivers.sort(),
     copiedServices: copiedServices.sort(),
     copiedXmlResources: copiedXmlResources.sort(),
+    copiedValueResources: copiedValueResources.sort(),
     registeredClasses,
     shizukuEnabled: hasShizukuPlugin,
     accessibilityEnabled: hasAccessibilityService,

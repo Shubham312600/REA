@@ -30,6 +30,7 @@ interface InjectorModule {
     copiedReceivers: string[];
     copiedServices: string[];
     copiedXmlResources: string[];
+    copiedValueResources: string[];
     registeredClasses: string[];
     shizukuEnabled: boolean;
     accessibilityEnabled: boolean;
@@ -57,6 +58,15 @@ function createSyntheticAndroidProject(tempRoot: string, options: { mainKt?: boo
     mkdirSync(tempReceiversSrc, { recursive: true });
     for (const file of readdirSync(realReceiversDir)) {
       writeFileSync(join(tempReceiversSrc, file), readFileSync(join(realReceiversDir, file), 'utf8'));
+    }
+  }
+
+  const realValuesDir = join(process.cwd(), 'native', 'android', 'res', 'values');
+  if (existsSync(realValuesDir)) {
+    const tempValuesDir = join(tempRoot, 'native', 'android', 'res', 'values');
+    mkdirSync(tempValuesDir, { recursive: true });
+    for (const file of readdirSync(realValuesDir)) {
+      writeFileSync(join(tempValuesDir, file), readFileSync(join(realValuesDir, file), 'utf8'));
     }
   }
 
@@ -149,6 +159,7 @@ describe('Local Execution Batch 7: Reproducible Android Plugin Injector Upgrade'
       assert.equal(first.registeredClasses.length, 8);
       assert.equal(first.copiedServices.length, 2);
       assert.equal(first.copiedXmlResources.length, 1);
+      assert.equal(first.copiedValueResources.length, 1);
       assert.equal(first.shizukuEnabled, true);
       assert.equal(first.accessibilityEnabled, true);
       assert.equal(first.screenCaptureEnabled, true);
@@ -156,6 +167,8 @@ describe('Local Execution Batch 7: Reproducible Android Plugin Injector Upgrade'
       assert.ok(existsSync(join(pkgDir, 'services', 'ReaAccessibilityService.kt')));
       assert.ok(existsSync(join(pkgDir, 'services', 'ReaScreenCaptureService.kt')));
       assert.ok(existsSync(join(tempRoot, 'android', 'app', 'src', 'main', 'res', 'xml', 'rea_accessibility_service_config.xml')));
+      const injectedStrings = readFileSync(join(tempRoot, 'android', 'app', 'src', 'main', 'res', 'values', 'rea_strings.xml'), 'utf8');
+      assert.match(injectedStrings, /name="rea_accessibility_service_description"/);
 
       const snapGradle = readFileSync(join(tempRoot, 'android', 'app', 'build.gradle'), 'utf8');
       const snapManifest = readFileSync(join(tempRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
