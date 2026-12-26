@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag matching v<package.json version> (e.g., v1.89.0)'
+        description: 'Release tag matching v<package.json version> (e.g., v2.0.0)'
         type: string
         required: true
       confirm_public_release:

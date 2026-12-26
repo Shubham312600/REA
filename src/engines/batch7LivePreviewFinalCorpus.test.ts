@@ -92,7 +92,7 @@ function makeNativeHandshake(opts?: {
       release: '15',
       supportedAbis: opts?.supportedAbis ?? ['arm64-v8a'],
       appPackage: 'com.aistudio.apkinspector.vkmqtr',
-      appVersionName: '1.89.0',
+      appVersionName: '2.0.0',
       appVersionCode: 94,
       canRequestPackageInstalls: opts?.canRequestPackageInstalls ?? true,
       internalAvailableBytes: 2_000_000_000,

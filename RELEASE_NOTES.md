@@ -1,19 +1,23 @@
-# REA v1.89.0 — Render Production Build Fix & Vite Type Declarations
+# REA v2.0.0 — Production Android Release
 
-Fixes the Render deployment failure during `npm run build` caused by `NODE_ENV=production` skipping devDependencies (`@types/react`, `@types/react-dom`, `typescript`, `vite`), adds `src/vite-env.d.ts`, and synchronizes `package-lock.json`.
+Major release aligning version parity (`2.0.0`, `versionCode: 102`) for the signed Android APK release workflow, bundling the autonomous 31-tool Gemini 3.5 Flash-Lite AI Agent, local AI chat history, Render backend deployment readiness, and Vite/TypeScript production build fixes.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.89.0`
-- **Version code:** `101`
-- **Release tag:** `v1.89.0`
+- **App version:** `2.0.0`
+- **Version code:** `102`
+- **Release tag:** `v2.0.0`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v1.89.0
+## What's New in v2.0.0
 
+- **Version Alignment for Public Release (`v2.0.0`, `versionCode: 102`):** Synchronized version metadata across `package.json`, `package-lock.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, release docs, workflow example, and version-parity tests.
+- **Preserved Production Integrations:** Keeps application ID `com.aistudio.apkinspector.vkmqtr`, all 4 GitHub Android signing secrets, `VITE_AI_API_BASE_URL` Render backend routing, Shizuku integration, native plugins, and all release/secret policy checks intact.
+
+### Previous (v1.89.0)
 - **Render Build Fix (`render.yaml`):** Updated `buildCommand` to `npm install --include=dev && npm run build` while keeping `NODE_ENV=production`, ensuring TypeScript, Vite, `@types/react`, and `@types/react-dom` are installed during Render builds.
 - **Vite Client Type Declarations (`src/vite-env.d.ts`):** Added `/// <reference types="vite/client" />` so CSS imports (`./index.css`) and `import.meta.env` are properly typed without workarounds.
 - **Synchronized `package-lock.json`:** Generated/updated `package-lock.json` to match `package.json` (`react`/`react-dom` `^19.1.0`, `@types/react`/`@types/react-dom` `^19.1.5`) alongside the existing `bun.lock`.
