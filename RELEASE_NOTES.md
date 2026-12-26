@@ -1,19 +1,24 @@
-# REA v1.88.0 — Render Backend Ready & Android API Routing
+# REA v1.89.0 — Render Production Build Fix & Vite Type Declarations
 
-Adds Render Blueprint deployment config (`render.yaml`), strict origin-allowlisted CORS, per-IP rate limiting, and HTTPS-validated `VITE_AI_API_BASE_URL` routing so standalone Android APKs can safely connect to a hosted Render backend without shipping API keys in the client.
+Fixes the Render deployment failure during `npm run build` caused by `NODE_ENV=production` skipping devDependencies (`@types/react`, `@types/react-dom`, `typescript`, `vite`), adds `src/vite-env.d.ts`, and synchronizes `package-lock.json`.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.88.0`
-- **Version code:** `100`
-- **Release tag:** `v1.88.0`
+- **App version:** `1.89.0`
+- **Version code:** `101`
+- **Release tag:** `v1.89.0`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v1.88.0
+## What's New in v1.89.0
 
+- **Render Build Fix (`render.yaml`):** Updated `buildCommand` to `npm install --include=dev && npm run build` while keeping `NODE_ENV=production`, ensuring TypeScript, Vite, `@types/react`, and `@types/react-dom` are installed during Render builds.
+- **Vite Client Type Declarations (`src/vite-env.d.ts`):** Added `/// <reference types="vite/client" />` so CSS imports (`./index.css`) and `import.meta.env` are properly typed without workarounds.
+- **Synchronized `package-lock.json`:** Generated/updated `package-lock.json` to match `package.json` (`react`/`react-dom` `^19.1.0`, `@types/react`/`@types/react-dom` `^19.1.5`) alongside the existing `bun.lock`.
+
+### Previous (v1.88.0)
 - **Render Blueprint (`render.yaml`):** Ready-to-deploy Node web service config using `npm install && npm run build`, `npm start`, and `/api/ai/health` health checks with `GEMINI_API_KEY` set strictly as a Render secret (`sync: false`).
 - **CORS Allowlist & Reverse-Proxy Hardening (`server.ts`):** Added `trust proxy` support, exact-origin `REA_ALLOWED_ORIGINS` allowlisting (supporting Capacitor origins like `https://localhost` and `capacitor://localhost` without wildcard `*`), and same-origin protocol+host verification.
 - **Per-IP Rate Limiting:** Added sliding-window rate limiting on `POST /api/ai/step` (`REA_AI_RATE_LIMIT_PER_MIN`, default `30`/min) returning HTTP `429` with `Retry-After`.

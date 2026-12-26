@@ -7,7 +7,7 @@ This repository includes a ready-to-deploy Render Blueprint (`render.yaml`) and 
 1. Push this repository to GitHub.
 2. Open the **Render Dashboard** and select **New → Blueprint** (or **New → Web Service**).
 3. Choose this repository—Render automatically reads `render.yaml`:
-   - **Build Command:** `npm install && npm run build`
+   - **Build Command:** `npm install --include=dev && npm run build`
    - **Start Command:** `npm start`
    - **Health Check Path:** `/api/ai/health`
 4. Set the **Environment Variables** in Render:
@@ -31,7 +31,7 @@ The GitHub Actions workflow (`.github/workflows/android-apk.yml`) automatically 
    ```text
    https://apk-inspector-rea-backend.onrender.com
    ```
-3. Push a new version tag (e.g., `v1.88.0`) or run the **Public Android Release** workflow.
+3. Push a new version tag (e.g., `v1.89.0`) or run the **Public Android Release** workflow.
 
 ### Security Guarantees
 - `GEMINI_API_KEY` is read strictly on the Render server from `process.env`.

@@ -1,6 +1,6 @@
 # Local Android Execution Guide — REA / APK Inspector Studio
 
-> **Current Verification Status (`v1.88.0`, `versionCode: 100`):** All TypeScript contracts, policies, UI screens, injector patches, and Kotlin plugin/service sources are staged and unit-tested. **Gradle/Kotlin compilation in GitHub Actions CI and physical Android 12–16 device acceptance tests remain pending** (`BLOCKED` / `NOT TESTED` in the browser-only build container).
+> **Current Verification Status (`v1.89.0`, `versionCode: 101`):** All TypeScript contracts, policies, UI screens, injector patches, and Kotlin plugin/service sources are staged and unit-tested. **Gradle/Kotlin compilation in GitHub Actions CI and physical Android 12–16 device acceptance tests remain pending** (`BLOCKED` / `NOT TESTED` in the browser-only build container).
 
 ## 1. Overview
 REA's primary execution target is the **physical Android phone on which REA is installed**. Target APKs run as **separate Android applications** inside Android's own OS sandbox—never inside REA's JavaScript/WebView process, and never inside a required cloud emulator.

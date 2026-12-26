@@ -275,8 +275,14 @@ describe('REA AI Agent (Gemini 3.5 Flash-Lite)', () => {
     assert.match(serverSrc, /RATE_LIMITED/);
 
     const renderYaml = readFileSync('render.yaml', 'utf8');
+    assert.match(renderYaml, /buildCommand:\s*npm install --include=dev && npm run build/);
+    assert.match(renderYaml, /startCommand:\s*npm start/);
+    assert.match(renderYaml, /key:\s*NODE_ENV\s*\n\s*value:\s*production/);
     assert.match(renderYaml, /healthCheckPath:\s*\/api\/ai\/health/);
     assert.match(renderYaml, /key:\s*GEMINI_API_KEY/);
     assert.match(renderYaml, /sync:\s*false/);
+
+    const viteEnv = readFileSync('src/vite-env.d.ts', 'utf8');
+    assert.match(viteEnv, /\/\/\/\s*<reference types="vite\/client"\s*\/>/);
   });
 });
