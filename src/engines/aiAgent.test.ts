@@ -1,0 +1,124 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  REA_AGENT_TOOL_DECLARATIONS,
+  REA_AI_MODEL,
+  REA_AI_SYSTEM_INSTRUCTION,
+  isEditToolName,
+  isValidThinkingLevel,
+  redactPotentialSecrets,
+  truncateToolText,
+} from '../features/ai/reaAgentTools';
+import { extractThoughtTexts } from '../features/ai/reaAgentClient';
+
+function collectClientFiles(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    const st = statSync(full);
+    if (st.isDirectory()) {
+      collectClientFiles(full, out);
+    } else if (/\.(ts|tsx)$/.test(entry) && !entry.endsWith('.test.ts') && !entry.endsWith('.test.tsx')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+describe('REA AI Agent (Gemini 3.5 Flash-Lite)', () => {
+  it('uses gemini-3.5-flash-lite with valid unique lowercase JSON Schema tool declarations', () => {
+    assert.equal(REA_AI_MODEL, 'gemini-3.5-flash-lite');
+    assert.ok(REA_AI_SYSTEM_INSTRUCTION.length > 100);
+    assert.ok(REA_AGENT_TOOL_DECLARATIONS.length >= 20);
+
+    const names = new Set<string>();
+    const allowedPropTypes = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object']);
+
+    for (const tool of REA_AGENT_TOOL_DECLARATIONS) {
+      assert.equal(tool.type, 'function');
+      assert.ok(tool.name.length > 0 && !names.has(tool.name), `Duplicate/empty tool: ${tool.name}`);
+      names.add(tool.name);
+      assert.ok(tool.description.length >= 20, `Short description on ${tool.name}`);
+      assert.equal(tool.parameters.type, 'object');
+      for (const [propName, rawSpec] of Object.entries(tool.parameters.properties)) {
+        const spec = rawSpec as { type?: string };
+        assert.ok(
+          spec.type && allowedPropTypes.has(spec.type),
+          `Invalid JSON schema type "${String(spec.type)}" for ${tool.name}.${propName}`,
+        );
+      }
+    }
+  });
+
+  it('classifies edit tools, thinking levels, thought extraction, truncation, and redaction safely', () => {
+    assert.equal(isEditToolName('write_working_copy_file'), true);
+    assert.equal(isEditToolName('patch_working_copy_file'), true);
+    assert.equal(isEditToolName('restore_working_copy_revision'), true);
+    assert.equal(isEditToolName('search_code'), false);
+    assert.equal(isEditToolName('read_class_code'), false);
+
+    assert.equal(isValidThinkingLevel('minimal'), true);
+    assert.equal(isValidThinkingLevel('low'), true);
+    assert.equal(isValidThinkingLevel('medium'), true);
+    assert.equal(isValidThinkingLevel('high'), true);
+    assert.equal(isValidThinkingLevel('xhigh'), false);
+    assert.equal(isValidThinkingLevel(''), false);
+
+    const thoughts = extractThoughtTexts([
+      {
+        type: 'thought',
+        summary: [
+          { type: 'text', text: 'Inspecting manifest first. ' },
+          { type: 'image', text: undefined },
+          { type: 'text', text: 'Checking permissions.' },
+        ],
+      },
+      { type: 'model_output', content: [{ type: 'text', text: 'Ignored here' }] },
+    ]);
+    assert.deepEqual(thoughts, ['Inspecting manifest first. Checking permissions.']);
+
+    const redacted = redactPotentialSecrets(
+      'key=AIzaSyDummyKey12345678901234567890 Authorization: Bearer abcdef123456789 token=supersecret123',
+    );
+    assert.equal(redacted.includes('AIzaSyDummyKey'), false);
+    assert.equal(redacted.includes('abcdef123456789'), false);
+    assert.equal(redacted.includes('supersecret123'), false);
+
+    const capped = truncateToolText('a'.repeat(200), 50);
+    assert.equal(capped.truncated, true);
+    assert.match(capped.text, /truncated 150 chars/);
+  });
+
+  it('keeps @google/genai strictly server-side and wires bottom-right nav to AI page', () => {
+    const serverSrc = readFileSync('server.ts', 'utf8');
+    assert.match(serverSrc, /from '@google\/genai'/);
+    assert.match(serverSrc, /'User-Agent': 'aistudio-build'/);
+    assert.match(serverSrc, /ai\.interactions\.create/);
+    assert.match(serverSrc, /store:\s*false/);
+    assert.match(serverSrc, /tools:\s*REA_AGENT_TOOL_DECLARATIONS/);
+
+    const envExample = readFileSync('.env.example', 'utf8');
+    assert.match(envExample, /^GEMINI_API_KEY=\s*$/m);
+
+    const clientFiles = collectClientFiles('src');
+    for (const file of clientFiles) {
+      const content = readFileSync(file, 'utf8');
+      assert.equal(
+        content.includes('@google/genai'),
+        false,
+        `Client file must not import @google/genai: ${file}`,
+      );
+      assert.equal(
+        content.includes('GEMINI_API_KEY'),
+        false,
+        `Client file must not reference GEMINI_API_KEY: ${file}`,
+      );
+    }
+
+    const appSrc = readFileSync('src/App.tsx', 'utf8');
+    assert.match(appSrc, /\{ id: 'ai', label: 'AI', icon: Sparkles \}/);
+    assert.equal(appSrc.includes("{ id: 'settings', label: 'Settings'"), false);
+    assert.match(appSrc, /aria-current=\{route\.name === 'settings'/);
+  });
+});

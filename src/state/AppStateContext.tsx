@@ -36,6 +36,7 @@ export type AppRoute =
   | { name: 'projects' }
   | { name: 'workspace' }
   | { name: 'history' }
+  | { name: 'ai' }
   | { name: 'settings' }
   | { name: 'diagnostics'; initialTab?: 'LOGS' | 'TESTING_LAB' | 'STORAGE' | 'NATIVE_PLUGINS' }
   | { name: 'import' }
@@ -384,7 +385,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       if (options?.replace) {
         return [...prev.slice(0, -1), next];
       }
-      const isTopLevel = ['home', 'projects', 'workspace', 'history', 'settings'].includes(next.name);
+      const isTopLevel = ['home', 'projects', 'workspace', 'history', 'ai', 'settings'].includes(next.name);
       if (isTopLevel) {
         return [next];
       }

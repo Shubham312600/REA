@@ -5,6 +5,7 @@ import {
   Home,
   LayoutGrid,
   Settings,
+  Sparkles,
 } from 'lucide-react';
 import { useAppState, type AppRoute } from './state/AppStateContext';
 import { LoadingIndicator } from './components/WorkstationUI';
@@ -12,6 +13,7 @@ import { HomeScreen } from './screens/HomeScreen';
 import { ProjectsScreen } from './screens/ProjectsScreen';
 import { WorkspaceScreen } from './screens/WorkspaceScreen';
 import { HistoryScreen } from './screens/HistoryScreen';
+import { AiScreen } from './screens/AiScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 
 const DiagnosticsScreen = lazy(() =>
@@ -65,14 +67,14 @@ const LocalExecutionScreen = lazy(() =>
   import('./screens/LocalExecutionScreen').then((m) => ({ default: m.LocalExecutionScreen })),
 );
 
-type TopLevelTab = 'home' | 'projects' | 'workspace' | 'history' | 'settings';
+type TopLevelTab = 'home' | 'projects' | 'workspace' | 'history' | 'ai';
 
 const NAV_ITEMS: { id: TopLevelTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'home', label: 'Home', icon: Home },
   { id: 'projects', label: 'Projects', icon: FolderKanban },
   { id: 'workspace', label: 'Workspace', icon: LayoutGrid },
   { id: 'history', label: 'History', icon: History },
-  { id: 'settings', label: 'Settings', icon: Settings },
+  { id: 'ai', label: 'AI', icon: Sparkles },
 ];
 
 function renderRoute(route: AppRoute) {
@@ -85,6 +87,8 @@ function renderRoute(route: AppRoute) {
       return <WorkspaceScreen />;
     case 'history':
       return <HistoryScreen />;
+    case 'ai':
+      return <AiScreen />;
     case 'settings':
       return <SettingsScreen />;
     case 'diagnostics':
@@ -157,7 +161,7 @@ function renderRoute(route: AppRoute) {
 
 export default function App() {
   const { route, navigate, snackbarMessage, consumeSnackbar } = useAppState();
-  const isTopLevel = NAV_ITEMS.some((item) => item.id === route.name);
+  const isTopLevel = NAV_ITEMS.some((item) => item.id === route.name) || route.name === 'settings';
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-canvas text-ink-primary flex flex-col md:flex-row">
@@ -207,6 +211,22 @@ export default function App() {
               </button>
             );
           })}
+
+          <div className="mt-auto pt-2 border-t border-outline-variant/60">
+            <button
+              type="button"
+              aria-current={route.name === 'settings' ? 'page' : undefined}
+              onClick={() => navigate({ name: 'settings' })}
+              className={`w-full flex flex-col lg:flex-row items-center lg:gap-3 gap-1 rounded-xl px-2 lg:px-3 py-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                route.name === 'settings'
+                  ? 'bg-primary-container text-on-primary-container'
+                  : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
+              }`}
+            >
+              <Settings className="h-5 w-5 shrink-0" />
+              <span className="truncate">Settings</span>
+            </button>
+          </div>
         </aside>
       )}
 

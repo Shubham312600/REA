@@ -1,18 +1,25 @@
-# REA v1.84.0 — Phase 3 Host Rebuild Server, Debug Bridge & Shizuku UserService Host
+# REA v1.85.0 — Built-In Gemini 3.5 Flash-Lite AI Agent
 
 Adds a runnable authenticated isolated host rebuild server (`server/rebuild/hostServer.ts`), safe `execFile` Android build-tool probing (`toolchainRunner.ts`), a rootless Docker worker recipe (`Dockerfile`), an HTTPS/loopback debug self-test reload bridge (`debugSelfTestBridge.ts`), a live host health probe card inside Live Update, and a safe Shizuku UserService binder lifecycle host (`ReaShizukuUserServiceHost.kt`).
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.84.0`
-- **Version code:** `96`
-- **Release tag:** `v1.84.0`
+- **App version:** `1.85.0`
+- **Version code:** `97`
+- **Release tag:** `v1.85.0`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or run the web workstation locally.
 
-## What's New in v1.84.0
+## What's New in v1.85.0
+
+- Replaced the bottom-right Settings tab with the new **AI** page powered by **Gemini 3.5 Flash-Lite** via a server-side Express proxy (`/api/ai/step`, `/api/ai/health`).
+- Connected **24 live REA tools** covering project overview, artifact browsing, class/code reading, indexed search, Manifest/XML/ARSC inspection, static call graph, security posture, permission analysis, packer detection, ELF parser, SQLite inspector, APK comparison, preview IR, diagnostics, navigation, and isolated working-copy editing (write, patch, restore).
+- Added optional **Approve Edits** vs **Auto-Apply** confirmation gate, reasoning-level toggle (`minimal`/`low`/`medium`/`high`), snippet/file attachment, collapsible live tool-call traces, and safe React Markdown rendering.
+- Kept **Settings** one tap away from the Home and AI headers plus the desktop side-rail footer.
+
+### Previous (v1.84.0)
 - **Runnable Isolated Host Rebuild Server:** Added `server/rebuild/hostServer.ts` exposing `GET /health`, `POST /v1/rebuild/stage`, `POST /v1/rebuild/jobs`, `GET /v1/rebuild/jobs/:id`, and `POST /v1/rebuild/jobs/:id/cancel` with constant-time Bearer auth (`REA_REBUILD_BEARER_TOKEN`), strict origin allowlisting (`REA_REBUILD_ALLOWED_ORIGIN`), server-derived owner isolation, forbidden-field rejection, and fail-closed `503 TOOLCHAIN_NOT_DEPLOYED` handling.
 - **Safe Toolchain Probe & Rootless Docker Worker:** Added `server/rebuild/toolchainRunner.ts` (`execFile`, zero shell) and `server/rebuild/Dockerfile` pinning OpenJDK 17, Android Build Tools 35.0.0, and Apktool 2.10.0.
 - **Live Update Host Probe & Debug Self-Test Bridge:** Added an in-memory-only Host Rebuild Service health check card in Live Update (tokens never saved to storage), added `src/engines/debugSelfTestBridge.ts` enforcing `android:debuggable="true"` + HTTPS/loopback + read-back hash checks + rollback, and cleaned up remaining `Part 12`/`Part 14` copy strings.
