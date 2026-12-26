@@ -330,7 +330,7 @@ describe('Dual Preview Batch 5: Actual Android Execution Fixes (C/D/E) & Safe La
     );
     // Bug C: must not display misleading registeredPlugins.length; delegates to unified PreviewCapabilities
     assert.equal(screenSrc.includes('nativeHandshake.registeredPlugins.length'), false);
-    assert.match(screenSrc, /derivePreviewCapabilities\(nativeHandshake, pluginHealth, emulatorSnapshot\)/);
+    assert.match(screenSrc, /derivePreviewCapabilities\(nativeHandshake, pluginHealth\)/);
     assert.match(screenSrc, /Verified plugins:/);
     const capSrc = readFileSync(
       join(process.cwd(), 'src', 'core', 'providers', 'previewCapabilities.ts'),

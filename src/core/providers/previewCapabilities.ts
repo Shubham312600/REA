@@ -1,14 +1,12 @@
 import type { NativeCapabilityHandshake, PluginHealthRegistrySnapshot } from './providerContracts';
 import { summarizePluginHealth } from './pluginHealth';
-import type { EmulatorBackendEngine, EmulatorSessionState } from '../../features/emulator/emulatorContracts';
-import type { EmulatorStoreSnapshot } from '../../features/emulator/emulatorSessionStore';
 
 /**
  * Single authoritative capability & host-runtime contract (Repair Plan §§15–16, §21).
  * Every screen (ActualPreviewScreen, PreviewLabScreen, WorkspaceScreen, and
  * buildCompatibilityReport) must derive host labels and execution gates from here.
  */
-export type HostRuntime = 'browser' | 'android-native' | 'external-emulator' | 'unknown';
+export type HostRuntime = 'browser' | 'android-native' | 'unknown';
 
 export interface PreviewCapabilities {
   hostRuntime: HostRuntime;
@@ -30,11 +28,6 @@ export interface PreviewCapabilities {
   pluginVersion?: string;
   verifiedPluginsReady: number;
   verifiedPluginsTotal: number;
-  emulatorBackend?: EmulatorBackendEngine;
-  emulatorSessionState?: EmulatorSessionState;
-  emulatorSupportsRecording?: boolean;
-  emulatorSupportsLogcat?: boolean;
-  emulatorSupportsRebuildHook?: boolean;
   limitations: string[];
 }
 
@@ -63,51 +56,12 @@ export interface VirtualizationAssessment {
 export function derivePreviewCapabilities(
   handshake: NativeCapabilityHandshake | null | undefined,
   pluginHealth: PluginHealthRegistrySnapshot | null | undefined,
-  emulatorSnapshot?: EmulatorStoreSnapshot | null,
 ): PreviewCapabilities {
   const isNativeHost = Boolean(
     handshake?.nativeHostAvailable && handshake.activeEngine === 'NATIVE_ANDROID_HOST',
   );
   const summary = summarizePluginHealth(pluginHealth ?? null);
   const limitations: string[] = [];
-
-  if (emulatorSnapshot?.host) {
-    const { host, session } = emulatorSnapshot;
-    const caps = host.capabilities;
-    if (!caps.hasKvmAcceleration && caps.backend === 'qemu-kvm') {
-      limitations.push('KVM acceleration is unavailable on this QEMU host; emulator performance may be reduced.');
-    }
-    if (!caps.supportsRebuildHook) {
-      limitations.push('External rebuild worker is not attached; auto-reinstall after code edits requires a rebuild hook.');
-    }
-    const backendLabel = caps.backend === 'redroid' ? 'Redroid Docker' : 'QEMU/KVM Docker';
-    const deviceLabel = `${host.label} — ${backendLabel} (Android ${caps.androidRelease}, API ${caps.apiLevel})`;
-    return {
-      hostRuntime: 'external-emulator',
-      hostLabel: deviceLabel,
-      hostStatusBadge: 'LIVE EMULATOR',
-      nativeBridgeAvailable: isNativeHost,
-      packageInstallerAvailable: true,
-      canInstallApk: true,
-      canInstallSplitSet: caps.supportsSplitApks,
-      canLaunchInstalledPackage: true,
-      canObserveInstallStatus: caps.supportsLogcatStream,
-      canCaptureScreen: caps.supportsScreenshots,
-      androidApiLevel: caps.apiLevel,
-      androidRelease: caps.androidRelease,
-      deviceLabel,
-      supportedAbis: [...caps.supportedAbis],
-      appVersion: caps.gatewayVersion,
-      verifiedPluginsReady: isNativeHost ? summary.ready : 0,
-      verifiedPluginsTotal: summary.total || 6,
-      emulatorBackend: caps.backend,
-      emulatorSessionState: session?.state ?? 'DISCONNECTED',
-      emulatorSupportsRecording: caps.supportsRecording,
-      emulatorSupportsLogcat: caps.supportsLogcatStream,
-      emulatorSupportsRebuildHook: caps.supportsRebuildHook,
-      limitations,
-    };
-  }
 
   if (!isNativeHost || !handshake) {
     limitations.push(
@@ -191,12 +145,9 @@ export function getVirtualizationAssessments(
   capabilities: PreviewCapabilities,
 ): VirtualizationAssessment[] {
   const isBrowser = capabilities.hostRuntime === 'browser';
-  const isExternalEmulator = capabilities.hostRuntime === 'external-emulator';
   const hostNote = isBrowser
     ? 'Running inside a web browser sandbox; Android container engines cannot run here.'
-    : isExternalEmulator
-      ? `Connected to external self-hosted Docker emulator (${capabilities.deviceLabel ?? 'live host'}); in-app hook engines remain unnecessary and disabled.`
-      : `Running on unprivileged Android host (${capabilities.deviceLabel ?? 'Android device'}).`;
+    : `Running on unprivileged Android host (${capabilities.deviceLabel ?? 'Android device'}).`;
 
   return [
     {
@@ -208,9 +159,8 @@ export function getVirtualizationAssessments(
       reason:
         'Relies on private binder/process virtualization hooks with strict Android 14–16 compatibility, licensing, and policy risks.',
       evidence: `${hostNote} No VirtualApp source or binary is bundled in package.json or native/.`,
-      nextAction: isExternalEmulator
-        ? 'Continue executing APKs inside the isolated external Docker emulator session.'
-        : 'Use consent-first Android PackageInstaller or connect a self-hosted Docker emulator host.',
+      nextAction:
+        'Use consent-first Android PackageInstaller on a physical Android device or static Reconstructed Preview.',
     },
     {
       id: 'blackbox_sandvxposed',
@@ -234,7 +184,7 @@ export function getVirtualizationAssessments(
         'Android Virtualization Framework requires hardware-backed pKVM and privileged OS permissions unavailable to standard apps or browsers.',
       evidence: `${hostNote} Standard Capacitor apps do not hold privileged hypervisor permissions.`,
       nextAction:
-        'Do not attempt privilege escalation or hidden-API bypasses. Use the self-hosted Docker emulator, native OS install, or static preview.',
+        'Do not attempt privilege escalation or hidden-API bypasses. Use local Android PackageInstaller or static preview.',
     },
   ];
 }

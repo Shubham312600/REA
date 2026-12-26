@@ -40,3 +40,5 @@ A release is **`NO-GO`** if any of the following is true:
 ## Dual Preview & Android Execution Matrix (Batch 7)
 When verifying Dual Preview (`v1.48.0`, `versionCode: 58`) on physical Android hardware, also execute the **12-fixture verification matrix** and acceptance checklist in `docs/implementation/REA_DUAL_PREVIEW_DELIVERY_REPORT.md` (covering Bugs A–E on `vivo V2545` / Android 16 or equivalent, `FLAG_OFFSET16`/`FLAG_SPARSE` ARSC decoding, `X/6 READY` plugin health, unknown-sources grant & auto-resume refresh, in-place SAF staging, `ReaPackageInstallerReceiver`, and verification-gated `launchInstalledPackage`).
 
+## Local Android Execution Matrix (Required Before Public Release)
+Complete `docs/device-tests/LOCAL_EXECUTION_ANDROID_12_16_MATRIX.md` across Android 12/13/14/15/16 (API 31–36) plus all 12 failure, revocation, low-resource, background/foreground, and reboot scenarios before public release promotion. *(Legacy remote emulator retirement in Batch 18 was completed on explicit owner directive; device tests remain `NOT TESTED` in-container.)*

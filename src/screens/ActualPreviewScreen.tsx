@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -34,7 +34,6 @@ import { editorStorage } from '../core/editorStorage';
 import { localStore } from '../core/storage';
 import { readApkSigningInfo } from '../engines/binaryXmlDecoder';
 import { buildCompatibilityReport } from '../engines/previewEngine';
-import { emulatorSessionStore } from '../features/emulator/emulatorSessionStore';
 import { createActualExecutionDiagnostic } from '../features/install/actualExecutionErrors';
 import { evaluateRebuildGuardrails } from '../features/install/rebuildGuardrails';
 import {
@@ -58,7 +57,6 @@ import {
   StatusChip,
   SubScreenTopBar,
 } from '../components/WorkstationUI';
-import { LiveEmulatorPanel } from '../components/LiveEmulatorPanel';
 
 function checkTone(status: CompatibilityCheckItem['status']): 'ready' | 'caution' | 'error' | 'info' {
   switch (status) {
@@ -87,12 +85,7 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
     refreshPluginHealth,
   } = useAppState();
   const project = projects.find((p) => p.id === projectId) ?? null;
-  const emulatorSnapshot = useSyncExternalStore(
-    (cb) => emulatorSessionStore.subscribe(cb),
-    () => emulatorSessionStore.getSnapshot(),
-    () => emulatorSessionStore.getSnapshot(),
-  );
-  const previewCapabilities = derivePreviewCapabilities(nativeHandshake, pluginHealth, emulatorSnapshot);
+  const previewCapabilities = derivePreviewCapabilities(nativeHandshake, pluginHealth);
   const isNative = previewCapabilities.hostRuntime === 'android-native';
   const installerHealth = pluginHealth?.plugins.ReaPackageInstaller ?? null;
   const workspaceHealth = pluginHealth?.plugins.ReaWorkspace ?? null;
@@ -395,7 +388,6 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
     projectId,
     nativeHandshake,
     pluginHealth,
-    emulatorSnapshot,
   ]);
 
   useEffect(() => {
@@ -986,9 +978,6 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
             </button>
           </div>
         </div>
-
-        {/* Live Self-Hosted Docker Emulator Stream (Batch 3) */}
-        <LiveEmulatorPanel project={project} />
 
         {/* Active Install Session & Post-Install Verification Receipt (P0-03) */}
         {(installSession || latestReceipt) && (

@@ -1,18 +1,18 @@
-# Production Release Checklist — APK Inspector Studio / REA (`1.78.0`, `versionCode: 90`)
+# Production Release Checklist — APK Inspector Studio / REA (`1.80.0`, `versionCode: 92`)
 
 **Decision Rule:** Public production promotion decision remains **`NO-GO`** until every unchecked external/device gate below has verified evidence.
 
 ## Gate A — Repository Integrity
 - [ ] Release branch created from intended `main` commit *(BLOCKED in container: no `.git` repository present; commit/tag from owner workstation)*
 - [ ] Working tree and commit SHA recorded *(BLOCKED in container: no `.git` repository present)*
-- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`1.78.0` / `versionCode: 90`)
+- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`1.80.0` / `versionCode: 92`)
 - [x] Authoritative frozen lockfile enforced (`bun.lock` across `ci.yml`, `android-candidate.yml`, and `android-apk.yml`)
 - [x] No secrets, private keys, or test credentials in source (`src/`, `native/android/plugins/`, and `index.html` scanned)
 
 ## Gate B — Engineering Quality
 - [x] `npm run typecheck` passes (`tsc --noEmit`, 0 errors)
 - [x] `npm run lint` passes (`tsc --noEmit`, 0 errors)
-- [x] Unit & integration tests pass (`npm run test` — **347/347** across **73 suites**)
+- [x] Unit & integration tests pass (`npm run test` — **307/307** across **66 suites**)
 - [x] Browser smoke tests pass in headless Chromium (`1440×900` & `390×844`, 0 console errors/warnings)
 - [x] Production build passes (`npm run build` / `vite build`, code-split lazy routes, `sourcemap: false`)
 - [x] Idempotent Android plugin injection script (`scripts/inject-android-plugins.mjs`) verified via temp-dir test
@@ -53,4 +53,4 @@
 3. IndexedDB schemas remain backward-compatible so existing browser-local project data remains readable without destructive migration.
 
 ## Current Release Decision: **`NO-GO`** (Browser Workstation Complete & Verified; External CI / Device Gates Pending)
-All in-container deliverables through **Local Android Execution Batches 0–16 (Baseline, Contracts & Error Model, Redaction & Evidence Provenance, Session Store & State Machine, Safe Operation Registry & Provider Contracts, Capability Resolver & Preflight Engine, Execution Coordinator & Consent Gates, Reproducible Native Plugin Injector Upgrade, Kotlin `ReaShizukuPlugin` Lifecycle & UID Identity, Kotlin Shizuku Safe Operation Registry & Bounded Logcat, `ReaPackageInstallerPlugin` & Split APK Hardening, Target-App Binding & `ReaInstalledAppsPlugin` / `ReaCapabilitiesPlugin` Lifecycle, Kotlin `ReaAccessibilityService` & XML Config, Kotlin `ReaScreenCapturePlugin` & MediaProjection Foreground Service, Diagnostics & Resource Policy Upgrade, Local Execution UI Screen & 10 Components, Settings "Advanced Android Access" Section)** pass for **`1.78.0` (`versionCode: 90`)**. Public production promotion remains **`NO-GO`** until remaining external gates (git commit/tag, remote CI Kotlin compilation & Shizuku Maven resolution, dependency audit, multi-browser matrix, optional host rebuild worker deployment, live Companion agent, and physical Android 12–16 device testing of Standard, Shizuku ADB/Root, Accessibility, and MediaProjection modes) are completed.
+All in-container deliverables through **Local Android Execution Batches 0–18 (including Batch 18 owner-directed Remote Emulator Retirement)** pass for **`1.80.0` (`versionCode: 92`)**. Public production promotion remains **`NO-GO`** until remaining external gates (git commit/tag, remote CI Kotlin compilation & Shizuku `13.1.5` Maven resolution, dependency audit, multi-browser matrix, optional host rebuild worker deployment, live Companion agent, and physical Android 12–16 device testing of Standard, Shizuku ADB/Root, Accessibility, and MediaProjection modes) are completed.

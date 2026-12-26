@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Code2,
   FileEdit,
@@ -15,7 +15,6 @@ import type { DecompilerProjectData, RuntimeSessionSummary } from '../core/model
 import { formatByteSize, formatVersionDisplay } from '../core/format';
 import { localStore } from '../core/storage';
 import { derivePreviewCapabilities } from '../core/providers';
-import { emulatorSessionStore } from '../features/emulator/emulatorSessionStore';
 import { useAppState } from '../state/AppStateContext';
 import {
   FeatureUnavailableNotice,
@@ -30,14 +29,8 @@ type PreviewMode = 'ACTUAL' | 'RECONSTRUCTED';
 
 export function WorkspaceScreen() {
   const { selectedProject, settings, navigate, nativeHandshake, pluginHealth } = useAppState();
-  const emulatorSnapshot = useSyncExternalStore(
-    (cb) => emulatorSessionStore.subscribe(cb),
-    () => emulatorSessionStore.getSnapshot(),
-    () => emulatorSessionStore.getSnapshot(),
-  );
-  const previewCapabilities = derivePreviewCapabilities(nativeHandshake, pluginHealth, emulatorSnapshot);
+  const previewCapabilities = derivePreviewCapabilities(nativeHandshake, pluginHealth);
   const isNativeAndroid = previewCapabilities.hostRuntime === 'android-native';
-  const isExternalEmulator = previewCapabilities.hostRuntime === 'external-emulator';
   const [isWide, setIsWide] = useState(() => window.innerWidth >= 768 || window.innerWidth > window.innerHeight);
   const [portraitMode, setPortraitMode] = useState<'COMPACT_TABS' | 'SPLIT_PANELS'>(() =>
     settings.defaultWorkspaceLayout === 'SPLIT_PANELS' ? 'SPLIT_PANELS' : 'COMPACT_TABS',
@@ -83,8 +76,6 @@ export function WorkspaceScreen() {
         previewMode === 'ACTUAL'
           ? !selectedProject
             ? 'No Project'
-            : isExternalEmulator
-            ? 'Live Emulator'
             : isNativeAndroid
             ? previewCapabilities.canInstallApk
               ? 'Native Ready'
@@ -96,7 +87,7 @@ export function WorkspaceScreen() {
       }
       statusTone={
         previewMode === 'ACTUAL'
-          ? isExternalEmulator || (isNativeAndroid && previewCapabilities.canInstallApk)
+          ? isNativeAndroid && previewCapabilities.canInstallApk
             ? 'info'
             : 'caution'
           : hasExtraction
@@ -123,14 +114,10 @@ export function WorkspaceScreen() {
         <div className="flex flex-col gap-2">
           <div className="rounded-lg border border-caution/45 bg-caution-container p-2.5 flex flex-col gap-1">
             <span className="text-[11px] font-mono-code font-medium text-caution">
-              {isExternalEmulator
-                ? 'Live Docker Emulator Mode • Executes target APK in an isolated self-hosted emulator container.'
-                : 'Actual OS Runtime Mode • Runs as separate Android app, never embedded inside inspector UI.'}
+              Actual OS Runtime Mode • Runs as separate Android app, never embedded inside inspector UI.
             </span>
             <p className="text-xs text-ink-primary">
-              {isExternalEmulator
-                ? `Connected to ${previewCapabilities.hostLabel}. Session state: ${previewCapabilities.emulatorSessionState ?? 'DISCONNECTED'}.`
-                : isNativeAndroid
+              {isNativeAndroid
                 ? `Connected to ${previewCapabilities.hostLabel} (${previewCapabilities.verifiedPluginsReady}/${previewCapabilities.verifiedPluginsTotal} plugins READY). ${previewCapabilities.canInstallApk ? 'User-confirmed PackageInstaller flow is available.' : previewCapabilities.limitations[0] ?? 'Complete installer setup before installing.'}`
                 : 'Pre-launch SDK, ABI, split completeness, and signing certificate checks are available. Native PackageInstaller launch is unavailable in web browsers.'}
             </p>

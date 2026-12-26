@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -12,7 +12,6 @@ import type { DecompilerProjectData, ExtractionReport } from '../core/models';
 import { localStore } from '../core/storage';
 import { derivePreviewCapabilities } from '../core/providers';
 import { discoverPreviewScreens } from '../engines/previewEngine';
-import { emulatorSessionStore } from '../features/emulator/emulatorSessionStore';
 import { useAppState } from '../state/AppStateContext';
 import {
   EmptyState,
@@ -54,17 +53,11 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
   const classCount = decompilerData?.classes.length ?? 0;
   const reconstructedReady = hasManifest && layoutCount > 0;
 
-  const emulatorSnapshot = useSyncExternalStore(
-    (cb) => emulatorSessionStore.subscribe(cb),
-    () => emulatorSessionStore.getSnapshot(),
-    () => emulatorSessionStore.getSnapshot(),
-  );
   const previewCapabilities = useMemo(
-    () => derivePreviewCapabilities(nativeHandshake, pluginHealth, emulatorSnapshot),
-    [nativeHandshake, pluginHealth, emulatorSnapshot],
+    () => derivePreviewCapabilities(nativeHandshake, pluginHealth),
+    [nativeHandshake, pluginHealth],
   );
   const isNativeAndroid = previewCapabilities.hostRuntime === 'android-native';
-  const isExternalEmulator = previewCapabilities.hostRuntime === 'external-emulator';
   const readyPluginCount = previewCapabilities.verifiedPluginsReady;
   const totalPluginCount = previewCapabilities.verifiedPluginsTotal;
   const installerReady = previewCapabilities.canInstallApk;
@@ -134,11 +127,9 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
               label={
                 isNativeAndroid
                   ? `Android Host (${readyPluginCount}/${totalPluginCount} plugins)`
-                  : isExternalEmulator
-                    ? previewCapabilities.hostStatusBadge
-                    : previewCapabilities.hostLabel
+                  : previewCapabilities.hostLabel
               }
-              tone={isNativeAndroid || isExternalEmulator ? 'info' : 'caution'}
+              tone={isNativeAndroid ? 'info' : 'caution'}
             />
           </div>
         </section>
@@ -197,15 +188,13 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
                 </div>
                 <StatusChip
                   label={
-                    isExternalEmulator
-                      ? 'LIVE EMULATOR'
-                      : installerReady
-                        ? 'NATIVE CHECK'
-                        : isNativeAndroid
-                          ? 'SETUP NEEDED'
-                          : 'UNAVAILABLE'
+                    installerReady
+                      ? 'NATIVE CHECK'
+                      : isNativeAndroid
+                        ? 'SETUP NEEDED'
+                        : 'UNAVAILABLE'
                   }
-                  tone={installerReady || isExternalEmulator ? 'info' : 'caution'}
+                  tone={installerReady ? 'info' : 'caution'}
                 />
               </div>
               <p className="text-xs text-ink-secondary leading-relaxed">
