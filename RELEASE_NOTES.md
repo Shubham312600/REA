@@ -1,21 +1,22 @@
-# REA v1.54.1 — Android AGP 9 `compileSdk` & Plugin Validation Build Fix
+# REA v1.60.0 — Live Emulator Hardening, Operator Guide & Delivery Report (Live Emulator Batch 6)
 
-Hardens Capacitor 9 / AGP 9 Android project injection (`scripts/inject-android-plugins.mjs`) so `android/app/build.gradle` always declares an explicit numeric `compileSdk` without relying on fragile `ext` lookups or breaking legacy flags, and fixes shorthand activity validation in `ReaPackageInstallerPlugin.kt`.
+Completes all 6 batches of the Embedded Live Android Emulator Stream roadmap with gateway cryptographic/CORS hardening, Docker resource/log rotation caps, a self-hosted TLS/reverse-proxy operator guide, a comprehensive security audit suite, and the final truthful delivery report.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.54.1`
-- **Version code:** `66`
-- **Release tag:** `v1.54.1`
+- **App version:** `1.60.0`
+- **Version code:** `72`
+- **Release tag:** `v1.60.0`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or run the web workstation locally.
 
-## What's New in v1.54.1 (Android Build Fix)
-- **AGP 9 / Gradle 9.8.2 `compileSdk` Hardening (`scripts/inject-android-plugins.mjs`):** Expands AGP detection (`classpath`, `plugins {}`, and Gradle 9 wrapper), strips Groovy comments before checking numeric `compileSdk`, resolves `compileSdk` from `variables.gradle`, ternary expressions, or `@capacitor/android/capacitor/build.gradle` fallback, sanitizes breaking AGP 9 `gradle.properties` flags (`android.builtInKotlin=false`, `android.sdk.defaultTargetSdkToCompileSdkIfUnset=false`, `android.newDsl=false`), and fails fast if `android/app/build.gradle` lacks an explicit numeric `compileSdk`.
-- **Shorthand Activity Validation Fix (`ReaPackageInstallerPlugin.kt`):** Allows optional leading-dot activity names (e.g., `.MainActivity`) in `launchInstalledPackage` validation to match the existing prefix-resolution logic.
-- **Previously Included (`v1.54.0`–`v1.33.0`):** Full Live Preview Repair Batches 1–7 (`src/engines/batch7LivePreviewFinalCorpus.test.ts`, `docs/implementation/REA_LIVE_PREVIEW_REPAIR_DELIVERY_REPORT.md`); split/resizable workspace & rebuild guardrails (`v1.53.0`); working-copy live editing overlay & incremental subtree IR (`v1.52.0`); declarative renderer registry & ConstraintLayout diagnostics (`v1.51.0`); 10-stage extraction diagnostics & distinct zero-node states (`v1.50.1`); unified `PreviewCapabilities` (`v1.49.0`).
+## What's New in v1.60.0 (Live Emulator Batch 6)
+- **Gateway & Docker Hardening (`server/emulator/`):** Fixed-length SHA-256 `timingSafeEqual` Bearer token verification (eliminating length timing leaks), strict wildcard CORS rejection at both helper and server startup, `pids_limit` caps, and rotating JSON log limits (`max-size`/`max-file`) across all Compose profiles.
+- **Operator Guide & Delivery Report:** Added `docs/LIVE_EMULATOR_OPERATOR_GUIDE.md` (Redroid/QEMU setup, Caddy/nginx HTTPS+WSS configs, air-gapped networking, token rotation, troubleshooting) and `docs/implementation/REA_LIVE_EMULATOR_DELIVERY_REPORT.md` (clearly separating workspace-verified deliverables from pending external host checks).
+- **Security Audit Suite (`src/engines/batch6EmulatorHardening.test.ts`):** Verifies constant-time auth, wildcard CORS blocking, idle/lifetime session auto-expiry, cross-owner isolation, Compose hardening, and zero browser token storage across all 9 emulator modules.
+- **Previously Included (`v1.59.0`–`v1.33.0`):** Auto-Install, Rebuild Hook & Screen/Video Capture (`v1.59.0`); Live Logcat, Crash Detection & Exception Grouping (`v1.58.0`); Live Device Viewport & Remote Input Controls (`v1.57.0`); Docker Compose stack & HTTP/WS gateway (`v1.56.0`); Live Emulator Batch 1 contracts (`v1.55.0`); AGP 9 / Gradle 9.8.2 hardening (`v1.54.1`); Live Preview Repair Batches 1–7 (`v1.54.0`).
 
 ## Previously Included (Batches 0–7)
 - Offline-first static inspection (`.apk`/`.apks`/`.xapk`), ZIP integrity audit, binary XML/ARSC/DEX/Smali decoding, Code Explorer, Call Graph, Code Editor, Live Update planning, APK Compare & duplicate detection, ELF/Network/SQLite/SARIF 2.1.0 security tooling, Testing Lab (14 `TEST_FIXTURE` checks), crash diagnostics, code-split lazy loading, keyboard accessibility, and 6 staged native Kotlin Capacitor plugins with idempotent CI injection and TypeScript startup handshake.

@@ -1092,8 +1092,10 @@ export function buildCompatibilityReport(
   const permissions = manifest?.permissions ?? [];
 
   const isNative = capabilities?.hostRuntime === 'android-native';
-  const deviceApi = isNative ? capabilities?.androidApiLevel : undefined;
-  const deviceAbis = isNative ? capabilities?.supportedAbis ?? [] : [];
+  const isExternalEmulator = capabilities?.hostRuntime === 'external-emulator';
+  const hasLiveTarget = isNative || isExternalEmulator;
+  const deviceApi = hasLiveTarget ? capabilities?.androidApiLevel : undefined;
+  const deviceAbis = hasLiveTarget ? capabilities?.supportedAbis ?? [] : [];
 
   const sdkStatus: CompatibilityCheckItem['status'] =
     minSdk === null
@@ -1110,7 +1112,7 @@ export function buildCompatibilityReport(
     project.nativeAbis.some((abi) => deviceAbis.includes(abi));
 
   const abiStatus: CompatibilityCheckItem['status'] =
-    isNative && deviceAbis.length > 0 && project.nativeAbis.length > 0
+    hasLiveTarget && deviceAbis.length > 0 && project.nativeAbis.length > 0
       ? abiMatches
         ? 'PASS'
         : 'BLOCKING'
@@ -1118,7 +1120,20 @@ export function buildCompatibilityReport(
       ? 'INFO'
       : 'WARN';
 
-  const hostCheck: CompatibilityCheckItem = isNative
+  const hostCheck: CompatibilityCheckItem = isExternalEmulator
+    ? {
+        id: 'chk_browser_sandbox',
+        label: 'Host Execution Environment',
+        value: capabilities.deviceLabel ?? 'Self-Hosted Docker Emulator',
+        status: 'PASS',
+        evidenceSource: 'OBSERVED_DEVICE',
+        detail: `Connected to self-hosted Docker emulator (${capabilities.emulatorBackend ?? 'redroid'}). Session state: ${capabilities.emulatorSessionState ?? 'DISCONNECTED'}.`,
+        limitation:
+          capabilities.limitations.length > 0
+            ? capabilities.limitations.join(' ')
+            : 'Execution runs in an isolated external container; behavior may still differ from physical hardware.',
+      }
+    : isNative
     ? {
         id: 'chk_browser_sandbox',
         label: 'Host Execution Environment',
@@ -1139,18 +1154,23 @@ export function buildCompatibilityReport(
         status: 'BLOCKING',
         evidenceSource: 'BROWSER_RUNTIME',
         detail:
-          'Browsers cannot invoke Android PackageInstaller or execute Dalvik/ART APKs natively. Use Reconstructed Preview & Code Explorer for static inspection.',
-        limitation: 'Requires a native Android Capacitor plugin with PackageInstaller on a physical device.',
+          'Browsers cannot invoke Android PackageInstaller or execute Dalvik/ART APKs natively. Use Reconstructed Preview & Code Explorer for static inspection, or connect a self-hosted Docker emulator host.',
+        limitation: 'Requires either a native Android host or a connected self-hosted Docker emulator gateway.',
       };
 
   const checks: CompatibilityCheckItem[] = [
     hostCheck,
     {
       id: 'chk_sdk',
-      label: deviceApi !== undefined ? 'SDK Compatibility (Live Device)' : 'SDK Declaration (Static)',
+      label:
+        deviceApi !== undefined
+          ? isExternalEmulator
+            ? 'SDK Compatibility (Live Emulator)'
+            : 'SDK Compatibility (Live Device)'
+          : 'SDK Declaration (Static)',
       value:
         deviceApi !== undefined
-          ? `Device API ${deviceApi} vs minSdk ${minSdk ?? '?'} / targetSdk ${targetSdk ?? '?'}`
+          ? `API ${deviceApi} vs minSdk ${minSdk ?? '?'} / targetSdk ${targetSdk ?? '?'}`
           : `minSdk ${minSdk ?? '?'} / targetSdk ${targetSdk ?? '?'}`,
       status: sdkStatus,
       evidenceSource: deviceApi !== undefined ? 'OBSERVED_DEVICE' : 'STATIC_ANALYSIS',
@@ -1159,35 +1179,40 @@ export function buildCompatibilityReport(
           ? 'Extract artifacts to read uses-sdk values from AndroidManifest.xml.'
           : deviceApi !== undefined
           ? deviceApi >= minSdk
-            ? `Device API ${deviceApi} satisfies declared minSdk=${minSdk} (targetSdk=${targetSdk ?? 'unspecified'}).`
-            : `Device API ${deviceApi} is lower than declared minSdk=${minSdk}; Android will reject installation.`
+            ? `Host API ${deviceApi} satisfies declared minSdk=${minSdk} (targetSdk=${targetSdk ?? 'unspecified'}).`
+            : `Host API ${deviceApi} is lower than declared minSdk=${minSdk}; Android will reject installation.`
           : `Manifest declares minSdk=${minSdk} and targetSdk=${targetSdk ?? 'unspecified'}. Actual device compatibility must be verified against a connected Android API level.`,
       limitation:
         deviceApi !== undefined
           ? 'API level verified against live host handshake; OS-level runtime behavior still requires launch testing.'
-          : 'Static manifest check only — no physical device API level connected.',
+          : 'Static manifest check only — no physical device or live emulator API level connected.',
     },
     {
       id: 'chk_abi',
-      label: isNative && deviceAbis.length > 0 ? 'Native ABI Match (Live Device)' : 'Native ABI Directories (Static)',
+      label:
+        hasLiveTarget && deviceAbis.length > 0
+          ? isExternalEmulator
+            ? 'Native ABI Match (Live Emulator)'
+            : 'Native ABI Match (Live Device)'
+          : 'Native ABI Directories (Static)',
       value:
-        isNative && deviceAbis.length > 0
+        hasLiveTarget && deviceAbis.length > 0
           ? `${project.nativeAbis.length > 0 ? project.nativeAbis.join(', ') : 'No native libs'} vs ${deviceAbis.join(', ')}`
           : project.nativeAbis.length > 0
           ? project.nativeAbis.join(', ')
           : 'No lib/ .so entries found',
       status: abiStatus,
-      evidenceSource: isNative && deviceAbis.length > 0 ? 'OBSERVED_DEVICE' : 'STATIC_ANALYSIS',
+      evidenceSource: hasLiveTarget && deviceAbis.length > 0 ? 'OBSERVED_DEVICE' : 'STATIC_ANALYSIS',
       detail:
         project.nativeAbis.length === 0
           ? 'No native shared-library directories detected in archive entries (pure DEX/universal).'
-          : isNative && deviceAbis.length > 0
+          : hasLiveTarget && deviceAbis.length > 0
           ? abiMatches
-            ? `Archive ABI (${project.nativeAbis.join(', ')}) overlaps with device ABIs (${deviceAbis.join(', ')}).`
-            : `Archive ABIs (${project.nativeAbis.join(', ')}) do not match device ABIs (${deviceAbis.join(', ')}).`
+            ? `Archive ABI (${project.nativeAbis.join(', ')}) overlaps with target ABIs (${deviceAbis.join(', ')}).`
+            : `Archive ABIs (${project.nativeAbis.join(', ')}) do not match target ABIs (${deviceAbis.join(', ')}).`
           : `Archive contains ABI directory entries (${project.nativeAbis.join(', ')}). Presence does not prove library loadability on a target device.`,
       limitation:
-        isNative && deviceAbis.length > 0
+        hasLiveTarget && deviceAbis.length > 0
           ? 'ABI list match only — does not verify dynamic linking or 16 KB page-size alignment.'
           : 'Directory presence check only — does not verify runtime linking or device ABI.',
     },

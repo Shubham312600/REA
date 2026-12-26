@@ -1,0 +1,118 @@
+# Self-hosted Docker stack for APK Inspector Studio / REA Live Android Emulator.
+# Default profile: redroid (fast containerized AOSP, works without nested KVM when binder/ashmem are available).
+# Optional profile: qemu-kvm (docker-android AVD emulator for hosts with /dev/kvm hardware virtualization).
+#
+# Quick start (Redroid default):
+#   cp .env.example .env   # set EMULATOR_PAIRING_TOKEN to a strong random value
+#   docker compose up -d
+#
+# Optional QEMU/KVM start:
+#   docker compose --profile qemu-kvm up -d rea-emulator-gateway qemu-android
+
+services:
+  rea-emulator-gateway:
+    build:
+      context: ../..
+      dockerfile: server/emulator/Dockerfile
+    container_name: rea-emulator-gateway
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=256m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "${EMULATOR_BIND_ADDR:-127.0.0.1}:${EMULATOR_PORT:-8787}:8787"
+    environment:
+      NODE_ENV: production
+      EMULATOR_PORT: "8787"
+      EMULATOR_HOST: "0.0.0.0"
+      EMULATOR_BACKEND: "${EMULATOR_BACKEND:-redroid}"
+      EMULATOR_PAIRING_TOKEN: "${EMULATOR_PAIRING_TOKEN:?Set EMULATOR_PAIRING_TOKEN in .env}"
+      EMULATOR_ALLOWED_ORIGINS: "${EMULATOR_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}"
+      EMULATOR_MAX_SESSIONS: "${EMULATOR_MAX_SESSIONS:-2}"
+      EMULATOR_MAX_SESSION_MINUTES: "${EMULATOR_MAX_SESSION_MINUTES:-60}"
+      EMULATOR_MAX_APK_BYTES: "${EMULATOR_MAX_APK_BYTES:-209715200}"
+      EMULATOR_ADB_HOST: "${EMULATOR_ADB_HOST:-redroid:5555}"
+      EMULATOR_API_LEVEL: "${EMULATOR_API_LEVEL:-34}"
+      EMULATOR_ANDROID_RELEASE: "${EMULATOR_ANDROID_RELEASE:-14}"
+      EMULATOR_ABIS: "${EMULATOR_ABIS:-x86_64,arm64-v8a}"
+      EMULATOR_HAS_KVM: "${EMULATOR_HAS_KVM:-false}"
+    mem_limit: 512m
+    cpus: "1.0"
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - emulator_internal
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # Default Android container backend (Redroid AOSP).
+  # Note: Redroid requires privileged mode solely on the disposable Android container for binder/ashmem.
+  # It has NO Docker socket mount, NO host home/workspace mounts, and NO exposure outside emulator_internal.
+  redroid:
+    image: redroid/redroid:14.0.0-latest
+    container_name: rea-redroid
+    profiles: ["redroid"]
+    privileged: true
+    restart: unless-stopped
+    command:
+      - "androidboot.redroid_width=1080"
+      - "androidboot.redroid_height=2400"
+      - "androidboot.redroid_dpi=420"
+      - "androidboot.redroid_fps=30"
+    mem_limit: 4g
+    cpus: "2.0"
+    shm_size: 1g
+    pids_limit: 1024
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "3"
+    volumes:
+      - redroid_data:/data
+    networks:
+      - emulator_internal
+
+  # Optional KVM-accelerated emulator backend (docker-android QEMU/AVD).
+  qemu-android:
+    image: budtmo/docker-android:emulator_14.0
+    container_name: rea-qemu-android
+    profiles: ["qemu-kvm"]
+    restart: unless-stopped
+    devices:
+      - /dev/kvm:/dev/kvm
+    environment:
+      EMULATOR_DEVICE: "Samsung Galaxy S10"
+      WEB_VNC: "false"
+      APPIUM: "false"
+    mem_limit: 6g
+    cpus: "4.0"
+    shm_size: 2g
+    pids_limit: 1024
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "3"
+    networks:
+      - emulator_internal
+
+networks:
+  emulator_internal:
+    driver: bridge
+    internal: false
+
+volumes:
+  redroid_data:
