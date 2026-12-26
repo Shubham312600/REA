@@ -1,19 +1,25 @@
-# REA v1.86.0 — Autonomous AI Agent Execution
+# REA v1.87.0 — Saved AI Agent Chat History
 
-Fixes the AI Agent redirecting users to other screens instead of executing tasks end-to-end inside the chat. Adds autonomous pipeline tools (`select_project`, `run_artifact_extraction`, `run_decompilation`, `sync_live_update_preview`, `run_rebuild_preflight`, `run_self_diagnostics`, `list_jobs_and_activity`), automatic on-demand extraction/decompilation inside read/analysis tools, and non-disruptive navigation shortcuts that never abort active turns.
+Adds persistent local AI chat history so conversations can be automatically saved, searched, renamed, resumed with context, and deleted from either the AI Agent History drawer or the main History tab.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.86.0`
-- **Version code:** `98`
-- **Release tag:** `v1.86.0`
+- **App version:** `1.87.0`
+- **Version code:** `99`
+- **Release tag:** `v1.87.0`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or run the web workstation locally.
 
-## What's New in v1.86.0
+## What's New in v1.87.0
 
+- **Saved AI Chat History Drawer:** Added a **History** button in the AI header with search, **New AI Chat**, resume with saved conversation context, inline rename, delete, and 2-step **Clear All** confirmation.
+- **AI Chats Inside Main History Tab:** Added an **AI Chats** filter chip to the bottom **History** tab so saved conversations can be browsed, deleted, or tapped to resume directly in the AI Agent.
+- **Secret Redaction & Automatic Migration:** Compacted saved sessions redact potential secrets, strip oversized raw tool payloads, and auto-migrate legacy single-chat storage safely.
+- **Clearer Key Messaging:** Updated server-missing-key notices to specify **AI Studio's Settings > Secrets** (the app itself intentionally keeps API keys strictly server-side with no key-entry UI).
+
+### Previous (v1.86.0)
 - **Autonomous End-to-End Task Execution:** Expanded the AI Agent from 24 to **31 live REA tools** with `select_project`, `run_artifact_extraction`, `run_decompilation`, `sync_live_update_preview`, `run_rebuild_preflight`, `run_self_diagnostics`, and `list_jobs_and_activity`.
 - **On-Demand Auto-Extraction & Decompilation:** Read, search, analysis, and edit tools now automatically extract and decompile imported APKs inside the AI turn instead of returning "Run Decompiler first" errors.
 - **No More Mid-Turn Redirects:** `navigate_app_screen` now attaches a non-disruptive **Open Screen** shortcut button by default so tasks finish completely in chat; explicit screen switches defer until after the reply finishes.

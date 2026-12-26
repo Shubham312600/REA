@@ -180,8 +180,8 @@ describe('Batch 8: Host Rebuild Contract, Privacy/Help Polish & Final Delivery R
     assert.match(settingsSrc, /<details\b/);
     assert.equal(/https?:\/\/.*(analytics|telemetry|sentry|mixpanel)/i.test(settingsSrc), false);
 
-    assert.match(checklist, /1\.86\.0/);
-    assert.match(checklist, /versionCode: 98/);
+    assert.match(checklist, /1\.87\.0/);
+    assert.match(checklist, /versionCode: 99/);
     assert.match(checklist, /\*\*`NO-GO`\*\*/);
     assert.match(report, /v1\.32\.1/);
     assert.match(report, /versionCode: 39/);

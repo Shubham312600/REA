@@ -14,6 +14,17 @@ import {
 } from '../features/ai/reaAgentTools';
 import { extractThoughtTexts } from '../features/ai/reaAgentClient';
 import { executeReaTool } from '../features/ai/reaToolExecutor';
+import {
+  LEGACY_AI_CHAT_STORAGE_KEY,
+  clearAllAiChatSessions,
+  countSessionToolCalls,
+  deleteAiChatSession,
+  deriveSessionTitle,
+  filterAiChatSessions,
+  loadAiChatSessions,
+  renameAiChatSession,
+  upsertAiChatSession,
+} from '../features/ai/aiChatHistoryStore';
 
 function collectClientFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -169,5 +180,78 @@ describe('REA AI Agent (Gemini 3.5 Flash-Lite)', () => {
     assert.match(appSrc, /\{ id: 'ai', label: 'AI', icon: Sparkles \}/);
     assert.equal(appSrc.includes("{ id: 'settings', label: 'Settings'"), false);
     assert.match(appSrc, /aria-current=\{route\.name === 'settings'/);
+  });
+
+  it('persists, migrates, redacts, searches, renames, and deletes local AI chat history', () => {
+    const map = new Map<string, string>();
+    const memStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+      removeItem: (k: string) => {
+        map.delete(k);
+      },
+    };
+
+    // Legacy single-chat migration
+    memStorage.setItem(
+      LEGACY_AI_CHAT_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'm1',
+          role: 'user',
+          text: 'Inspect manifest for token=supersecretvalue99',
+          timestampEpochMs: 1000,
+        },
+        {
+          id: 'm2',
+          role: 'assistant',
+          text: 'Done inspecting.',
+          toolCalls: [{ id: 't1', name: 'read_manifest', arguments: {}, status: 'done', result: { big: 'blob' } }],
+          timestampEpochMs: 2000,
+        },
+      ]),
+    );
+
+    const migrated = loadAiChatSessions(memStorage);
+    assert.equal(migrated.length, 1);
+    assert.equal(memStorage.getItem(LEGACY_AI_CHAT_STORAGE_KEY), null);
+    assert.equal(migrated[0].messages[0].text.includes('supersecretvalue99'), false);
+    assert.equal(migrated[0].messages[1].toolCalls?.[0].result, undefined);
+    assert.equal(countSessionToolCalls(migrated[0]), 1);
+
+    // Upsert second chat & verify ordering
+    const afterUpsert = upsertAiChatSession(
+      {
+        id: 'chat_2',
+        title: deriveSessionTitle('Find hardcoded URLs inside MovieBox APK'),
+        projectId: 'proj_1',
+        projectName: 'MovieBox.apk',
+        thinkingLevel: 'high',
+        messages: [{ id: 'u1', role: 'user', text: 'Find hardcoded URLs', timestampEpochMs: 5000 }],
+        priorSteps: [{ type: 'user_input', content: [{ type: 'text', text: 'api_key=abc123456789' }] }],
+        createdAtEpochMs: 5000,
+        updatedAtEpochMs: 5000,
+      },
+      memStorage,
+    );
+    assert.equal(afterUpsert.length, 2);
+    assert.equal(afterUpsert[0].id, 'chat_2');
+    assert.equal(JSON.stringify(afterUpsert[0].priorSteps).includes('abc123456789'), false);
+
+    // Search & filter
+    assert.equal(filterAiChatSessions(afterUpsert, 'moviebox').length, 1);
+    assert.equal(filterAiChatSessions(afterUpsert, '', 'proj_1').length, 1);
+
+    // Rename & delete
+    const renamed = renameAiChatSession('chat_2', 'MovieBox URL Audit', memStorage);
+    assert.equal(renamed.find((s) => s.id === 'chat_2')?.title, 'MovieBox URL Audit');
+
+    const afterDelete = deleteAiChatSession('chat_2', memStorage);
+    assert.equal(afterDelete.length, 1);
+
+    clearAllAiChatSessions(memStorage);
+    assert.equal(loadAiChatSessions(memStorage).length, 0);
   });
 });

@@ -36,7 +36,7 @@ export type AppRoute =
   | { name: 'projects' }
   | { name: 'workspace' }
   | { name: 'history' }
-  | { name: 'ai' }
+  | { name: 'ai'; sessionId?: string }
   | { name: 'settings' }
   | { name: 'diagnostics'; initialTab?: 'LOGS' | 'TESTING_LAB' | 'STORAGE' | 'NATIVE_PLUGINS' }
   | { name: 'import' }

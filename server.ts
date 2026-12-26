@@ -46,21 +46,21 @@ function classifyGeminiError(err: unknown): { status: number; code: string; mess
     return {
       status: 403,
       code: 'PERMISSION_DENIED',
-      message: 'Gemini API access was denied. Check GEMINI_API_KEY in Settings > Secrets.',
+      message: 'Gemini API access was denied. Check GEMINI_API_KEY in AI Studio Settings > Secrets.',
     };
   }
   if (numericStatus === 400 && /API_KEY_INVALID|invalid api key/i.test(safeMsg)) {
     return {
       status: 400,
       code: 'API_KEY_INVALID',
-      message: 'The configured GEMINI_API_KEY appears invalid. Verify it in Settings > Secrets.',
+      message: 'The configured GEMINI_API_KEY appears invalid. Verify it in AI Studio Settings > Secrets.',
     };
   }
   if (numericStatus === 429 || /RESOURCE_EXHAUSTED/i.test(safeMsg)) {
     return {
       status: 429,
       code: 'RESOURCE_EXHAUSTED',
-      message: 'Gemini API rate or quota limit reached. Wait a moment or check your billing tier in Settings > Secrets.',
+      message: 'Gemini API rate or quota limit reached. Wait a moment or check your billing tier in AI Studio Settings > Secrets.',
     };
   }
   if (numericStatus === 404 || /NOT_FOUND/i.test(safeMsg)) {
@@ -146,7 +146,7 @@ async function startServer() {
       res.status(503).json({
         ok: false,
         code: 'AI_NOT_CONFIGURED',
-        message: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
+        message: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in AI Studio Settings > Secrets.',
       });
       return;
     }

@@ -2,25 +2,33 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Code2,
   Cpu,
   FileCode2,
+  History,
   Loader2,
+  MessageSquare,
   Paperclip,
+  Pencil,
+  Plus,
   RotateCcw,
+  Search,
   Send,
   Settings,
   ShieldCheck,
   Sparkles,
   Square,
+  Trash2,
   Upload,
   Wrench,
   X,
   XCircle,
 } from 'lucide-react';
+import { formatTimestamp } from '../core/format';
 import { SafeMarkdownView } from '../components/SafeMarkdownView';
 import {
   REA_AI_MODEL,
@@ -35,9 +43,21 @@ import {
   type AiToolCallTrace,
   type PendingEditApproval,
 } from '../features/ai/reaAgentClient';
+import {
+  clearAllAiChatSessions,
+  countSessionToolCalls,
+  createAiSessionId,
+  deleteAiChatSession,
+  deriveSessionTitle,
+  filterAiChatSessions,
+  getActiveAiSessionId,
+  loadAiChatSessions,
+  renameAiChatSession,
+  setActiveAiSessionId,
+  upsertAiChatSession,
+  type AiChatSession,
+} from '../features/ai/aiChatHistoryStore';
 import { useAppState } from '../state/AppStateContext';
-
-const CHAT_STORAGE_KEY = 'apkinspector.ai_chat.v1';
 
 const STARTER_PROMPTS = [
   { label: 'Summarize APK', prompt: 'Give me a complete overview of the active APK project: package info, SDK versions, permissions, components, and extraction/decompilation status.' },
@@ -48,32 +68,6 @@ const STARTER_PROMPTS = [
   { label: 'Map Call Graph', prompt: 'Analyze the static call graph for the active APK and highlight the main hub classes and launcher flow.' },
 ];
 
-function loadSavedMessages(): AiChatMessage[] {
-  try {
-    const raw = localStorage.getItem(CHAT_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as AiChatMessage[];
-    return Array.isArray(parsed) ? parsed.slice(-30) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveMessages(messages: AiChatMessage[]): void {
-  try {
-    // Strip oversized tool payloads before persisting lightweight display history
-    const compact = messages.slice(-30).map((m) => ({
-      ...m,
-      toolCalls: m.toolCalls?.map((t) => ({
-        ...t,
-        result: undefined,
-      })),
-    }));
-    localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(compact));
-  } catch {
-    // Ignore storage quota issues
-  }
-}
 
 function ToolCallCard({
   trace,
@@ -196,7 +190,7 @@ function ToolCallCard({
   );
 }
 
-export function AiScreen() {
+export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {}) {
   const {
     projects,
     selectedProjectId,
@@ -214,19 +208,107 @@ export function AiScreen() {
     showSnackbar,
   } = useAppState();
 
-  const [messages, setMessages] = useState<AiChatMessage[]>(() => loadSavedMessages());
+  const initialSession = useMemo(() => {
+    const all = loadAiChatSessions();
+    if (initialSessionId) {
+      const target = all.find((s) => s.id === initialSessionId);
+      if (target) return target;
+    }
+    const activeId = getActiveAiSessionId();
+    if (activeId) {
+      const found = all.find((s) => s.id === activeId);
+      if (found) return found;
+    }
+    return null;
+  }, [initialSessionId]);
+
+  const [sessions, setSessions] = useState<AiChatSession[]>(() => loadAiChatSessions());
+  const [activeSessionId, setActiveSessionId] = useState<string>(() =>
+    initialSession?.id ?? createAiSessionId(),
+  );
+  const [activeSessionCreatedAt, setActiveSessionCreatedAt] = useState<number>(() =>
+    initialSession?.createdAtEpochMs ?? Date.now(),
+  );
+  const [activeSessionTitle, setActiveSessionTitle] = useState<string>(() =>
+    initialSession?.title ?? 'New AI Chat',
+  );
+  const [activeSessionProject, setActiveSessionProject] = useState<{
+    id: string | null;
+    name: string | null;
+  }>(() =>
+    initialSession
+      ? { id: initialSession.projectId, name: initialSession.projectName }
+      : { id: selectedProjectId, name: selectedProject?.name ?? null },
+  );
+  const [messages, setMessages] = useState<AiChatMessage[]>(() => initialSession?.messages ?? []);
   const [input, setInput] = useState('');
-  const [thinkingLevel, setThinkingLevel] = useState<ReaAiThinkingLevel>('medium');
+  const [thinkingLevel, setThinkingLevel] = useState<ReaAiThinkingLevel>(
+    () => initialSession?.thinkingLevel ?? 'medium',
+  );
   const [requireEditApproval, setRequireEditApproval] = useState(true);
   const [isRunning, setIsRunning] = useState(false);
   const [health, setHealth] = useState<AiHealthStatus | null>(null);
   const [pendingApproval, setPendingApproval] = useState<PendingEditApproval | null>(null);
   const [attachedFile, setAttachedFile] = useState<{ label: string; content: string } | null>(null);
 
-  const priorStepsRef = useRef<unknown[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  const priorStepsRef = useRef<unknown[]>(initialSession?.priorSteps ?? []);
+  const lastSavedKeyRef = useRef<string>(
+    initialSession
+      ? `${initialSession.id}|${initialSession.thinkingLevel}|${initialSession.projectId ?? ''}|${initialSession.projectName ?? ''}|${initialSession.messages.length}|${initialSession.messages.map((m) => `${m.id}:${m.text.length}:${m.toolCalls?.length ?? 0}:${m.toolCalls?.map((t) => t.status).join(',') ?? ''}`).join(';')}`
+      : '',
+  );
   const abortRef = useRef<AbortController | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const filteredSessions = useMemo(
+    () => filterAiChatSessions(sessions, historyQuery),
+    [sessions, historyQuery],
+  );
+
+  const buildSessionSaveKey = (
+    id: string,
+    level: ReaAiThinkingLevel,
+    project: { id: string | null; name: string | null },
+    msgs: AiChatMessage[],
+  ) =>
+    `${id}|${level}|${project.id ?? ''}|${project.name ?? ''}|${msgs.length}|${msgs.map((m) => `${m.id}:${m.text.length}:${m.toolCalls?.length ?? 0}:${m.toolCalls?.map((t) => t.status).join(',') ?? ''}`).join(';')}`;
+
+  // If navigated directly to a specific saved session (e.g. from HistoryScreen), load it cleanly
+  useEffect(() => {
+    if (!initialSessionId) return;
+    const all = loadAiChatSessions();
+    setSessions(all);
+    const target = all.find((s) => s.id === initialSessionId);
+    if (!target) return;
+    const targetProject = { id: target.projectId, name: target.projectName };
+    lastSavedKeyRef.current = buildSessionSaveKey(
+      target.id,
+      target.thinkingLevel,
+      targetProject,
+      target.messages,
+    );
+    abortRef.current?.abort();
+    setPendingApproval(null);
+    setIsRunning(false);
+    setActiveSessionId(target.id);
+    setActiveSessionCreatedAt(target.createdAtEpochMs);
+    setActiveSessionTitle(target.title);
+    setActiveSessionProject(targetProject);
+    setMessages(target.messages);
+    setThinkingLevel(target.thinkingLevel);
+    priorStepsRef.current = target.priorSteps ?? [];
+    setActiveAiSessionId(target.id);
+    if (target.projectId && projects.some((p) => p.id === target.projectId)) {
+      selectProject(target.projectId);
+    }
+  }, [initialSessionId, projects, selectProject]);
 
   useEffect(() => {
     let active = true;
@@ -238,9 +320,46 @@ export function AiScreen() {
     };
   }, []);
 
+  // Auto-save current session only when its content or explicit metadata actually changes
   useEffect(() => {
-    saveMessages(messages);
-  }, [messages]);
+    if (messages.length === 0) return;
+    const saveKey = buildSessionSaveKey(
+      activeSessionId,
+      thinkingLevel,
+      activeSessionProject,
+      messages,
+    );
+    if (saveKey === lastSavedKeyRef.current) return;
+    lastSavedKeyRef.current = saveKey;
+    const firstUser = messages.find((m) => m.role === 'user');
+    const title =
+      activeSessionTitle && activeSessionTitle !== 'New AI Chat'
+        ? activeSessionTitle
+        : deriveSessionTitle(firstUser?.text ?? 'AI Chat');
+    if (title !== activeSessionTitle && firstUser) {
+      setActiveSessionTitle(title);
+    }
+    const updated = upsertAiChatSession({
+      id: activeSessionId,
+      title,
+      projectId: activeSessionProject.id,
+      projectName: activeSessionProject.name,
+      thinkingLevel,
+      messages,
+      priorSteps: priorStepsRef.current,
+      createdAtEpochMs: activeSessionCreatedAt,
+      updatedAtEpochMs: Date.now(),
+    });
+    setSessions(updated);
+    setActiveAiSessionId(activeSessionId);
+  }, [
+    messages,
+    activeSessionId,
+    activeSessionCreatedAt,
+    activeSessionTitle,
+    activeSessionProject,
+    thinkingLevel,
+  ]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -272,10 +391,74 @@ export function AiScreen() {
     abortRef.current?.abort();
     setPendingApproval(null);
     priorStepsRef.current = [];
+    lastSavedKeyRef.current = '';
+    const nextId = createAiSessionId();
+    setActiveSessionId(nextId);
+    setActiveSessionCreatedAt(Date.now());
+    setActiveSessionTitle('New AI Chat');
+    setActiveSessionProject({ id: selectedProjectId, name: selectedProject?.name ?? null });
+    setActiveAiSessionId(null);
     setMessages([]);
     setAttachedFile(null);
     setIsRunning(false);
-    localStorage.removeItem(CHAT_STORAGE_KEY);
+    setHistoryOpen(false);
+  };
+
+  const handleOpenSession = (session: AiChatSession) => {
+    const targetProject = { id: session.projectId, name: session.projectName };
+    lastSavedKeyRef.current = buildSessionSaveKey(
+      session.id,
+      session.thinkingLevel,
+      targetProject,
+      session.messages,
+    );
+    abortRef.current?.abort();
+    setPendingApproval(null);
+    setIsRunning(false);
+    setActiveSessionId(session.id);
+    setActiveSessionCreatedAt(session.createdAtEpochMs);
+    setActiveSessionTitle(session.title);
+    setActiveSessionProject(targetProject);
+    setMessages(session.messages);
+    setThinkingLevel(session.thinkingLevel);
+    priorStepsRef.current = session.priorSteps ?? [];
+    setActiveAiSessionId(session.id);
+    if (session.projectId && projects.some((p) => p.id === session.projectId)) {
+      selectProject(session.projectId);
+    }
+    setHistoryOpen(false);
+    setEditingSessionId(null);
+    setConfirmClearAll(false);
+  };
+
+  const handleSaveRename = (sessionId: string) => {
+    const cleaned = editingTitle.trim();
+    if (!cleaned) {
+      setEditingSessionId(null);
+      return;
+    }
+    const next = renameAiChatSession(sessionId, cleaned);
+    setSessions(next);
+    if (sessionId === activeSessionId) {
+      setActiveSessionTitle(deriveSessionTitle(cleaned));
+    }
+    setEditingSessionId(null);
+  };
+
+  const handleDeleteSession = (sessionId: string) => {
+    const next = deleteAiChatSession(sessionId);
+    setSessions(next);
+    if (sessionId === activeSessionId) {
+      handleResetChat();
+    }
+  };
+
+  const handleClearAllSessions = () => {
+    clearAllAiChatSessions();
+    setSessions([]);
+    setConfirmClearAll(false);
+    handleResetChat();
+    showSnackbar('All saved AI chats cleared.');
   };
 
   const handleStop = () => {
@@ -452,6 +635,25 @@ export function AiScreen() {
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setSessions(loadAiChatSessions());
+              setConfirmClearAll(false);
+              setEditingSessionId(null);
+              setHistoryOpen(true);
+            }}
+            aria-label="Chat history"
+            title="Chat history"
+            className="h-9 px-2 rounded-xl flex items-center gap-1 text-ink-secondary hover:text-ink-primary hover:bg-surface-container transition-colors"
+          >
+            <History className="h-4.5 w-4.5" />
+            {sessions.length > 0 && (
+              <span className="font-mono-code text-[10px] tabular-nums">
+                {sessions.length}
+              </span>
+            )}
+          </button>
           {messages.length > 0 && (
             <button
               type="button"
@@ -482,7 +684,12 @@ export function AiScreen() {
           <select
             aria-label="Active APK project"
             value={selectedProjectId ?? ''}
-            onChange={(e) => selectProject(e.target.value || null)}
+            onChange={(e) => {
+              const nextId = e.target.value || null;
+              const nextProj = nextId ? projects.find((p) => p.id === nextId) : undefined;
+              selectProject(nextId);
+              setActiveSessionProject({ id: nextId, name: nextProj?.name ?? null });
+            }}
             className="w-full min-w-0 rounded-lg border border-outline-variant bg-surface px-2 py-1.5 text-xs text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             <option value="">All / No APK selected</option>
@@ -534,7 +741,7 @@ export function AiScreen() {
             <AlertTriangle className="h-4 w-4 text-caution shrink-0 mt-0.5" />
             <div className="min-w-0">
               {health.ok && !health.configured
-                ? 'Gemini is ready to use once the server key is configured in Settings > Secrets.'
+                ? "Gemini is ready to use once the server key is configured in AI Studio's Settings > Secrets (not the app's internal Settings screen)."
                 : health.error || 'AI backend is currently unreachable.'}
             </div>
           </div>
@@ -766,6 +973,218 @@ export function AiScreen() {
           </div>
         </div>
       </div>
+
+      {/* Saved AI Chats History Drawer */}
+      {historyOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/60"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Saved AI chat history"
+          onClick={() => setHistoryOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm h-full bg-surface border-l border-outline-variant flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 px-4 py-3 border-b border-outline-variant flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <History className="h-4.5 w-4.5 text-primary shrink-0" />
+                <h2 className="font-display text-base font-bold text-ink-primary truncate">
+                  Saved AI Chats ({sessions.length})
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                aria-label="Close chat history"
+                className="h-8 w-8 rounded-lg flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-container"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="shrink-0 p-3 border-b border-outline-variant/60 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleResetChat}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-primary text-on-primary px-3 py-2 text-xs font-semibold hover:opacity-90 transition-opacity"
+              >
+                <Plus className="h-4 w-4" />
+                New AI Chat
+              </button>
+
+              <label className="relative flex items-center">
+                <Search className="h-3.5 w-3.5 text-ink-secondary absolute left-2.5 pointer-events-none" />
+                <input
+                  type="text"
+                  value={historyQuery}
+                  onChange={(e) => setHistoryQuery(e.target.value)}
+                  placeholder="Search saved chats…"
+                  aria-label="Search saved chats"
+                  className="w-full rounded-lg border border-outline-variant bg-surface-low pl-8 pr-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                />
+              </label>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-2">
+              {filteredSessions.length === 0 ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 px-4 py-8 text-ink-secondary">
+                  <MessageSquare className="h-7 w-7 opacity-60" />
+                  <div className="text-sm font-semibold text-ink-primary">
+                    {sessions.length === 0 ? 'No saved chats yet' : 'No matching chats'}
+                  </div>
+                  <p className="text-xs">
+                    {sessions.length === 0
+                      ? 'Every AI conversation is saved locally on this device so you can reopen and continue it later.'
+                      : 'Try a different search keyword.'}
+                  </p>
+                </div>
+              ) : (
+                filteredSessions.map((session) => {
+                  const isCurrent = session.id === activeSessionId && messages.length > 0;
+                  const toolCount = countSessionToolCalls(session);
+                  const isEditing = editingSessionId === session.id;
+                  return (
+                    <div
+                      key={session.id}
+                      className={`rounded-xl border p-2.5 transition-colors flex flex-col gap-1.5 ${
+                        isCurrent
+                          ? 'border-primary/60 bg-primary-container/25'
+                          : 'border-outline-variant bg-surface-low hover:border-primary/40'
+                      }`}
+                    >
+                      {isEditing ? (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={editingTitle}
+                            onChange={(e) => setEditingTitle(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveRename(session.id);
+                              if (e.key === 'Escape') setEditingSessionId(null);
+                            }}
+                            aria-label="Rename chat"
+                            autoFocus
+                            className="flex-1 min-w-0 rounded-lg border border-outline-variant bg-surface px-2 py-1 text-xs text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSaveRename(session.id)}
+                            aria-label="Save chat name"
+                            className="h-7 w-7 rounded-lg bg-primary text-on-primary flex items-center justify-center shrink-0"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSessionId(null)}
+                            aria-label="Cancel rename"
+                            className="h-7 w-7 rounded-lg border border-outline-variant flex items-center justify-center text-ink-secondary shrink-0"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenSession(session)}
+                            className="flex-1 min-w-0 text-left"
+                          >
+                            <div className="text-xs font-semibold text-ink-primary line-clamp-2 leading-snug">
+                              {session.title}
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-ink-secondary">
+                              {session.projectName && (
+                                <span className="font-mono-code text-primary truncate max-w-[140px]">
+                                  {session.projectName}
+                                </span>
+                              )}
+                              <span className="whitespace-nowrap">
+                                {session.messages.length} {session.messages.length === 1 ? 'msg' : 'msgs'}
+                              </span>
+                              {toolCount > 0 && (
+                                <span className="whitespace-nowrap">
+                                  {toolCount} {toolCount === 1 ? 'tool' : 'tools'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-ink-secondary">
+                              {formatTimestamp(session.updatedAtEpochMs)}
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingSessionId(session.id);
+                                setEditingTitle(session.title);
+                              }}
+                              aria-label="Rename chat"
+                              title="Rename"
+                              className="h-7 w-7 rounded-lg flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-container"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSession(session.id)}
+                              aria-label="Delete chat"
+                              title="Delete"
+                              className="h-7 w-7 rounded-lg flex items-center justify-center text-ink-secondary hover:text-error hover:bg-error-container/40"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {sessions.length > 0 && (
+              <div className="shrink-0 p-3 border-t border-outline-variant/60">
+                {confirmClearAll ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-error font-medium">
+                      Delete all {sessions.length} chats?
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearAll(false)}
+                        className="rounded-lg border border-outline-variant px-2.5 py-1 text-[11px] text-ink-primary hover:bg-surface-container"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearAllSessions}
+                        className="rounded-lg bg-error text-on-error px-2.5 py-1 text-[11px] font-semibold hover:opacity-90"
+                      >
+                        Clear All
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(true)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-outline-variant px-3 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-error hover:border-error/50 transition-colors"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Clear All Chat History
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
