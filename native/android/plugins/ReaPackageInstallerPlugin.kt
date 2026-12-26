@@ -416,8 +416,8 @@ class ReaPackageInstallerPlugin : Plugin() {
                         put("stagedRelativePaths", arr)
                         put("splitCount", stagedEntries.size)
                         put("totalBytes", totalBytes)
-                        put("packageName", coherence.base?.packageName)
-                        put("versionCode", coherence.base?.versionCode)
+                        put("packageName", coherence.base?.packageName ?: JSObject.NULL)
+                        put("versionCode", coherence.base?.versionCode ?: JSObject.NULL)
                         put("versionName", coherence.base?.versionName ?: JSObject.NULL)
                         put("signingCertSha256", coherence.base?.signingCertSha256s?.firstOrNull() ?: JSObject.NULL)
                         put("signingCertSha256s", signers)
@@ -946,7 +946,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                 JSObject().apply {
                     put("launched", true)
                     put("packageName", packageName)
-                    put("componentName", componentName)
+                    put("componentName", componentName ?: JSObject.NULL)
                     put("evidenceType", "OBSERVED_DEVICE")
                     put("note", "Launch requested via PackageManager; does not prove app rendered correctly.")
                 },

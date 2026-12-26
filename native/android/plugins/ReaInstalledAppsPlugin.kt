@@ -182,7 +182,7 @@ class ReaInstalledAppsPlugin : Plugin() {
                             put("versionCode", versionCode)
                             put("targetSdk", appInfo?.targetSdkVersion ?: 0)
                             put("isSystemApp", isSystem)
-                            put("installerSource", installer)
+                            put("installerSource", installer ?: JSObject.NULL)
                             put("canLaunch", true)
                         },
                     )

@@ -293,7 +293,7 @@ class ReaShizukuPlugin : Plugin() {
             val ai = ri.activityInfo ?: continue
             val pkg = ai.packageName ?: continue
             if (!seen.add(pkg)) continue
-            val isSystem = (ai.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val isSystem = ((ai.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
             if (!includeSystem && isSystem) continue
             if (apps.length() >= ReaShizukuOperationRegistry.MAX_LAUNCHER_APPS) {
                 truncated = true
@@ -476,7 +476,7 @@ class ReaShizukuPlugin : Plugin() {
                 JSObject().apply {
                     put("granted", status.optBoolean("authorized", false))
                     put("binderAlive", status.optBoolean("binderAlive", false))
-                    put("reasonCode", status.getString("reasonCode", "SHIZUKU_NOT_RUNNING"))
+                    put("reasonCode", status.getString("reasonCode", "SHIZUKU_NOT_RUNNING") ?: "SHIZUKU_NOT_RUNNING")
                     put("evidenceType", "OBSERVED_DEVICE")
                 },
             )
@@ -530,10 +530,10 @@ class ReaShizukuPlugin : Plugin() {
             call.resolve(
                 JSObject().apply {
                     put("backendUid", status.opt("backendUid") ?: JSObject.NULL)
-                    put("identity", status.getString("identity", "UNKNOWN"))
+                    put("identity", status.getString("identity", "UNKNOWN") ?: "UNKNOWN")
                     put("authorized", status.optBoolean("authorized", false))
                     put("binderAlive", status.optBoolean("binderAlive", false))
-                    put("reasonCode", status.getString("reasonCode", "SHIZUKU_NOT_RUNNING"))
+                    put("reasonCode", status.getString("reasonCode", "SHIZUKU_NOT_RUNNING") ?: "SHIZUKU_NOT_RUNNING")
                     put("evidenceType", "OBSERVED_DEVICE")
                 },
             )
@@ -550,7 +550,7 @@ class ReaShizukuPlugin : Plugin() {
                 JSObject().apply {
                     put("operations", ReaShizukuOperationRegistry.toJsArray())
                     put("operationCount", ReaShizukuOperationRegistry.SPECS.size)
-                    put("identity", status.getString("identity", "UNKNOWN"))
+                    put("identity", status.getString("identity", "UNKNOWN") ?: "UNKNOWN")
                     put("binderAlive", status.optBoolean("binderAlive", false))
                     put("authorized", status.optBoolean("authorized", false))
                     put("logReaderAttached", ReaShizukuLogReaderHolder.get() != null)
@@ -580,7 +580,7 @@ class ReaShizukuPlugin : Plugin() {
                 return
             }
             val status = buildStatusObject()
-            val reason = status.getString("reasonCode", "SHIZUKU_NOT_RUNNING")
+            val reason = status.getString("reasonCode", "SHIZUKU_NOT_RUNNING") ?: "SHIZUKU_NOT_RUNNING"
             if (reason != "OK") {
                 call.resolve(
                     JSObject().apply {
@@ -678,8 +678,8 @@ class ReaShizukuPlugin : Plugin() {
         }
 
         val status = buildStatusObject()
-        val identity = status.getString("identity", "UNKNOWN")
-        val statusReason = status.getString("reasonCode", "SHIZUKU_NOT_RUNNING")
+        val identity = status.getString("identity", "UNKNOWN") ?: "UNKNOWN"
+        val statusReason = status.getString("reasonCode", "SHIZUKU_NOT_RUNNING") ?: "SHIZUKU_NOT_RUNNING"
         if (statusReason != "OK") {
             resolveOperationFailure(
                 call, spec.id, identity, args, confirmationSatisfied,
@@ -763,13 +763,14 @@ class ReaShizukuPlugin : Plugin() {
                         resolveOperationFailure(call, spec.id, identity, args, confirmationSatisfied, "INVALID_PACKAGE_NAME", "A valid Android package name is required.")
                         return
                     }
-                    val outcome = ReaShizukuHiddenApiBridge.forceStopPackage(pkg!!.trim())
+                    val cleanPkg = pkg!!.trim()
+                    val outcome = ReaShizukuHiddenApiBridge.forceStopPackage(cleanPkg)
                     if (!outcome.ok) {
                         resolveOperationFailure(call, spec.id, identity, args, confirmationSatisfied, outcome.reasonCode, outcome.safeMessage)
                         return
                     }
                     JSObject().apply {
-                        put("packageName", pkg.trim())
+                        put("packageName", cleanPkg)
                         put("forceStopDispatched", true)
                         put("safeMessage", outcome.safeMessage)
                         put("evidenceType", "OBSERVED_DEVICE")
@@ -825,8 +826,8 @@ class ReaShizukuPlugin : Plugin() {
                     if (!ok) {
                         resolveOperationFailure(
                             call, spec.id, identity, args, confirmationSatisfied,
-                            payload.getString("reasonCode", "UNSUPPORTED_ON_DEVICE"),
-                            payload.getString("safeMessage", "Bounded logcat is unavailable."),
+                            payload.getString("reasonCode", "UNSUPPORTED_ON_DEVICE") ?: "UNSUPPORTED_ON_DEVICE",
+                            payload.getString("safeMessage", "Bounded logcat is unavailable.") ?: "Bounded logcat is unavailable.",
                         )
                         return
                     }
@@ -898,8 +899,8 @@ class ReaShizukuPlugin : Plugin() {
         }
 
         val status = buildStatusObject()
-        val identity = status.getString("identity", "UNKNOWN")
-        val statusReason = status.getString("reasonCode", "SHIZUKU_NOT_RUNNING")
+        val identity = status.getString("identity", "UNKNOWN") ?: "UNKNOWN"
+        val statusReason = status.getString("reasonCode", "SHIZUKU_NOT_RUNNING") ?: "SHIZUKU_NOT_RUNNING"
         if (statusReason != "OK") {
             resolveOperationFailure(call, "LOGCAT_READ_BOUNDED", identity, args, confirmationSatisfied, statusReason, "Shizuku backend is not authorized or running.")
             return
@@ -917,8 +918,8 @@ class ReaShizukuPlugin : Plugin() {
         if (!ok) {
             resolveOperationFailure(
                 call, "LOGCAT_READ_BOUNDED", identity, args, confirmationSatisfied,
-                payload.getString("reasonCode", "UNSUPPORTED_ON_DEVICE"),
-                payload.getString("safeMessage", "Bounded logcat is unavailable."),
+                payload.getString("reasonCode", "UNSUPPORTED_ON_DEVICE") ?: "UNSUPPORTED_ON_DEVICE",
+                payload.getString("safeMessage", "Bounded logcat is unavailable.") ?: "Bounded logcat is unavailable.",
             )
             return
         }
