@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: apk-inspector-rea-backend
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/ai/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: REA_ALLOWED_ORIGINS
+        sync: false
+      - key: REA_AI_RATE_LIMIT_PER_MIN
+        value: "30"

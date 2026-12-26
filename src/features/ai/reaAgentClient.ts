@@ -68,9 +68,33 @@ interface ApiStepResponse {
   message?: string;
 }
 
+function getConfiguredAiApiBaseUrl(): string | undefined {
+  const meta = import.meta as unknown as { env?: Record<string, string | undefined> };
+  return meta.env?.VITE_AI_API_BASE_URL;
+}
+
+export function resolveAiApiUrl(path: string, rawBase?: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const candidate = (rawBase ?? getConfiguredAiApiBaseUrl() ?? '').trim();
+  if (!candidate) return normalizedPath;
+  try {
+    const parsed = new URL(candidate);
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (parsed.protocol !== 'https:' && !isLocalHttp) {
+      return normalizedPath;
+    }
+    const basePath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${basePath}${normalizedPath}`;
+  } catch {
+    return normalizedPath;
+  }
+}
+
 export async function checkReaAiHealth(): Promise<AiHealthStatus> {
   try {
-    const res = await fetch('/api/ai/health', { cache: 'no-store' });
+    const res = await fetch(resolveAiApiUrl('/api/ai/health'), { cache: 'no-store' });
     if (!res.ok) {
       return {
         ok: false,
@@ -145,7 +169,7 @@ async function callServerStep(
   activeProjectContext: string,
   signal: AbortSignal,
 ): Promise<ApiStepResponse> {
-  const res = await fetch('/api/ai/step', {
+  const res = await fetch(resolveAiApiUrl('/api/ai/step'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,

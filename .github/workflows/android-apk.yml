@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag matching v<package.json version> (e.g., v1.87.0)'
+        description: 'Release tag matching v<package.json version> (e.g., v1.88.0)'
         type: string
         required: true
       confirm_public_release:
@@ -85,6 +85,8 @@ jobs:
         run: npx --yes tsx --test src/features/localExecution/tests/androidInjector.test.ts src/features/localExecution/tests/reaShizukuPlugin.test.ts
 
       - name: Build web app
+        env:
+          VITE_AI_API_BASE_URL: ${{ vars.VITE_AI_API_BASE_URL }}
         run: npm run build
 
       - name: Clean Capacitor Android generation & idempotent plugin injection
@@ -187,6 +189,8 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Typecheck, test, and build web app
+        env:
+          VITE_AI_API_BASE_URL: ${{ vars.VITE_AI_API_BASE_URL }}
         run: npm run typecheck && npm run test && npm run build
 
       - name: Generate Capacitor Android project and inject native plugins

@@ -12,7 +12,7 @@ import {
   redactPotentialSecrets,
   truncateToolText,
 } from '../features/ai/reaAgentTools';
-import { extractThoughtTexts } from '../features/ai/reaAgentClient';
+import { extractThoughtTexts, resolveAiApiUrl } from '../features/ai/reaAgentClient';
 import { executeReaTool } from '../features/ai/reaToolExecutor';
 import {
   LEGACY_AI_CHAT_STORAGE_KEY,
@@ -253,5 +253,30 @@ describe('REA AI Agent (Gemini 3.5 Flash-Lite)', () => {
 
     clearAllAiChatSessions(memStorage);
     assert.equal(loadAiChatSessions(memStorage).length, 0);
+  });
+
+  it('validates Render backend base URLs and enforces CORS/rate-limit safeguards', () => {
+    assert.equal(resolveAiApiUrl('/api/ai/step', ''), '/api/ai/step');
+    assert.equal(
+      resolveAiApiUrl('/api/ai/step', 'https://apk-inspector-rea-backend.onrender.com/'),
+      'https://apk-inspector-rea-backend.onrender.com/api/ai/step',
+    );
+    assert.equal(
+      resolveAiApiUrl('api/ai/health', 'http://localhost:3000'),
+      'http://localhost:3000/api/ai/health',
+    );
+    assert.equal(resolveAiApiUrl('/api/ai/step', 'http://evil.example.com'), '/api/ai/step');
+    assert.equal(resolveAiApiUrl('/api/ai/step', 'javascript:alert(1)'), '/api/ai/step');
+
+    const serverSrc = readFileSync('server.ts', 'utf8');
+    assert.match(serverSrc, /trust proxy/);
+    assert.match(serverSrc, /REA_ALLOWED_ORIGINS/);
+    assert.equal(serverSrc.includes("Access-Control-Allow-Origin', '*'"), false);
+    assert.match(serverSrc, /RATE_LIMITED/);
+
+    const renderYaml = readFileSync('render.yaml', 'utf8');
+    assert.match(renderYaml, /healthCheckPath:\s*\/api\/ai\/health/);
+    assert.match(renderYaml, /key:\s*GEMINI_API_KEY/);
+    assert.match(renderYaml, /sync:\s*false/);
   });
 });

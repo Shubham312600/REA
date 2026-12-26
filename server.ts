@@ -31,6 +31,24 @@ function createGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function parseAllowedOrigins(raw: string | undefined): Set<string> {
+  const set = new Set<string>();
+  if (!raw) return set;
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim().replace(/\/+$/, '');
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'capacitor:') {
+        set.add(parsed.origin === 'null' ? `${parsed.protocol}//${parsed.host}` : parsed.origin);
+      }
+    } catch {
+      // Ignore malformed origin entries
+    }
+  }
+  return set;
+}
+
 function classifyGeminiError(err: unknown): { status: number; code: string; message: string } {
   const raw = err instanceof Error ? err.message : String(err ?? 'Unknown error');
   const safeMsg = redactPotentialSecrets(raw);
@@ -46,21 +64,21 @@ function classifyGeminiError(err: unknown): { status: number; code: string; mess
     return {
       status: 403,
       code: 'PERMISSION_DENIED',
-      message: 'Gemini API access was denied. Check GEMINI_API_KEY in AI Studio Settings > Secrets.',
+      message: 'Gemini API access was denied. Check GEMINI_API_KEY in your server environment (AI Studio Settings > Secrets or Render Environment Variables).',
     };
   }
   if (numericStatus === 400 && /API_KEY_INVALID|invalid api key/i.test(safeMsg)) {
     return {
       status: 400,
       code: 'API_KEY_INVALID',
-      message: 'The configured GEMINI_API_KEY appears invalid. Verify it in AI Studio Settings > Secrets.',
+      message: 'The configured GEMINI_API_KEY appears invalid. Verify it in your server environment (AI Studio Settings > Secrets or Render Environment Variables).',
     };
   }
   if (numericStatus === 429 || /RESOURCE_EXHAUSTED/i.test(safeMsg)) {
     return {
       status: 429,
       code: 'RESOURCE_EXHAUSTED',
-      message: 'Gemini API rate or quota limit reached. Wait a moment or check your billing tier in AI Studio Settings > Secrets.',
+      message: 'Gemini API rate or quota limit reached. Wait a moment or check your billing tier in your provider dashboard.',
     };
   }
   if (numericStatus === 404 || /NOT_FOUND/i.test(safeMsg)) {
@@ -128,7 +146,56 @@ function extractCombinedOutputText(steps: unknown[] | undefined, fallback?: stri
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
+
+  const allowedOrigins = parseAllowedOrigins(process.env.REA_ALLOWED_ORIGINS);
+  const rawRateLimit = Number(process.env.REA_AI_RATE_LIMIT_PER_MIN || 30);
+  const rateLimitPerMin =
+    Number.isFinite(rawRateLimit) && rawRateLimit >= 1 && rawRateLimit <= 600
+      ? Math.floor(rawRateLimit)
+      : 30;
+  const rateBuckets = new Map<string, number[]>();
+
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && origin.length > 0) {
+      const host = req.headers['x-forwarded-host'] || req.headers.host;
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol).split(',')[0].trim();
+      let isSameOrigin = false;
+      try {
+        const parsedOrigin = new URL(origin);
+        isSameOrigin = Boolean(
+          host &&
+          parsedOrigin.protocol === `${proto}:` &&
+          parsedOrigin.host === String(host).split(',')[0].trim(),
+        );
+      } catch {
+        isSameOrigin = false;
+      }
+
+      if (isSameOrigin || allowedOrigins.has(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        res.setHeader('Access-Control-Max-Age', '600');
+      } else {
+        res.status(403).json({
+          ok: false,
+          code: 'ORIGIN_NOT_ALLOWED',
+          message: 'Cross-origin request blocked. Add this origin to REA_ALLOWED_ORIGINS on the server.',
+        });
+        return;
+      }
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   app.get('/api/ai/health', (_req, res) => {
     const configured = Boolean(process.env.GEMINI_API_KEY?.trim());
@@ -141,12 +208,35 @@ async function startServer() {
   });
 
   app.post('/api/ai/step', async (req, res) => {
+    const now = Date.now();
+    const clientIp = req.ip || 'unknown';
+    const windowStart = now - 60_000;
+    const recent = (rateBuckets.get(clientIp) ?? []).filter((ts) => ts > windowStart);
+    if (recent.length >= rateLimitPerMin) {
+      res.setHeader('Retry-After', '60');
+      res.status(429).json({
+        ok: false,
+        code: 'RATE_LIMITED',
+        message: 'Too many AI requests. Please wait a minute before trying again.',
+      });
+      return;
+    }
+    recent.push(now);
+    rateBuckets.set(clientIp, recent);
+    if (rateBuckets.size > 2000) {
+      for (const [ip, timestamps] of rateBuckets.entries()) {
+        if (timestamps.every((ts) => ts <= windowStart)) {
+          rateBuckets.delete(ip);
+        }
+      }
+    }
+
     const ai = createGeminiClient();
     if (!ai) {
       res.status(503).json({
         ok: false,
         code: 'AI_NOT_CONFIGURED',
-        message: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in AI Studio Settings > Secrets.',
+        message: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in AI Studio Settings > Secrets or Render Environment Variables.',
       });
       return;
     }

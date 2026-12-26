@@ -1,19 +1,25 @@
-# REA v1.87.0 — Saved AI Agent Chat History
+# REA v1.88.0 — Render Backend Ready & Android API Routing
 
-Adds persistent local AI chat history so conversations can be automatically saved, searched, renamed, resumed with context, and deleted from either the AI Agent History drawer or the main History tab.
+Adds Render Blueprint deployment config (`render.yaml`), strict origin-allowlisted CORS, per-IP rate limiting, and HTTPS-validated `VITE_AI_API_BASE_URL` routing so standalone Android APKs can safely connect to a hosted Render backend without shipping API keys in the client.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `1.87.0`
-- **Version code:** `99`
-- **Release tag:** `v1.87.0`
+- **App version:** `1.88.0`
+- **Version code:** `100`
+- **Release tag:** `v1.88.0`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
-Download `app-release.apk` from GitHub Releases and install it on your Android device, or run the web workstation locally.
+Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v1.87.0
+## What's New in v1.88.0
 
+- **Render Blueprint (`render.yaml`):** Ready-to-deploy Node web service config using `npm install && npm run build`, `npm start`, and `/api/ai/health` health checks with `GEMINI_API_KEY` set strictly as a Render secret (`sync: false`).
+- **CORS Allowlist & Reverse-Proxy Hardening (`server.ts`):** Added `trust proxy` support, exact-origin `REA_ALLOWED_ORIGINS` allowlisting (supporting Capacitor origins like `https://localhost` and `capacitor://localhost` without wildcard `*`), and same-origin protocol+host verification.
+- **Per-IP Rate Limiting:** Added sliding-window rate limiting on `POST /api/ai/step` (`REA_AI_RATE_LIMIT_PER_MIN`, default `30`/min) returning HTTP `429` with `Retry-After`.
+- **Android / External Backend Routing (`VITE_AI_API_BASE_URL`):** Added `resolveAiApiUrl` in the AI client (enforcing `https://` for remote backends or `http://localhost`/`127.0.0.1` for local dev), wired into `.github/workflows/android-apk.yml`, and documented in `docs/RENDER_BACKEND_DEPLOY.md`.
+
+### Previous (v1.87.0)
 - **Saved AI Chat History Drawer:** Added a **History** button in the AI header with search, **New AI Chat**, resume with saved conversation context, inline rename, delete, and 2-step **Clear All** confirmation.
 - **AI Chats Inside Main History Tab:** Added an **AI Chats** filter chip to the bottom **History** tab so saved conversations can be browsed, deleted, or tapped to resume directly in the AI Agent.
 - **Secret Redaction & Automatic Migration:** Compacted saved sessions redact potential secrets, strip oversized raw tool payloads, and auto-migrate legacy single-chat storage safely.
