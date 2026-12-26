@@ -36,31 +36,72 @@ export function detectJavaVersion(appGradleText, capacitorBuildGradleText = '') 
   return '17';
 }
 
-export function detectAgpMajorVersion(rootGradleText = '') {
-  const match = /com\.android\.tools\.build:gradle:(\d+)/.exec(rootGradleText);
-  if (match) {
-    return Number(match[1]);
+export function stripGroovyComments(content = '') {
+  return content
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
+}
+
+export function detectAgpMajorVersion(rootGradleText = '', gradleWrapperPropsText = '') {
+  const classpathMatch = /com\.android\.tools\.build:gradle:(\d+)/.exec(rootGradleText);
+  if (classpathMatch) {
+    return Number(classpathMatch[1]);
+  }
+  const pluginDslMatch = /com\.android\.application['"]\s*(?:version\s*['"]|\s*\)\s*version\s*['"])(\d+)/.exec(rootGradleText);
+  if (pluginDslMatch) {
+    return Number(pluginDslMatch[1]);
+  }
+  if (/gradle-9\./.test(gradleWrapperPropsText)) {
+    return 9;
   }
   return 8;
 }
 
-export function detectCompileSdkVersion(variablesGradleText = '', appGradleText = '') {
-  const varMatch = /compileSdkVersion\s*=\s*(\d+)/.exec(variablesGradleText);
+export function detectCompileSdkVersion(
+  variablesGradleText = '',
+  appGradleText = '',
+  capacitorLibGradleText = '',
+) {
+  const cleanVars = stripGroovyComments(variablesGradleText);
+  const varMatch = /(?:ext\.)?compileSdkVersion\s*(?:=\s*|\s+)['"]?(\d+)['"]?/.exec(cleanVars);
   if (varMatch) {
     return varMatch[1];
   }
-  const appMatch = /compileSdk(?:Version)?\s*(?:=\s*)?(\d+)/.exec(appGradleText);
+  const cleanApp = stripGroovyComments(appGradleText);
+  const appTernaryMatch = /compileSdk(?:Version)?\s*(?:=\s*|\s+)rootProject\.hasProperty\([^)]*\)\s*\?[^:\n]+:\s*(\d+)/.exec(cleanApp);
+  if (appTernaryMatch) {
+    return appTernaryMatch[1];
+  }
+  const appMatch = /\bcompileSdk(?:Version)?\s*(?:=\s*|\s+)(\d+)\b/.exec(cleanApp);
   if (appMatch) {
     return appMatch[1];
+  }
+  const cleanCapLib = stripGroovyComments(capacitorLibGradleText);
+  const capLibMatch = /compileSdk(?:Version)?\s*(?:=\s*|\s+)rootProject\.hasProperty\([^)]*\)\s*\?[^:\n]+:\s*(\d+)/.exec(cleanCapLib)
+    ?? /\bcompileSdk(?:Version)?\s*(?:=\s*|\s+)(\d+)\b/.exec(cleanCapLib);
+  if (capLibMatch) {
+    return capLibMatch[1];
   }
   return null;
 }
 
-export function patchRootBuildGradle(content) {
+export function sanitizeGradlePropertiesForAgp9(content = '') {
+  return content
+    .replace(/^\s*android\.sdk\.defaultTargetSdkToCompileSdkIfUnset\s*=\s*false\s*\r?\n?/gm, '')
+    .replace(/^\s*android\.builtInKotlin\s*=\s*false\s*\r?\n?/gm, '')
+    .replace(/^\s*android\.newDsl\s*=\s*false\s*\r?\n?/gm, '');
+}
+
+export function hasExplicitNumericCompileSdk(appGradleText = '') {
+  const clean = stripGroovyComments(appGradleText);
+  return /\bcompileSdk(?:Version)?\s*(?:=\s*|\s+)\d+\b/.test(clean);
+}
+
+export function patchRootBuildGradle(content, gradleWrapperPropsText = '') {
   if (content.includes(GRADLE_MARKER) || content.includes('kotlin-gradle-plugin')) {
     return content;
   }
-  const agpMajor = detectAgpMajorVersion(content);
+  const agpMajor = detectAgpMajorVersion(content, gradleWrapperPropsText);
   if (agpMajor >= 9) {
     // AGP 9+ bundles Kotlin support natively; adding kotlin-gradle-plugin conflicts with it.
     return `${content.trimEnd()}\n\n${GRADLE_MARKER}: AGP ${agpMajor} provides built-in Kotlin support\n`;
@@ -85,11 +126,11 @@ export function patchAppBuildGradle(content, javaVersion = '17', options = {}) {
     updated = updated.replace(/^\s*apply\s+plugin:\s*['"](?:kotlin-android|org\.jetbrains\.kotlin\.android)['"]\s*\r?\n/gm, '');
 
     if (compileSdkVersion) {
-      const extCompileSdkPattern = /(compileSdk\s*=\s*|compileSdk\s+)rootProject\.ext\.compileSdkVersion/;
-      if (extCompileSdkPattern.test(updated)) {
-        updated = updated.replace(extCompileSdkPattern, `compileSdk = ${compileSdkVersion}`);
-      } else if (!/compileSdk(?:Version)?\s*(?:=\s*)?\d+/.test(updated)) {
-        const androidBlockPattern = /(android\s*\{)/;
+      const dynamicCompileSdkPattern = /\bcompileSdk(?:Version)?\s*(?:=\s*|\s+)(?:rootProject\.hasProperty\([^)]*\)\s*\?[^:\n]+:\s*\d+|rootProject\.ext\.compileSdkVersion|compileSdkVersion)\b/;
+      if (dynamicCompileSdkPattern.test(updated)) {
+        updated = updated.replace(dynamicCompileSdkPattern, `compileSdk = ${compileSdkVersion}`);
+      } else if (!hasExplicitNumericCompileSdk(updated)) {
+        const androidBlockPattern = /(\bandroid\s*\{)/;
         if (!androidBlockPattern.test(updated)) {
           throw new Error('Could not locate android block in android/app/build.gradle.');
         }
@@ -300,9 +341,24 @@ export function injectAndroidPlugins(repoRoot = process.cwd()) {
   const appGradlePath = join(appDir, 'build.gradle');
   const capBuildGradlePath = join(appDir, 'capacitor.build.gradle');
   const variablesGradlePath = join(androidDir, 'variables.gradle');
+  const wrapperPropsPath = join(androidDir, 'gradle', 'wrapper', 'gradle-wrapper.properties');
+  const gradlePropsPath = join(androidDir, 'gradle.properties');
+  const capLibGradlePath = join(repoRoot, 'node_modules', '@capacitor', 'android', 'capacitor', 'build.gradle');
+
   const rootGradle = readFileSync(rootGradlePath, 'utf8');
-  const agpMajor = detectAgpMajorVersion(rootGradle);
-  writeFileSync(rootGradlePath, patchRootBuildGradle(rootGradle));
+  const wrapperProps = existsSync(wrapperPropsPath)
+    ? readFileSync(wrapperPropsPath, 'utf8')
+    : '';
+  const agpMajor = detectAgpMajorVersion(rootGradle, wrapperProps);
+  writeFileSync(rootGradlePath, patchRootBuildGradle(rootGradle, wrapperProps));
+
+  if (agpMajor >= 9 && existsSync(gradlePropsPath)) {
+    const rawProps = readFileSync(gradlePropsPath, 'utf8');
+    const cleanProps = sanitizeGradlePropertiesForAgp9(rawProps);
+    if (cleanProps !== rawProps) {
+      writeFileSync(gradlePropsPath, cleanProps);
+    }
+  }
 
   const appGradle = readFileSync(appGradlePath, 'utf8');
   const capGradle = existsSync(capBuildGradlePath)
@@ -311,12 +367,18 @@ export function injectAndroidPlugins(repoRoot = process.cwd()) {
   const variablesGradle = existsSync(variablesGradlePath)
     ? readFileSync(variablesGradlePath, 'utf8')
     : '';
+  const capLibGradle = existsSync(capLibGradlePath)
+    ? readFileSync(capLibGradlePath, 'utf8')
+    : '';
   const javaVersion = detectJavaVersion(appGradle, capGradle);
-  const compileSdkVersion = detectCompileSdkVersion(variablesGradle, appGradle);
-  writeFileSync(
-    appGradlePath,
-    patchAppBuildGradle(appGradle, javaVersion, { agpMajor, compileSdkVersion }),
-  );
+  const compileSdkVersion = detectCompileSdkVersion(variablesGradle, appGradle, capLibGradle);
+  const patchedAppGradle = patchAppBuildGradle(appGradle, javaVersion, { agpMajor, compileSdkVersion });
+  if (agpMajor >= 9 && !hasExplicitNumericCompileSdk(patchedAppGradle)) {
+    throw new Error(
+      'android/app/build.gradle is still missing an explicit numeric compileSdk for AGP 9+. Check android/variables.gradle.',
+    );
+  }
+  writeFileSync(appGradlePath, patchedAppGradle);
 
   // Register plugins inside MainActivity
   const mainJavaPath = join(appDir, 'src', 'main', 'java', packagePath, 'MainActivity.java');

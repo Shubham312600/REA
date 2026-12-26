@@ -411,7 +411,7 @@ class ReaPackageInstallerPlugin : Plugin() {
             return
         }
         val requestedActivity = call.getString("activityName")?.trim()?.takeIf { it.isNotEmpty() }
-        if (requestedActivity != null && !Regex("^[A-Za-z][A-Za-z0-9_.$]*$").matches(requestedActivity)) {
+        if (requestedActivity != null && !Regex("^\\.?[A-Za-z][A-Za-z0-9_.$]*$").matches(requestedActivity)) {
             recordDiagnostic("launchInstalledPackage", "REJECTED", "INVALID_INPUT", "Invalid optional activity name.")
             call.reject("Invalid optional activity name.", "INVALID_INPUT")
             return

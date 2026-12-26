@@ -259,6 +259,46 @@ describe('Batch 7: Native Android Capacitor Foundation & CI Injection', () => {
     }
   });
 
+  it('inject-android-plugins.mjs handles ternary/commented compileSdk, missing variables.gradle, and breaking AGP 9 flags', async () => {
+    const mod = (await import('../../scripts/inject-android-plugins.mjs')) as {
+      detectAgpMajorVersion: (rootGradle?: string, wrapperProps?: string) => number;
+      detectCompileSdkVersion: (vars?: string, app?: string, capLib?: string) => string | null;
+      hasExplicitNumericCompileSdk: (app?: string) => boolean;
+      patchAppBuildGradle: (content: string, javaVersion?: string, opts?: { agpMajor?: number; compileSdkVersion?: string | null }) => string;
+      sanitizeGradlePropertiesForAgp9: (content: string) => string;
+    };
+
+    assert.equal(mod.detectAgpMajorVersion('plugins { id "com.android.application" version "9.4.1" }'), 9);
+    assert.equal(mod.detectAgpMajorVersion('', 'distributionUrl=https\\://services.gradle.org/distributions/gradle-9.8.2-all.zip'), 9);
+
+    // Commented compileSdk must not trick numeric detection
+    assert.equal(mod.hasExplicitNumericCompileSdk('// compileSdk = 35\nandroid {\n  namespace = "x"\n}'), false);
+    assert.equal(
+      mod.detectCompileSdkVersion('', '// compileSdk = 35\nandroid {}', "compileSdk = rootProject.hasProperty('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 37"),
+      '37',
+    );
+
+    const ternaryAppGradle = `apply plugin: 'com.android.application'\nandroid {\n    namespace = "com.example.app"\n    compileSdk = rootProject.hasProperty('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 36\n}\n`;
+    const patchedTernary = mod.patchAppBuildGradle(ternaryAppGradle, '21', { agpMajor: 9, compileSdkVersion: '37' });
+    assert.match(patchedTernary, /compileSdk = 37/);
+    assert.equal(mod.hasExplicitNumericCompileSdk(patchedTernary), true);
+
+    const missingSdkAppGradle = `apply plugin: 'com.android.application'\nandroid {\n    namespace = "com.example.app"\n}\n`;
+    const patchedMissing = mod.patchAppBuildGradle(missingSdkAppGradle, '21', { agpMajor: 9, compileSdkVersion: '37' });
+    assert.match(patchedMissing, /compileSdk = 37/);
+
+    const dirtyProps = `org.gradle.jvmargs=-Xmx1536m\nandroid.builtInKotlin=false\nandroid.sdk.defaultTargetSdkToCompileSdkIfUnset=false\nandroid.newDsl=false\nandroid.useAndroidX=true\n`;
+    const cleanProps = mod.sanitizeGradlePropertiesForAgp9(dirtyProps);
+    assert.equal(cleanProps.includes('android.builtInKotlin=false'), false);
+    assert.equal(cleanProps.includes('defaultTargetSdkToCompileSdkIfUnset=false'), false);
+    assert.equal(cleanProps.includes('android.newDsl=false'), false);
+    assert.match(cleanProps, /android\.useAndroidX=true/);
+
+    // Ensure ReaPackageInstallerPlugin accepts leading-dot activity shorthand (.MainActivity)
+    const installerKt = readFileSync(join(process.cwd(), 'native', 'android', 'plugins', 'ReaPackageInstallerPlugin.kt'), 'utf8');
+    assert.match(installerKt, /Regex\("\^\\\\\.\?\[A-Za-z\]/);
+  });
+
   it('enforces strict security hygiene across all Kotlin Capacitor plugin sources', () => {
     const dir = join(process.cwd(), 'native', 'android', 'plugins');
     const files = readdirSync(dir).filter((f) => f.endsWith('.kt'));
