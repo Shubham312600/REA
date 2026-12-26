@@ -214,13 +214,15 @@ describe('Batch 7 Final Corpus: End-to-End Live Preview & Runtime Repair Verific
     });
     assert.equal(cancelled.reason, 'CANCELLED');
 
+    const malformedXml = '<LinearLayout><TextView></LinearLayout>';
+    const malformedCompile = compileLayoutToIr(makeScreen(), malformedXml, [], DEFAULT_DEVICE_PROFILE);
     const malformed = analyzeZeroNodeScreen({
       screen: makeScreen(),
-      rawXml: '<LinearLayout><TextView></LinearLayout>',
+      rawXml: malformedXml,
       extraction: null,
       decompilerData: baseData,
       splitCount: 1,
-      diagnostics: [],
+      diagnostics: malformedCompile.diagnostics,
     });
     assert.equal(malformed.reason, 'MALFORMED_XML');
 
