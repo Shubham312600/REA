@@ -19,6 +19,7 @@ import {
   verifyGatewayToken,
   type EmulatorBackendAdapter,
 } from './gatewayCore';
+import { createAdbEmulatorAdapter } from './adbAdapter';
 
 export interface EmulatorGatewayServerOptions {
   pairingToken: string;
@@ -412,13 +413,24 @@ export function createEmulatorGatewayServer(options: EmulatorGatewayServerOption
       return;
     }
 
-    // Stream channel: sends session state snapshot & accepts structured input events.
+    // Stream channel: sends session state snapshot, pushes live VIDEO_FRAMEs, and accepts structured input events.
     socket.write(encodeWsTextFrame(JSON.stringify({ type: 'SESSION_STATE', session: owned.data })));
+    const unsubFrames = manager.adapter.subscribeFrames?.(sessionId, (frame) => {
+      if (!socket.destroyed) {
+        socket.write(encodeWsTextFrame(JSON.stringify({ type: 'VIDEO_FRAME', ...frame })));
+      }
+    });
+    const cleanupFrames = () => {
+      unsubFrames?.();
+    };
+    socket.on('close', cleanupFrames);
+    socket.on('error', cleanupFrames);
     let pending = Buffer.alloc(0);
     socket.on('data', (chunk: Buffer) => {
       pending = Buffer.concat([pending, chunk]);
       const decoded = decodeWsClientFrames(pending);
       if (decoded.error) {
+        cleanupFrames();
         socket.write(encodeWsTextFrame(JSON.stringify({ type: 'ERROR', code: 'FRAME_TOO_LARGE', message: decoded.error })));
         socket.end();
         return;
@@ -426,6 +438,7 @@ export function createEmulatorGatewayServer(options: EmulatorGatewayServerOption
       pending = decoded.remainder;
       for (const frame of decoded.frames) {
         if (frame.opcode === 0x08) {
+          cleanupFrames();
           socket.end();
           return;
         }
@@ -486,7 +499,16 @@ if (isMainModule) {
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const { server, close } = createEmulatorGatewayServer({
+  const adbHost = (process.env.EMULATOR_ADB_HOST ?? '').trim();
+  const adbEnabled = process.env.EMULATOR_ADB_ENABLE === 'true' && adbHost.length > 0;
+  const adbAdapter = adbEnabled
+    ? createAdbEmulatorAdapter({
+        adbHost,
+        frameIntervalMs: Number(process.env.EMULATOR_FRAME_INTERVAL_MS ?? '350'),
+      })
+    : undefined;
+
+  const { manager, server, close } = createEmulatorGatewayServer({
     pairingToken,
     allowedOrigins,
     backend,
@@ -497,7 +519,14 @@ if (isMainModule) {
     maxSessions: Number(process.env.EMULATOR_MAX_SESSIONS ?? '2'),
     maxSessionMinutes: Number(process.env.EMULATOR_MAX_SESSION_MINUTES ?? '60'),
     maxApkBytes: Number(process.env.EMULATOR_MAX_APK_BYTES ?? `${200 * 1024 * 1024}`),
+    adapter: adbAdapter,
   });
+
+  if (adbAdapter) {
+    adbAdapter.setLogcatHandler((sessionId, entry) => {
+      manager.appendLogcat(sessionId, entry);
+    });
+  }
 
   process.once('SIGTERM', () => {
     void close().finally(() => process.exit(0));
@@ -507,6 +536,8 @@ if (isMainModule) {
   });
 
   server.listen(port, host, () => {
-    console.log(`REA emulator gateway listening on ${host}:${port} (backend=${backend})`);
+    console.log(
+      `REA emulator gateway listening on ${host}:${port} (backend=${backend}, adb=${adbEnabled ? adbHost : 'unconfigured'})`,
+    );
   });
 }

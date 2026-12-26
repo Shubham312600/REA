@@ -1,6 +1,8 @@
 # Minimal hardened container for the REA Emulator Gateway (zero external runtime deps).
 FROM node:22-alpine AS runtime
 
+RUN apk add --no-cache android-tools
+
 ENV NODE_ENV=production
 WORKDIR /app
 

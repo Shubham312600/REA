@@ -1,0 +1,5 @@
+# Replace emulator.duckdns.org with your own domain (free DuckDNS subdomain works great).
+# Caddy automatically provisions and renews Let's Encrypt HTTPS certificates and proxies WSS upgrades.
+emulator.duckdns.org {
+    reverse_proxy rea-emulator-gateway:8787
+}

@@ -37,9 +37,11 @@ services:
       EMULATOR_MAX_SESSION_MINUTES: "${EMULATOR_MAX_SESSION_MINUTES:-60}"
       EMULATOR_MAX_APK_BYTES: "${EMULATOR_MAX_APK_BYTES:-209715200}"
       EMULATOR_ADB_HOST: "${EMULATOR_ADB_HOST:-redroid:5555}"
+      EMULATOR_ADB_ENABLE: "${EMULATOR_ADB_ENABLE:-true}"
+      EMULATOR_FRAME_INTERVAL_MS: "${EMULATOR_FRAME_INTERVAL_MS:-350}"
       EMULATOR_API_LEVEL: "${EMULATOR_API_LEVEL:-34}"
       EMULATOR_ANDROID_RELEASE: "${EMULATOR_ANDROID_RELEASE:-14}"
-      EMULATOR_ABIS: "${EMULATOR_ABIS:-x86_64,arm64-v8a}"
+      EMULATOR_ABIS: "${EMULATOR_ABIS:-arm64-v8a,x86_64}"
       EMULATOR_HAS_KVM: "${EMULATOR_HAS_KVM:-false}"
     mem_limit: 512m
     cpus: "1.0"
@@ -109,6 +111,32 @@ services:
     networks:
       - emulator_internal
 
+  # Optional automatic HTTPS/WSS reverse proxy for free cloud VMs (Oracle Always Free ARM64, etc.).
+  # Copy Caddyfile.example -> Caddyfile and set your domain (e.g. emulator.example.com or DuckDNS domain).
+  caddy:
+    image: caddy:2-alpine
+    container_name: rea-caddy
+    profiles: ["tls"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    pids_limit: 64
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    depends_on:
+      - rea-emulator-gateway
+    networks:
+      - emulator_internal
+
 networks:
   emulator_internal:
     driver: bridge
@@ -116,3 +144,5 @@ networks:
 
 volumes:
   redroid_data:
+  caddy_data:
+  caddy_config:

@@ -44,6 +44,14 @@ export type GatewayResult<T> =
   | { ok: true; data: T }
   | { ok: false; code: string; status: number; message: string };
 
+export interface EmulatorStreamFrame {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  dataBase64: string;
+  width: number;
+  height: number;
+  timestampMs: number;
+}
+
 /** Minimal backend contract implemented by real ADB/scrcpy adapters or test doubles. */
 export interface EmulatorBackendAdapter {
   readonly connected: boolean;
@@ -60,6 +68,7 @@ export interface EmulatorBackendAdapter {
   captureScreenshot(
     sessionId: string,
   ): Promise<GatewayResult<{ pngBytes: Buffer; width: number | null; height: number | null }>>;
+  subscribeFrames?(sessionId: string, cb: (frame: EmulatorStreamFrame) => void): () => void;
   stop(sessionId: string, wipeData: boolean): Promise<GatewayResult<{ stopped: true }>>;
 }
 
