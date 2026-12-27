@@ -1,0 +1,411 @@
+import { isEditToolName, redactPotentialSecrets } from './reaAgentTools';
+import type { AiChatMessage, AiToolCallTrace } from './reaAgentClient';
+import type { AiChatSession } from './aiChatHistoryStore';
+
+export const DEFAULT_MAX_STEP_PAYLOAD_BYTES = 48_000;
+export const DEFAULT_MAX_COMPACT_STEPS = 36;
+export const DEFAULT_CROSS_CHAT_MEMORY_MAX_CHARS = 1_900;
+export const DEFAULT_LONG_PROMPT_SPLIT_CHARS = 4_500;
+
+interface GenericStep {
+  type?: string;
+  id?: string;
+  call_id?: string;
+  name?: string;
+  result?: unknown;
+  content?: unknown;
+  summary?: unknown;
+  [key: string]: unknown;
+}
+
+/**
+ * Splits oversized user messages cleanly on paragraph/line/word boundaries so
+ * large prompts can be sent in rate-limit-friendly chunks.
+ */
+export function splitLongTextIntoChunks(
+  text: string,
+  maxChars: number = DEFAULT_LONG_PROMPT_SPLIT_CHARS,
+): string[] {
+  const cleaned = text.trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= maxChars) return [cleaned];
+
+  const chunks: string[] = [];
+  let cursor = 0;
+
+  while (cursor < cleaned.length) {
+    if (cleaned.length - cursor <= maxChars) {
+      chunks.push(cleaned.slice(cursor).trim());
+      break;
+    }
+
+    const windowEnd = cursor + maxChars;
+    let splitAt = cleaned.lastIndexOf('\n\n', windowEnd);
+    if (splitAt <= cursor + Math.floor(maxChars * 0.45)) {
+      splitAt = cleaned.lastIndexOf('\n', windowEnd);
+    }
+    if (splitAt <= cursor + Math.floor(maxChars * 0.45)) {
+      splitAt = cleaned.lastIndexOf(' ', windowEnd);
+    }
+    if (splitAt <= cursor) {
+      splitAt = windowEnd;
+    }
+
+    const part = cleaned.slice(cursor, splitAt).trim();
+    if (part) chunks.push(part);
+    cursor = splitAt;
+    while (cursor < cleaned.length && /\s/.test(cleaned[cursor])) {
+      cursor += 1;
+    }
+  }
+
+  return chunks;
+}
+
+function summarizeToolResultString(rawResult: unknown, maxChars: number): string {
+  const asStr =
+    typeof rawResult === 'string'
+      ? rawResult
+      : (() => {
+          try {
+            return JSON.stringify(rawResult);
+          } catch {
+            return String(rawResult ?? '');
+          }
+        })();
+
+  const safe = redactPotentialSecrets(asStr);
+  if (safe.length <= maxChars) return safe;
+
+  try {
+    const parsed = JSON.parse(safe) as { ok?: boolean; summary?: string; data?: unknown };
+    if (parsed && typeof parsed === 'object') {
+      const summary = typeof parsed.summary === 'string' ? parsed.summary : '';
+      const compactPayload = JSON.stringify({
+        ok: parsed.ok ?? true,
+        summary,
+        truncatedForRateLimit: true,
+        preview: safe.slice(0, Math.max(160, maxChars - summary.length - 120)),
+      });
+      return compactPayload;
+    }
+  } catch {
+    // Non-JSON tool result; fall through to simple head truncation
+  }
+
+  return `${safe.slice(0, maxChars)}… [trimmed to stay within rate limit]`;
+}
+
+function groupStepsIntoAtomicUnits(steps: unknown[]): unknown[][] {
+  const units: unknown[][] = [];
+  let i = 0;
+
+  while (i < steps.length) {
+    const step = steps[i] as GenericStep | null;
+    if (step && typeof step === 'object' && step.type === 'function_call') {
+      const unit: unknown[] = [step];
+      i += 1;
+      // Keep immediately following function_result steps with their call(s)
+      while (i < steps.length) {
+        const next = steps[i] as GenericStep | null;
+        if (
+          next &&
+          typeof next === 'object' &&
+          (next.type === 'function_result' || next.type === 'function_call')
+        ) {
+          unit.push(next);
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      units.push(unit);
+      continue;
+    }
+    units.push([step]);
+    i += 1;
+  }
+
+  return units;
+}
+
+function estimateJsonSize(value: unknown): number {
+  try {
+    return JSON.stringify(value).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Compacts interaction steps before sending to `/api/ai/step` so multi-round
+ * agent conversations stay comfortably under Gemini RPM/TPM limits while
+ * keeping tool call/result pairs valid and preserving the latest data intact.
+ */
+export function compactStepsForRateLimit(
+  steps: unknown[],
+  maxBytes: number = DEFAULT_MAX_STEP_PAYLOAD_BYTES,
+  maxSteps: number = DEFAULT_MAX_COMPACT_STEPS,
+): unknown[] {
+  if (!Array.isArray(steps) || steps.length === 0) return [];
+
+  // Pass 1: redact & shrink older function_result payloads (keep the newest 4 results rich)
+  const resultIndices: number[] = [];
+  steps.forEach((s, idx) => {
+    if (s && typeof s === 'object' && (s as GenericStep).type === 'function_result') {
+      resultIndices.push(idx);
+    }
+  });
+  const keepRichThreshold =
+    resultIndices.length > 4 ? resultIndices[resultIndices.length - 4] : 0;
+
+  const compacted = steps.map((item, idx) => {
+    if (!item || typeof item !== 'object') return item;
+    const step = item as GenericStep;
+    if (step.type === 'function_result') {
+      const isRecent = idx >= keepRichThreshold;
+      return {
+        ...step,
+        result: summarizeToolResultString(step.result, isRecent ? 4500 : 420),
+      };
+    }
+    if (step.type === 'thought') {
+      // Thoughts do not need full replay; dropping older thoughts saves significant tokens
+      if (idx < steps.length - 6) return null;
+    }
+    return step;
+  }).filter((item): item is unknown => item !== null);
+
+  // Pass 2: if still over size/count budget, drop oldest atomic units from the front
+  let units = groupStepsIntoAtomicUnits(compacted);
+  let flat = units.flat();
+
+  while ((flat.length > maxSteps || estimateJsonSize(flat) > maxBytes) && units.length > 1) {
+    units = units.slice(1);
+    flat = units.flat();
+  }
+
+  // Pass 3: if a single remaining unit is still over budget, aggressively shrink its results
+  if (estimateJsonSize(flat) > maxBytes) {
+    flat = flat.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const step = item as GenericStep;
+      if (step.type === 'function_result') {
+        return {
+          ...step,
+          result: summarizeToolResultString(step.result, 280),
+        };
+      }
+      return step;
+    });
+  }
+
+  return flat;
+}
+
+/**
+ * Extracts a concise, human-readable checkpoint summary when an agent turn
+ * pauses mid-task (e.g. Gemini API 429 rate limit or round cap).
+ */
+export function buildCheckpointSummary(params: {
+  toolCalls: AiToolCallTrace[];
+  partialText?: string;
+  reason: 'RATE_LIMITED' | 'ROUND_LIMIT';
+  retryAfterSeconds?: number;
+  remainingChunks?: number;
+}): string {
+  const completedTools = params.toolCalls.filter((t) => t.status === 'done');
+  const editedTools = completedTools.filter((t) => isEditToolName(t.name));
+  const lines: string[] = [];
+
+  if (params.partialText && params.partialText.trim()) {
+    lines.push(params.partialText.trim());
+    lines.push('');
+    lines.push('---');
+  }
+
+  if (params.reason === 'RATE_LIMITED') {
+    const waitHint =
+      typeof params.retryAfterSeconds === 'number' && params.retryAfterSeconds > 0
+        ? ` (~${params.retryAfterSeconds}s suggested wait)`
+        : '';
+    lines.push(
+      `**Paused due to Gemini API rate limit${waitHint}.** Progress has been saved so nothing fetched or edited is lost.`,
+    );
+  } else {
+    lines.push(
+      '**Paused after reaching the step batch limit** to keep your session responsive and avoid hitting the rate limit.',
+    );
+  }
+
+  if (completedTools.length > 0) {
+    const recentList = completedTools
+      .slice(-6)
+      .map((t) => `\`${t.name}\`${t.summary ? ` — ${t.summary}` : ''}`);
+    lines.push('');
+    lines.push(
+      `Completed **${completedTools.length}** tool call${completedTools.length === 1 ? '' : 's'} so far:`,
+    );
+    for (const item of recentList) {
+      lines.push(`- ${item}`);
+    }
+    if (completedTools.length > recentList.length) {
+      lines.push(`- …and ${completedTools.length - recentList.length} earlier completed call(s).`);
+    }
+  }
+
+  if (editedTools.length > 0) {
+    lines.push('');
+    lines.push(
+      `Saved **${editedTools.length}** working-copy edit${editedTools.length === 1 ? '' : 's'} safely before pausing.`,
+    );
+  }
+
+  if (params.remainingChunks && params.remainingChunks > 0) {
+    lines.push('');
+    lines.push(
+      `**${params.remainingChunks}** remaining prompt part${params.remainingChunks === 1 ? '' : 's'} queued.`,
+    );
+  }
+
+  lines.push('');
+  lines.push('Tap **Continue** to pick up right where it left off, or **Stop** to keep these partial results.');
+
+  return lines.join('\n');
+}
+
+export interface CrossChatMemorySummary {
+  contextText: string;
+  sessionCount: number;
+  editCount: number;
+}
+
+function summarizeSingleSessionForMemory(session: AiChatSession): {
+  block: string;
+  editCount: number;
+} {
+  const userMsgs = session.messages.filter((m: AiChatMessage) => m.role === 'user');
+  const lastUser = userMsgs[userMsgs.length - 1];
+  const assistantMsgs = session.messages.filter(
+    (m: AiChatMessage) => m.role === 'assistant' && m.text.trim().length > 0,
+  );
+  const lastAssistant = assistantMsgs[assistantMsgs.length - 1];
+
+  const allTools = session.messages.flatMap((m) => m.toolCalls ?? []);
+  const edits = allTools.filter((t) => t.status === 'done' && isEditToolName(t.name));
+  const reads = allTools.filter((t) => t.status === 'done' && !isEditToolName(t.name));
+
+  const editedPaths = Array.from(
+    new Set(
+      edits
+        .map((t) => {
+          const p = t.arguments?.artifactPath;
+          return typeof p === 'string' && p.trim() ? p.trim() : t.summary || t.name;
+        })
+        .filter(Boolean),
+    ),
+  ).slice(0, 5);
+
+  const inspectedItems = Array.from(
+    new Set(
+      reads
+        .map((t) => {
+          const p = t.arguments?.path ?? t.arguments?.identifier ?? t.arguments?.query;
+          if (typeof p === 'string' && p.trim()) return `${t.name}(${p.trim().slice(0, 36)})`;
+          return t.name;
+        })
+        .filter(Boolean),
+    ),
+  ).slice(0, 5);
+
+  const parts: string[] = [];
+  const projLabel = session.projectName ? ` [${session.projectName}]` : '';
+  parts.push(`- Chat "${redactPotentialSecrets(session.title).slice(0, 48)}"${projLabel}:`);
+  if (lastUser) {
+    parts.push(`  Last task: ${redactPotentialSecrets(lastUser.text).replace(/\s+/g, ' ').slice(0, 140)}`);
+  }
+  if (editedPaths.length > 0) {
+    parts.push(`  Working-copy edits: ${editedPaths.join(', ')}`);
+  }
+  if (inspectedItems.length > 0) {
+    parts.push(`  Inspected: ${inspectedItems.join(', ')}`);
+  }
+  if (lastAssistant) {
+    const snippet = redactPotentialSecrets(lastAssistant.text)
+      .replace(/```[\s\S]*?```/g, '[code]')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 180);
+    if (snippet) parts.push(`  Outcome: ${snippet}`);
+  }
+  if (lastAssistant?.canContinue) {
+    parts.push('  Status: paused mid-task (user may resume it).');
+  }
+
+  return {
+    block: parts.join('\n'),
+    editCount: edits.length,
+  };
+}
+
+/**
+ * Builds a bounded, secret-redacted cross-chat memory block summarizing previous
+ * chats, last tasks, inspected artifacts, and working-copy edits so a new chat
+ * remembers prior work across sessions (especially on the active APK project).
+ */
+export function buildCrossChatMemoryContext(params: {
+  sessions: AiChatSession[];
+  activeSessionId?: string | null;
+  activeProjectId?: string | null;
+  activeProjectName?: string | null;
+  maxChars?: number;
+}): CrossChatMemorySummary {
+  const maxChars = params.maxChars ?? DEFAULT_CROSS_CHAT_MEMORY_MAX_CHARS;
+  const candidates = params.sessions.filter(
+    (s) => s.id !== params.activeSessionId && s.messages.length > 0,
+  );
+
+  if (candidates.length === 0) {
+    return { contextText: '', sessionCount: 0, editCount: 0 };
+  }
+
+  // Prioritize chats linked to the currently active APK project, then most recent others
+  const sameProject = params.activeProjectId
+    ? candidates.filter((s) => s.projectId === params.activeProjectId)
+    : [];
+  const otherProjects = params.activeProjectId
+    ? candidates.filter((s) => s.projectId !== params.activeProjectId)
+    : candidates;
+
+  const ordered = [
+    ...sameProject.sort((a, b) => b.updatedAtEpochMs - a.updatedAtEpochMs),
+    ...otherProjects.sort((a, b) => b.updatedAtEpochMs - a.updatedAtEpochMs),
+  ].slice(0, 8);
+
+  const header =
+    'Cross-chat memory (recent tasks & edits from previous chats on this device):';
+  const lines: string[] = [header];
+  let totalChars = header.length;
+  let sessionCount = 0;
+  let editCount = 0;
+
+  for (const session of ordered) {
+    const summary = summarizeSingleSessionForMemory(session);
+    const nextLen = totalChars + 1 + summary.block.length;
+    if (sessionCount > 0 && nextLen > maxChars) break;
+    const clipped =
+      sessionCount === 0 && nextLen > maxChars
+        ? summary.block.slice(0, Math.max(200, maxChars - header.length - 4))
+        : summary.block;
+    lines.push(clipped);
+    totalChars += 1 + clipped.length;
+    sessionCount += 1;
+    editCount += summary.editCount;
+  }
+
+  return {
+    contextText: lines.join('\n'),
+    sessionCount,
+    editCount,
+  };
+}

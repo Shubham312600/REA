@@ -16,7 +16,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const MAX_INPUT_STEPS = 80;
-const MAX_CONTEXT_CHARS = 2500;
+const MAX_CONTEXT_CHARS = 4000;
 
 function createGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -49,7 +49,21 @@ function parseAllowedOrigins(raw: string | undefined): Set<string> {
   return set;
 }
 
-function classifyGeminiError(err: unknown): { status: number; code: string; message: string } {
+function parseRetryAfterSeconds(message: string): number {
+  const retryMatch = /retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*s/i.exec(message);
+  if (retryMatch) {
+    const secs = Math.ceil(Number(retryMatch[1]));
+    if (Number.isFinite(secs) && secs >= 1) return Math.min(secs, 120);
+  }
+  return 30;
+}
+
+function classifyGeminiError(err: unknown): {
+  status: number;
+  code: string;
+  message: string;
+  retryAfterSeconds?: number;
+} {
   const raw = err instanceof Error ? err.message : String(err ?? 'Unknown error');
   const safeMsg = redactPotentialSecrets(raw);
   const statusMatch = /\b(400|401|403|404|429|500|502|503|504)\b/.exec(safeMsg);
@@ -74,11 +88,13 @@ function classifyGeminiError(err: unknown): { status: number; code: string; mess
       message: 'The configured GEMINI_API_KEY appears invalid. Verify it in your server environment (AI Studio Settings > Secrets or Render Environment Variables).',
     };
   }
-  if (numericStatus === 429 || /RESOURCE_EXHAUSTED/i.test(safeMsg)) {
+  if (numericStatus === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(safeMsg)) {
+    const retryAfterSeconds = parseRetryAfterSeconds(safeMsg);
     return {
       status: 429,
       code: 'RESOURCE_EXHAUSTED',
-      message: 'Gemini API rate or quota limit reached. Wait a moment or check your billing tier in your provider dashboard.',
+      retryAfterSeconds,
+      message: `Gemini API rate or quota limit reached. Progress is saved — wait ~${retryAfterSeconds}s and tap Continue to resume from the exact step.`,
     };
   }
   if (numericStatus === 404 || /NOT_FOUND/i.test(safeMsg)) {
@@ -217,7 +233,8 @@ async function startServer() {
       res.status(429).json({
         ok: false,
         code: 'RATE_LIMITED',
-        message: 'Too many AI requests. Please wait a minute before trying again.',
+        retryAfterSeconds: 60,
+        message: 'Too many AI requests. Progress is saved — wait ~60s and tap Continue to resume.',
       });
       return;
     }
@@ -301,9 +318,13 @@ async function startServer() {
       });
     } catch (err) {
       const info = classifyGeminiError(err);
+      if (info.status === 429 && info.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(info.retryAfterSeconds));
+      }
       res.status(info.status).json({
         ok: false,
         code: info.code,
+        retryAfterSeconds: info.retryAfterSeconds,
         message: info.message,
       });
     }

@@ -91,7 +91,7 @@ function renderInline(text: string): React.ReactNode[] {
       nodes.push(
         <code
           key={key++}
-          className="font-mono-code text-[0.88em] rounded bg-surface-high px-1 py-0.5 text-tertiary break-all"
+          className="font-mono-code text-[0.88em] rounded bg-surface-high px-1 py-0.5 text-tertiary inline-block max-w-full align-baseline break-words"
         >
           {token.slice(1, -1)}
         </code>,

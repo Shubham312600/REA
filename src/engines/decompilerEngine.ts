@@ -617,30 +617,41 @@ export function parseDexFile(
     types[i] = strings[sIdx] ?? `Lunknown_${i};`;
   }
 
-  // Parse Protos (simplified)
-  const protos: { returnType: string; params: string[] }[] = new Array(protoIdsSize);
+  // Parse Protos (preserving both human-readable FQN types and raw Dalvik descriptors)
+  const protos: {
+    returnType: string;
+    returnTypeDescriptor: string;
+    params: string[];
+    paramDescriptors: string[];
+  }[] = new Array(protoIdsSize);
   for (let i = 0; i < protoIdsSize; i++) {
     const offPos = protoIdsOff + i * 12;
     if (offPos + 12 > bytes.byteLength) break;
     const retTypeIdx = view.getUint32(offPos + 4, true);
     const paramsOff = view.getUint32(offPos + 8, true);
     const params: string[] = [];
+    const paramDescriptors: string[] = [];
     if (paramsOff > 0 && paramsOff + 4 <= bytes.byteLength) {
       const count = Math.min(view.getUint32(paramsOff, true), 32);
       for (let j = 0; j < count; j++) {
         if (paramsOff + 4 + j * 2 + 2 > bytes.byteLength) break;
         const tIdx = view.getUint16(paramsOff + 4 + j * 2, true);
-        params.push(descriptorToFqn(types[tIdx] ?? 'Ljava/lang/Object;'));
+        const rawParamDesc = types[tIdx] ?? 'Ljava/lang/Object;';
+        paramDescriptors.push(rawParamDesc);
+        params.push(descriptorToFqn(rawParamDesc));
       }
     }
+    const rawRetDesc = types[retTypeIdx] ?? 'V';
     protos[i] = {
-      returnType: descriptorToFqn(types[retTypeIdx] ?? 'V'),
+      returnType: descriptorToFqn(rawRetDesc),
+      returnTypeDescriptor: rawRetDesc,
       params,
+      paramDescriptors,
     };
   }
 
   // Parse Field names
-  const fieldLookup: { classDesc: string; name: string; type: string }[] = new Array(fieldIdsSize);
+  const fieldLookup: { classDesc: string; name: string; type: string; typeDescriptor: string }[] = new Array(fieldIdsSize);
   const fieldNames: string[] = new Array(fieldIdsSize);
   for (let i = 0; i < fieldIdsSize; i++) {
     const offPos = fieldIdsOff + i * 8;
@@ -650,8 +661,9 @@ export function parseDexFile(
     const nIdx = view.getUint32(offPos + 4, true);
     const cDesc = types[cIdx] ?? '';
     const fName = strings[nIdx] ?? `f_${i}`;
-    const fType = descriptorToFqn(types[tIdx] ?? 'Ljava/lang/Object;');
-    fieldLookup[i] = { classDesc: cDesc, name: fName, type: fType };
+    const fTypeDesc = types[tIdx] ?? 'Ljava/lang/Object;';
+    const fType = descriptorToFqn(fTypeDesc);
+    fieldLookup[i] = { classDesc: cDesc, name: fName, type: fType, typeDescriptor: fTypeDesc };
     fieldNames[i] = `${descriptorToFqn(cDesc)}->${fName}`;
   }
 
@@ -667,7 +679,12 @@ export function parseDexFile(
     const nIdx = view.getUint32(offPos + 4, true);
     const cDesc = types[cIdx] ?? '';
     const mName = strings[nIdx] ?? `m_${i}`;
-    const proto = protos[pIdx] ?? { returnType: 'void', params: [] };
+    const proto = protos[pIdx] ?? {
+      returnType: 'void',
+      returnTypeDescriptor: 'V',
+      params: [],
+      paramDescriptors: [],
+    };
     const fqnClass = descriptorToFqn(cDesc);
     const mappedClass = mapping?.classMap.get(fqnClass) ?? fqnClass;
     const mappedMethod = mapping?.memberMap.get(`${fqnClass}.${mName}`) ?? mName;
@@ -676,7 +693,7 @@ export function parseDexFile(
     methodRefs[i] = {
       classDesc: cDesc,
       name: mName,
-      fullDescriptor: `${cDesc}->${mName}(${proto.params.join(',')})${proto.returnType}`,
+      fullDescriptor: `${cDesc}->${mName}(${proto.paramDescriptors.join('')})${proto.returnTypeDescriptor}`,
       displayName: `${mappedClass}.${mappedMethod}(${proto.params.join(', ')})`,
     };
   }
@@ -775,7 +792,7 @@ export function parseDexFile(
           accessFlags: fFlagList,
           isStatic,
         });
-        smaliOut.push(`.field ${fFlagList.join(' ')} ${fl.name}:${fl.type}`.replace(/\s+/g, ' '));
+        smaliOut.push(`.field ${fFlagList.join(' ')} ${fl.name}:${fl.typeDescriptor}`.replace(/\s+/g, ' '));
         javaOut.push(`    ${fFlagList.join(' ')} ${fl.type} ${mappedName};`.replace(/\s+/g, ' '));
       }
 
@@ -793,7 +810,12 @@ export function parseDexFile(
         methodIdx += diff;
         const ml = methodLookup[methodIdx];
         if (!ml) continue;
-        const proto = protos[ml.protoIdx] ?? { returnType: 'void', params: [] };
+        const proto = protos[ml.protoIdx] ?? {
+          returnType: 'void',
+          returnTypeDescriptor: 'V',
+          params: [],
+          paramDescriptors: [],
+        };
         const mappedName = mapping?.memberMap.get(`${fqn}.${ml.name}`) ?? ml.name;
         const mFlagList = formatAccessFlags(mFlags, false);
         const methodStableId = `${dexFileName}::${descriptor}->${ml.name}#${m}`;
@@ -836,7 +858,9 @@ export function parseDexFile(
         const smaliLine = smaliOut.length + 1;
         const javaLine = javaOut.length + 1;
 
-        smaliOut.push(`.method ${mFlagList.join(' ')} ${ml.name}(${proto.params.join(', ')}):${proto.returnType}`.replace(/\s+/g, ' '));
+        smaliOut.push(
+          `.method ${mFlagList.join(' ')} ${ml.name}(${proto.paramDescriptors.join('')})${proto.returnTypeDescriptor}`.replace(/\s+/g, ' '),
+        );
         smaliOut.push(...disasm.smaliLines);
         smaliOut.push('.end method', '');
 
@@ -855,7 +879,7 @@ export function parseDexFile(
           stableId: methodStableId,
           name: ml.name,
           displayName: mappedName,
-          descriptor: `${descriptor}->${ml.name}(${proto.params.join(',')})${proto.returnType}`,
+          descriptor: `${descriptor}->${ml.name}(${proto.paramDescriptors.join('')})${proto.returnTypeDescriptor}`,
           accessFlags: mFlagList,
           returnType: proto.returnType,
           parameters: proto.params,

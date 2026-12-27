@@ -92,6 +92,7 @@ export function compactSessionForStorage(session: AiChatSession): AiChatSession 
     ...m,
     text: redactPotentialSecrets(m.text),
     thoughts: m.thoughts?.map((t) => redactPotentialSecrets(t)),
+    remainingChunks: m.remainingChunks?.map((c) => redactPotentialSecrets(c)),
     toolCalls: m.toolCalls?.map((t) => ({
       ...t,
       summary: t.summary ? redactPotentialSecrets(t.summary) : undefined,

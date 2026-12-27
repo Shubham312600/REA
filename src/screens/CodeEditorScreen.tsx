@@ -44,6 +44,7 @@ import {
   detectArtifactFormat,
   formatXmlExplicitPreview,
   getArtifactEditCapability,
+  normalizeLegacySmaliDescriptors,
   previewFindReplace,
   pushUndoState,
   redoState,
@@ -346,7 +347,7 @@ export function CodeEditorScreen({
               `${cls.simpleName}.smali`,
               'SMALI',
               'SMALI',
-              cls.smaliCode,
+              normalizeLegacySmaliDescriptors(cls.smaliCode),
             );
             const javaPath = `src/${cls.descriptor.replace(/^L/, '').replace(/;$/, '')}.java`;
             await pushArtifact(

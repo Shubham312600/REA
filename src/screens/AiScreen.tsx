@@ -13,7 +13,9 @@ import {
   Loader2,
   MessageSquare,
   Paperclip,
+  PauseCircle,
   Pencil,
+  Play,
   Plus,
   RotateCcw,
   Search,
@@ -61,6 +63,11 @@ import {
   upsertAiChatSession,
   type AiChatSession,
 } from '../features/ai/aiChatHistoryStore';
+import {
+  buildCheckpointSummary,
+  buildCrossChatMemoryContext,
+  splitLongTextIntoChunks,
+} from '../features/ai/reaAgentMemory';
 import { useAppState } from '../state/AppStateContext';
 
 const STARTER_PROMPTS = [
@@ -265,11 +272,24 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   const [backendUrlInput, setBackendUrlInput] = useState(() => getEffectiveAiBackendUrl() ?? '');
   const [backendUrlError, setBackendUrlError] = useState<string | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
+  const [nowEpochMs, setNowEpochMs] = useState(() => Date.now());
 
   const priorStepsRef = useRef<unknown[]>(initialSession?.priorSteps ?? []);
+  const buildSessionSaveKey = (
+    id: string,
+    level: ReaAiThinkingLevel,
+    project: { id: string | null; name: string | null },
+    msgs: AiChatMessage[],
+  ) =>
+    `${id}|${level}|${project.id ?? ''}|${project.name ?? ''}|${msgs.length}|${msgs.map((m) => `${m.id}:${m.text.length}:${m.canContinue ? 1 : 0}:${m.remainingChunks?.length ?? 0}:${m.toolCalls?.length ?? 0}:${m.toolCalls?.map((t) => t.status).join(',') ?? ''}`).join(';')}`;
   const lastSavedKeyRef = useRef<string>(
     initialSession
-      ? `${initialSession.id}|${initialSession.thinkingLevel}|${initialSession.projectId ?? ''}|${initialSession.projectName ?? ''}|${initialSession.messages.length}|${initialSession.messages.map((m) => `${m.id}:${m.text.length}:${m.toolCalls?.length ?? 0}:${m.toolCalls?.map((t) => t.status).join(',') ?? ''}`).join(';')}`
+      ? buildSessionSaveKey(
+          initialSession.id,
+          initialSession.thinkingLevel,
+          { id: initialSession.projectId, name: initialSession.projectName },
+          initialSession.messages,
+        )
       : '',
   );
   const abortRef = useRef<AbortController | null>(null);
@@ -281,13 +301,19 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     [sessions, historyQuery],
   );
 
-  const buildSessionSaveKey = (
-    id: string,
-    level: ReaAiThinkingLevel,
-    project: { id: string | null; name: string | null },
-    msgs: AiChatMessage[],
-  ) =>
-    `${id}|${level}|${project.id ?? ''}|${project.name ?? ''}|${msgs.length}|${msgs.map((m) => `${m.id}:${m.text.length}:${m.toolCalls?.length ?? 0}:${m.toolCalls?.map((t) => t.status).join(',') ?? ''}`).join(';')}`;
+  // Tick a 1s countdown only while a paused message is in its retry cooldown window
+  useEffect(() => {
+    const activePause = messages.find(
+      (m) =>
+        m.canContinue &&
+        m.pausedAtEpochMs &&
+        m.retryAfterSeconds &&
+        m.pausedAtEpochMs + m.retryAfterSeconds * 1000 > Date.now(),
+    );
+    if (!activePause) return;
+    const timer = window.setInterval(() => setNowEpochMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [messages]);
 
   // If navigated directly to a specific saved session (e.g. from HistoryScreen), load it cleanly
   useEffect(() => {
@@ -425,21 +451,35 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     };
   }, []);
 
+  const crossChatMemory = useMemo(
+    () =>
+      buildCrossChatMemoryContext({
+        sessions,
+        activeSessionId,
+        activeProjectId: selectedProjectId,
+        activeProjectName: selectedProject?.name ?? null,
+      }),
+    [sessions, activeSessionId, selectedProjectId, selectedProject?.name],
+  );
+
   const activeProjectContext = useMemo(() => {
-    if (!selectedProject) {
-      return `Selected project: none. Total imported projects: ${projects.length}.`;
+    const baseLines = !selectedProject
+      ? [`Selected project: none. Total imported projects: ${projects.length}.`]
+      : [
+          `Active projectId: ${selectedProject.id}`,
+          `Name: ${selectedProject.name}`,
+          `Package: ${selectedProject.packageNameHint ?? 'unknown'}`,
+          `Version: ${selectedProject.versionName ?? 'unknown'} (${selectedProject.versionCode ?? 'n/a'})`,
+          `Container: ${selectedProject.containerType}`,
+          `Validation: ${selectedProject.validationStatus}`,
+          `Analysis: ${selectedProject.analysisStatus}`,
+          `Total imported projects: ${projects.length}`,
+        ];
+    if (crossChatMemory.contextText) {
+      baseLines.push('', crossChatMemory.contextText);
     }
-    return [
-      `Active projectId: ${selectedProject.id}`,
-      `Name: ${selectedProject.name}`,
-      `Package: ${selectedProject.packageNameHint ?? 'unknown'}`,
-      `Version: ${selectedProject.versionName ?? 'unknown'} (${selectedProject.versionCode ?? 'n/a'})`,
-      `Container: ${selectedProject.containerType}`,
-      `Validation: ${selectedProject.validationStatus}`,
-      `Analysis: ${selectedProject.analysisStatus}`,
-      `Total imported projects: ${projects.length}`,
-    ].join('\n');
-  }, [projects.length, selectedProject]);
+    return baseLines.join('\n');
+  }, [projects.length, selectedProject, crossChatMemory.contextText]);
 
   const handleResetChat = () => {
     abortRef.current?.abort();
@@ -535,42 +575,29 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     setAttachedFile({ label: file.name, content: text });
   };
 
-  const sendMessage = async (promptOverride?: string) => {
-    const prompt = (promptOverride ?? input).trim();
-    if (!prompt || isRunning) return;
-
-    const currentAttachment = attachedFile;
-    if (!promptOverride) setInput('');
-    setAttachedFile(null);
-
-    const userMsg: AiChatMessage = {
-      id: `u_${Date.now()}`,
-      role: 'user',
-      text: prompt,
-      attachedLabel: currentAttachment?.label,
-      timestampEpochMs: Date.now(),
-    };
-    const assistantId = `a_${Date.now() + 1}`;
-    const placeholder: AiChatMessage = {
-      id: assistantId,
-      role: 'assistant',
-      text: '',
-      thoughts: [],
-      toolCalls: [],
-      timestampEpochMs: Date.now(),
-    };
-
-    setMessages((prev) => [...prev, userMsg, placeholder]);
+  const executeAgentBatch = async (opts: {
+    assistantId: string;
+    promptText: string;
+    attachedContext?: { label: string; content: string } | null;
+    resumeMode: boolean;
+    existingThoughts?: string[];
+    existingToolCalls?: AiToolCallTrace[];
+    remainingChunks?: string[];
+  }) => {
+    const remaining = opts.remainingChunks ?? [];
     setIsRunning(true);
-
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
       const result = await runReaAgentTurn({
-        userText: prompt,
-        attachedContext: currentAttachment,
+        userText: opts.promptText,
+        attachedContext: opts.attachedContext ?? null,
         priorSteps: priorStepsRef.current,
+        existingThoughts: opts.existingThoughts,
+        existingToolCalls: opts.existingToolCalls,
+        resumeMode: opts.resumeMode,
+        remainingChunksCount: remaining.length,
         thinkingLevel,
         activeProjectContext,
         requireEditApproval,
@@ -594,7 +621,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
         onProgress: (update) => {
           setMessages((prev) =>
             prev.map((m) =>
-              m.id === assistantId
+              m.id === opts.assistantId
                 ? {
                     ...m,
                     thoughts: update.thoughts,
@@ -611,21 +638,43 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
       });
 
       priorStepsRef.current = result.nextSteps.slice(-60);
+      const pausedAt = Date.now();
+      setNowEpochMs(pausedAt);
+
+      // If this chunk succeeded normally but there are more queued prompt chunks, pause and ask to continue
+      const hasMoreChunks = !result.aborted && !result.canContinue && remaining.length > 0;
+      const finalCanContinue = Boolean(result.canContinue || hasMoreChunks);
+      const finalPauseReason = result.pauseReason ?? (hasMoreChunks ? 'ROUND_LIMIT' : undefined);
+      const finalText = result.aborted
+        ? result.finalText || 'Stopped by user.'
+        : hasMoreChunks
+          ? buildCheckpointSummary({
+              toolCalls: result.toolCalls,
+              partialText: result.finalText,
+              reason: 'ROUND_LIMIT',
+              remainingChunks: remaining.length,
+            })
+          : result.finalText;
+
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === assistantId
+          m.id === opts.assistantId
             ? {
                 ...m,
-                text: result.aborted
-                  ? result.finalText || 'Stopped by user.'
-                  : result.finalText,
+                role: 'assistant',
+                text: finalText,
                 thoughts: result.thoughts,
                 toolCalls: result.toolCalls,
+                canContinue: finalCanContinue,
+                pauseReason: finalCanContinue ? finalPauseReason : undefined,
+                retryAfterSeconds: result.retryAfterSeconds,
+                pausedAtEpochMs: finalCanContinue ? pausedAt : undefined,
+                remainingChunks: finalCanContinue ? remaining : undefined,
               }
             : m,
         ),
       );
-      if (!result.aborted && result.deferredRoute) {
+      if (!result.aborted && !finalCanContinue && result.deferredRoute) {
         const nextRoute = result.deferredRoute;
         setTimeout(() => navigate(nextRoute), 50);
       }
@@ -638,8 +687,14 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
             : 'Unable to reach Gemini AI service.';
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === assistantId
-            ? { ...m, role: 'error', text: msg }
+          m.id === opts.assistantId
+            ? {
+                ...m,
+                role: 'error',
+                text: msg,
+                canContinue: false,
+                remainingChunks: undefined,
+              }
             : m,
         ),
       );
@@ -648,6 +703,104 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
       setIsRunning(false);
       abortRef.current = null;
     }
+  };
+
+  const sendMessage = async (promptOverride?: string) => {
+    const prompt = (promptOverride ?? input).trim();
+    if (!prompt || isRunning) return;
+
+    const currentAttachment = attachedFile;
+    if (!promptOverride) setInput('');
+    setAttachedFile(null);
+
+    const chunks = splitLongTextIntoChunks(prompt);
+    const firstChunk = chunks[0] ?? prompt;
+    const queuedChunks = chunks.slice(1);
+
+    const userMsg: AiChatMessage = {
+      id: `u_${Date.now()}`,
+      role: 'user',
+      text:
+        queuedChunks.length > 0
+          ? `${firstChunk}\n\n_(Split into ${chunks.length} parts to stay within rate limits)_`
+          : prompt,
+      attachedLabel: currentAttachment?.label,
+      timestampEpochMs: Date.now(),
+    };
+    const assistantId = `a_${Date.now() + 1}`;
+    const placeholder: AiChatMessage = {
+      id: assistantId,
+      role: 'assistant',
+      text: '',
+      thoughts: [],
+      toolCalls: [],
+      timestampEpochMs: Date.now(),
+    };
+
+    // Clear stale continue flags on older messages once user starts a fresh message
+    setMessages((prev) => [
+      ...prev.map((m) => (m.canContinue ? { ...m, canContinue: false } : m)),
+      userMsg,
+      placeholder,
+    ]);
+
+    await executeAgentBatch({
+      assistantId,
+      promptText: firstChunk,
+      attachedContext: currentAttachment,
+      resumeMode: false,
+      remainingChunks: queuedChunks,
+    });
+  };
+
+  const handleContinueCheckpoint = async (msg: AiChatMessage) => {
+    if (isRunning || !msg.canContinue) return;
+    const remaining = msg.remainingChunks ?? [];
+    const nextChunk = msg.pauseReason === 'RATE_LIMITED' ? '' : remaining[0] ?? '';
+    const nextQueue = msg.pauseReason === 'RATE_LIMITED' ? remaining : remaining.slice(1);
+    const isFreshChunk = Boolean(nextChunk);
+
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msg.id
+          ? {
+              ...m,
+              canContinue: false,
+              pauseReason: undefined,
+              retryAfterSeconds: undefined,
+              pausedAtEpochMs: undefined,
+              text: '',
+            }
+          : m,
+      ),
+    );
+
+    await executeAgentBatch({
+      assistantId: msg.id,
+      promptText: nextChunk,
+      resumeMode: !isFreshChunk,
+      existingThoughts: msg.thoughts ?? [],
+      existingToolCalls: msg.toolCalls ?? [],
+      remainingChunks: nextQueue,
+    });
+  };
+
+  const handleDismissCheckpoint = (msgId: string) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId
+          ? {
+              ...m,
+              canContinue: false,
+              pauseReason: undefined,
+              retryAfterSeconds: undefined,
+              pausedAtEpochMs: undefined,
+              remainingChunks: undefined,
+            }
+          : m,
+      ),
+    );
+    showSnackbar('Stopped here — completed tool results and edits are kept.');
   };
 
   const onApprovalDecision = (approved: boolean) => {
@@ -903,6 +1056,20 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
               </p>
             </div>
 
+            {crossChatMemory.sessionCount > 0 && (
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-outline-variant bg-surface-low px-2.5 py-1 text-[11px] text-ink-secondary">
+                <History className="h-3.5 w-3.5 text-primary shrink-0" />
+                <span>
+                  Cross-chat memory active: remembers{' '}
+                  <strong className="text-ink-primary">{crossChatMemory.sessionCount}</strong>{' '}
+                  previous {crossChatMemory.sessionCount === 1 ? 'chat' : 'chats'}
+                  {crossChatMemory.editCount > 0
+                    ? ` & ${crossChatMemory.editCount} ${crossChatMemory.editCount === 1 ? 'edit' : 'edits'}`
+                    : ''}
+                </span>
+              </div>
+            )}
+
             {projects.length === 0 && (
               <button
                 type="button"
@@ -985,7 +1152,13 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                   )}
 
                   {msg.text ? (
-                    <div className="rounded-2xl rounded-tl-sm border border-outline-variant bg-surface-low px-4 py-3">
+                    <div
+                      className={`rounded-2xl rounded-tl-sm border px-4 py-3 ${
+                        msg.canContinue
+                          ? 'border-caution/60 bg-caution-container/25'
+                          : 'border-outline-variant bg-surface-low'
+                      }`}
+                    >
                       <SafeMarkdownView content={msg.text} />
                     </div>
                   ) : isRunning && msg === messages[messages.length - 1] ? (
@@ -996,6 +1169,53 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                         : 'Thinking & calling REA tools…'}
                     </div>
                   ) : null}
+
+                  {msg.canContinue && !isRunning && (() => {
+                    const cooldownEnd =
+                      msg.pausedAtEpochMs && msg.retryAfterSeconds
+                        ? msg.pausedAtEpochMs + msg.retryAfterSeconds * 1000
+                        : 0;
+                    const secondsLeft = cooldownEnd > 0
+                      ? Math.max(0, Math.ceil((cooldownEnd - nowEpochMs) / 1000))
+                      : 0;
+                    const isRatePause = msg.pauseReason === 'RATE_LIMITED';
+                    return (
+                      <div className="w-full rounded-xl border border-caution/60 bg-surface-container px-3.5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs">
+                        <div className="flex items-start gap-2.5 min-w-0 sm:flex-1">
+                          <PauseCircle className="h-4 w-4 text-caution shrink-0 mt-0.5" />
+                          <div className="min-w-0 flex-1">
+                            <div className="font-semibold text-ink-primary leading-snug">
+                              {isRatePause
+                                ? 'Rate limit reached — progress saved'
+                                : 'Batch checkpoint — ready to continue'}
+                            </div>
+                            <div className="text-[11px] text-ink-secondary leading-snug mt-0.5">
+                              {secondsLeft > 0
+                                ? `Suggested wait: ~${secondsLeft}s before continuing.`
+                                : 'Continue picks up right from your last completed step.'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleDismissCheckpoint(msg.id)}
+                            className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-high"
+                          >
+                            Stop here
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleContinueCheckpoint(msg)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-primary text-on-primary px-3 py-1.5 text-[11px] font-semibold hover:opacity-90"
+                          >
+                            <Play className="h-3.5 w-3.5 fill-current" />
+                            {secondsLeft > 0 ? `Continue (${secondsLeft}s)` : 'Continue'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>
@@ -1249,6 +1469,11 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                               {toolCount > 0 && (
                                 <span className="whitespace-nowrap">
                                   {toolCount} {toolCount === 1 ? 'tool' : 'tools'}
+                                </span>
+                              )}
+                              {session.messages.some((m) => m.canContinue) && (
+                                <span className="whitespace-nowrap text-caution font-semibold">
+                                  Paused
                                 </span>
                               )}
                             </div>

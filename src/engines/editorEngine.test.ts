@@ -11,6 +11,7 @@ import {
   DEFAULT_MAX_EDIT_BYTES,
   formatXmlExplicitPreview,
   getArtifactEditCapability,
+  normalizeLegacySmaliDescriptors,
   previewFindReplace,
   pushUndoState,
   redoState,
@@ -457,5 +458,66 @@ describe('Part 12 editorEngine', () => {
     assert.equal(evt.appliedToRunningProcess, false);
     assert.equal(evt.requiresRebuild, true);
     assert.deepEqual(evt.affectedResourceIds, ['string/app_name']);
+  });
+
+  it('normalizes legacy disassembly Smali descriptors and avoids false-positive return type errors', () => {
+    const legacy = [
+      '# Disassembly (Smali bytecode representation — not original source)',
+      '.class public La/RouterMap__TheRouter__208199;',
+      '.super Ljava/lang/Object;',
+      '.field public static final COUNT:java.lang.String',
+      '.field private items:int[]',
+      '',
+      '.method public <init>():void',
+      '    .registers 1',
+      '    @0000: return-void',
+      '.end method',
+      '',
+      '.method public static addRoute(java.lang.String, int[]):boolean',
+      '    .registers 2',
+      '    @0000: return v0',
+      '.end method',
+    ].join('\n');
+
+    const normalized = normalizeLegacySmaliDescriptors(legacy);
+    assert.ok(normalized.includes('.field public static final COUNT:Ljava/lang/String;'));
+    assert.ok(normalized.includes('.field private items:[I'));
+    assert.ok(normalized.includes('.method public <init>()V'));
+    assert.ok(normalized.includes('.method public static addRoute(Ljava/lang/String;[I)Z'));
+
+    const validNormalized = validateArtifactContent(
+      'smali/a/RouterMap__TheRouter__208199.smali',
+      'SMALI',
+      normalized,
+    );
+    assert.equal(validNormalized.status, 'VALID');
+    assert.equal(
+      validNormalized.diagnostics.filter((d) => d.severity === 'ERROR').length,
+      0,
+    );
+
+    const legacyValidation = validateArtifactContent(
+      'smali/a/RouterMap__TheRouter__208199.smali',
+      'SMALI',
+      legacy,
+    );
+    assert.equal(
+      legacyValidation.diagnostics.filter((d) => d.severity === 'ERROR').length,
+      0,
+    );
+    assert.ok(
+      legacyValidation.diagnostics.some(
+        (d) => d.code === 'SMALI_LEGACY_RETURN_TYPE' && d.severity === 'WARN',
+      ),
+    );
+
+    // Genuinely invalid return types must still error
+    const invalidRet = validateArtifactContent(
+      'smali/Broken.smali',
+      'SMALI',
+      '.class public Lcom/example/Broken;\n.method public oops():123bad\n  .registers 1\n.end method',
+    );
+    assert.equal(invalidRet.status, 'INVALID');
+    assert.ok(invalidRet.diagnostics.some((d) => d.code === 'SMALI_BAD_RETURN_TYPE'));
   });
 });

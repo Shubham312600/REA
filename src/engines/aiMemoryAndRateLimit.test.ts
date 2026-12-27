@@ -1,0 +1,166 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildCheckpointSummary,
+  buildCrossChatMemoryContext,
+  compactStepsForRateLimit,
+  splitLongTextIntoChunks,
+} from '../features/ai/reaAgentMemory';
+import { AiApiError } from '../features/ai/reaAgentClient';
+import type { AiChatSession } from '../features/ai/aiChatHistoryStore';
+
+describe('AI cross-chat memory, step compaction & rate-limit pause (v2.0.3)', () => {
+  it('splits long prompts cleanly on paragraph boundaries without dropping words', () => {
+    const short = 'Find the telegram popup redirect in MovieBox.';
+    assert.deepEqual(splitLongTextIntoChunks(short, 100), [short]);
+
+    const p1 = 'Paragraph one '.repeat(12).trim();
+    const p2 = 'Paragraph two '.repeat(12).trim();
+    const p3 = 'Paragraph three '.repeat(12).trim();
+    const combined = `${p1}\n\n${p2}\n\n${p3}`;
+    const chunks = splitLongTextIntoChunks(combined, 200);
+    assert.ok(chunks.length >= 3);
+    assert.ok(chunks.every((c) => c.length <= 200));
+    assert.ok(chunks.join(' ').includes('Paragraph one'));
+    assert.ok(chunks.join(' ').includes('Paragraph three'));
+  });
+
+  it('compacts oversized older tool results and keeps call/result pairs bounded', () => {
+    const hugePayload = JSON.stringify({
+      ok: true,
+      summary: 'Read huge asset',
+      data: { content: 'x'.repeat(20_000) },
+    });
+
+    const steps = [
+      { type: 'user_input', content: [{ type: 'text', text: 'Inspect MovieBox' }] },
+      { type: 'thought', summary: [{ type: 'text', text: 'Old thought to drop' }] },
+      { type: 'function_call', id: 'c1', name: 'read_text_artifact', arguments: { path: 'assets/a.json' } },
+      { type: 'function_result', call_id: 'c1', name: 'read_text_artifact', result: hugePayload },
+      { type: 'function_call', id: 'c2', name: 'read_text_artifact', arguments: { path: 'assets/b.json' } },
+      { type: 'function_result', call_id: 'c2', name: 'read_text_artifact', result: hugePayload },
+      { type: 'function_call', id: 'c3', name: 'read_text_artifact', arguments: { path: 'assets/c.json' } },
+      { type: 'function_result', call_id: 'c3', name: 'read_text_artifact', result: hugePayload },
+      { type: 'function_call', id: 'c4', name: 'read_text_artifact', arguments: { path: 'assets/d.json' } },
+      { type: 'function_result', call_id: 'c4', name: 'read_text_artifact', result: hugePayload },
+      { type: 'function_call', id: 'c5', name: 'read_text_artifact', arguments: { path: 'assets/e.json' } },
+      { type: 'function_result', call_id: 'c5', name: 'read_text_artifact', result: hugePayload },
+    ];
+
+    const compacted = compactStepsForRateLimit(steps, 12_000, 12);
+    const totalLen = JSON.stringify(compacted).length;
+    assert.ok(totalLen <= 12_000, `expected compacted size <= 12000, got ${totalLen}`);
+    assert.ok(compacted.length > 0);
+    // Old thought should be dropped
+    assert.ok(!compacted.some((s) => (s as { type?: string }).type === 'thought'));
+    // First retained step after dropping units should never be an orphaned function_result
+    assert.notEqual((compacted[0] as { type?: string }).type, 'function_result');
+  });
+
+  it('builds a clear checkpoint summary preserving completed tools, edits, and remaining chunks', () => {
+    const summary = buildCheckpointSummary({
+      reason: 'RATE_LIMITED',
+      retryAfterSeconds: 25,
+      partialText: 'Found popup trigger in `MainActivity`.',
+      remainingChunks: 2,
+      toolCalls: [
+        { id: 't1', name: 'search_code', arguments: { query: 'telegram' }, status: 'done', summary: 'Found 3 matches' },
+        { id: 't2', name: 'patch_working_copy_file', arguments: { artifactPath: 'AndroidManifest.xml' }, status: 'done', summary: 'Saved rev #2' },
+        { id: 't3', name: 'read_text_artifact', arguments: { path: 'assets/missing.json' }, status: 'error', summary: 'Missing' },
+      ],
+    });
+    assert.match(summary, /Found popup trigger/);
+    assert.match(summary, /~25s/);
+    assert.match(summary, /Completed \*\*2\*\* tool calls/);
+    assert.match(summary, /Saved \*\*1\*\* working-copy edit/);
+    assert.match(summary, /\*\*2\*\* remaining prompt parts/);
+    assert.match(summary, /Continue/);
+  });
+
+  it('builds bounded secret-redacted cross-chat memory prioritizing the active APK project', () => {
+    const sessions: AiChatSession[] = [
+      {
+        id: 'active_chat',
+        title: 'Current Chat',
+        projectId: 'proj_mb',
+        projectName: 'MovieBox',
+        thinkingLevel: 'medium',
+        messages: [{ id: 'u1', role: 'user', text: 'Current question', timestampEpochMs: 300 }],
+        priorSteps: [],
+        createdAtEpochMs: 300,
+        updatedAtEpochMs: 300,
+      },
+      {
+        id: 'old_other',
+        title: 'Other App Audit',
+        projectId: 'proj_other',
+        projectName: 'OtherApp',
+        thinkingLevel: 'low',
+        messages: [
+          { id: 'u2', role: 'user', text: 'Check permissions', timestampEpochMs: 250 },
+          { id: 'a2', role: 'assistant', text: 'Audited permissions.', timestampEpochMs: 251 },
+        ],
+        priorSteps: [],
+        createdAtEpochMs: 250,
+        updatedAtEpochMs: 251,
+      },
+      {
+        id: 'prev_mb',
+        title: 'Telegram Popup Trace',
+        projectId: 'proj_mb',
+        projectName: 'MovieBox',
+        thinkingLevel: 'high',
+        messages: [
+          { id: 'u3', role: 'user', text: 'Find telegram redirect popup key AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123456', timestampEpochMs: 100 },
+          {
+            id: 'a3',
+            role: 'assistant',
+            text: 'Patched update flag in assets/builddatas.json.',
+            canContinue: true,
+            toolCalls: [
+              { id: 't1', name: 'search_code', arguments: { query: 't.me' }, status: 'done', summary: 'Found 2' },
+              { id: 't2', name: 'patch_working_copy_file', arguments: { artifactPath: 'assets/builddatas.json' }, status: 'done', summary: 'Saved rev #1' },
+            ],
+            timestampEpochMs: 105,
+          },
+        ],
+        priorSteps: [],
+        createdAtEpochMs: 100,
+        updatedAtEpochMs: 105,
+      },
+    ];
+
+    const mem = buildCrossChatMemoryContext({
+      sessions,
+      activeSessionId: 'active_chat',
+      activeProjectId: 'proj_mb',
+      activeProjectName: 'MovieBox',
+      maxChars: 1200,
+    });
+
+    assert.equal(mem.sessionCount, 2);
+    assert.equal(mem.editCount, 1);
+    assert.ok(!mem.contextText.includes('Current question'));
+    assert.ok(mem.contextText.includes('assets/builddatas.json'));
+    assert.ok(!mem.contextText.includes('AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123456'));
+    // Same-project chat should appear before other-project chat
+    assert.ok(
+      mem.contextText.indexOf('Telegram Popup Trace') <
+        mem.contextText.indexOf('Other App Audit'),
+    );
+    assert.ok(mem.contextText.length <= 1200);
+  });
+
+  it('classifies HTTP 429 and RESOURCE_EXHAUSTED as rate-limit AiApiError', () => {
+    const err429 = new AiApiError('Rate limit reached', {
+      status: 429,
+      code: 'RESOURCE_EXHAUSTED',
+      retryAfterSeconds: 42,
+    });
+    assert.equal(err429.isRateLimit, true);
+    assert.equal(err429.retryAfterSeconds, 42);
+
+    const err500 = new AiApiError('Internal server error', { status: 500, code: 'GEMINI_UPSTREAM_ERROR' });
+    assert.equal(err500.isRateLimit, false);
+  });
+});

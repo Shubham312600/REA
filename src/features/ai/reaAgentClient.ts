@@ -10,6 +10,33 @@ import {
   type ReaToolExecutionContext,
   type ReaToolExecutionResult,
 } from './reaToolExecutor';
+import {
+  buildCheckpointSummary,
+  compactStepsForRateLimit,
+} from './reaAgentMemory';
+
+export class AiApiError extends Error {
+  status: number;
+  code: string;
+  retryAfterSeconds?: number;
+  isRateLimit: boolean;
+
+  constructor(
+    message: string,
+    options: { status: number; code?: string; retryAfterSeconds?: number },
+  ) {
+    super(message);
+    this.name = 'AiApiError';
+    this.status = options.status;
+    this.code = options.code || 'API_ERROR';
+    this.retryAfterSeconds = options.retryAfterSeconds;
+    this.isRateLimit =
+      options.status === 429 ||
+      options.code === 'RESOURCE_EXHAUSTED' ||
+      options.code === 'RATE_LIMITED' ||
+      /rate or quota limit|too many ai requests|resource_exhausted/i.test(message);
+  }
+}
 
 export interface AiHealthStatus {
   ok: boolean;
@@ -39,6 +66,11 @@ export interface AiChatMessage {
   attachedLabel?: string;
   thoughts?: string[];
   toolCalls?: AiToolCallTrace[];
+  canContinue?: boolean;
+  pauseReason?: 'RATE_LIMITED' | 'ROUND_LIMIT';
+  retryAfterSeconds?: number;
+  pausedAtEpochMs?: number;
+  remainingChunks?: string[];
   timestampEpochMs: number;
 }
 
@@ -67,6 +99,7 @@ interface ApiStepResponse {
   steps?: RawInteractionStep[];
   output_text?: string;
   code?: string;
+  retryAfterSeconds?: number;
   message?: string;
 }
 
@@ -276,6 +309,11 @@ export interface RunAgentTurnParams {
   userText: string;
   attachedContext?: { label: string; content: string } | null;
   priorSteps: unknown[];
+  existingThoughts?: string[];
+  existingToolCalls?: AiToolCallTrace[];
+  resumeMode?: boolean;
+  maxRounds?: number;
+  remainingChunksCount?: number;
   thinkingLevel: ReaAiThinkingLevel;
   activeProjectContext: string;
   requireEditApproval: boolean;
@@ -295,8 +333,14 @@ export interface RunAgentTurnResult {
   toolCalls: AiToolCallTrace[];
   nextSteps: unknown[];
   aborted?: boolean;
+  rateLimited?: boolean;
+  canContinue?: boolean;
+  pauseReason?: 'RATE_LIMITED' | 'ROUND_LIMIT';
+  retryAfterSeconds?: number;
   deferredRoute?: ReaToolExecutionResult['deferredRoute'];
 }
+
+export const DEFAULT_AGENT_BATCH_ROUNDS = Math.min(MAX_AGENT_TOOL_ROUNDS, 6);
 
 async function callServerStep(
   input: unknown[],
@@ -305,12 +349,13 @@ async function callServerStep(
   signal: AbortSignal,
 ): Promise<ApiStepResponse> {
   const endpoint = resolveAiApiUrl('/api/ai/step');
+  const compactedInput = compactStepsForRateLimit(input);
   const res = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,
     body: JSON.stringify({
-      input,
+      input: compactedInput,
       thinkingLevel,
       activeProjectContext,
     }),
@@ -324,49 +369,115 @@ async function callServerStep(
   );
 
   if (!parsed.ok || !parsed.data) {
-    throw new Error(redactPotentialSecrets(parsed.error || `AI request failed with HTTP ${res.status}.`));
+    throw new AiApiError(
+      redactPotentialSecrets(parsed.error || `AI request failed with HTTP ${res.status}.`),
+      { status: res.status },
+    );
   }
 
   const payload = parsed.data;
   if (!res.ok || !payload.ok) {
+    const headerRetry = Number(res.headers.get('retry-after'));
+    const retryAfterSeconds =
+      typeof payload.retryAfterSeconds === 'number' && payload.retryAfterSeconds > 0
+        ? Math.ceil(payload.retryAfterSeconds)
+        : Number.isFinite(headerRetry) && headerRetry > 0
+          ? Math.ceil(headerRetry)
+          : undefined;
     const msg = payload.message || `AI request failed with HTTP ${res.status}.`;
-    throw new Error(redactPotentialSecrets(msg));
+    throw new AiApiError(redactPotentialSecrets(msg), {
+      status: res.status,
+      code: payload.code,
+      retryAfterSeconds,
+    });
   }
   return payload;
 }
 
 export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAgentTurnResult> {
-  const composedPrompt = params.attachedContext
-    ? `${params.userText}\n\n[Attached File: ${params.attachedContext.label}]\n\`\`\`\n${params.attachedContext.content.slice(0, 18000)}\n\`\`\``
-    : params.userText;
+  const maxRounds = Math.max(
+    1,
+    Math.min(MAX_AGENT_TOOL_ROUNDS, params.maxRounds ?? DEFAULT_AGENT_BATCH_ROUNDS),
+  );
 
-  const workingSteps: unknown[] = [
-    ...params.priorSteps,
-    {
+  const lastPriorStep =
+    params.priorSteps.length > 0
+      ? (params.priorSteps[params.priorSteps.length - 1] as { type?: string } | null)
+      : null;
+
+  const workingSteps: unknown[] = [...params.priorSteps];
+  if (params.resumeMode) {
+    // If the checkpoint ended right after tool results, Gemini can continue cleanly;
+    // otherwise nudge it to resume without repeating prior work.
+    if (lastPriorStep?.type !== 'function_result' && lastPriorStep?.type !== 'user_input') {
+      workingSteps.push({
+        type: 'user_input',
+        content: [
+          {
+            type: 'text',
+            text:
+              params.userText.trim() ||
+              'Continue right where you paused. Do not repeat already-completed tool calls or working-copy edits.',
+          },
+        ],
+      });
+    }
+  } else {
+    const composedPrompt = params.attachedContext
+      ? `${params.userText}\n\n[Attached File: ${params.attachedContext.label}]\n\`\`\`\n${params.attachedContext.content.slice(0, 18000)}\n\`\`\``
+      : params.userText;
+    workingSteps.push({
       type: 'user_input',
       content: [{ type: 'text', text: composedPrompt }],
-    },
-  ];
+    });
+  }
 
-  const allThoughts: string[] = [];
-  const allToolCalls: AiToolCallTrace[] = [];
+  const allThoughts: string[] = [...(params.existingThoughts ?? [])];
+  const allToolCalls: AiToolCallTrace[] = [...(params.existingToolCalls ?? [])];
   let finalText = '';
+  let completedNormally = false;
   let deferredRoute: ReaToolExecutionResult['deferredRoute'];
   const activeProjectIdRef = params.toolContext.activeProjectIdRef ?? {
     current: params.toolContext.selectedProjectId,
   };
 
-  for (let round = 0; round < MAX_AGENT_TOOL_ROUNDS; round += 1) {
+  for (let round = 0; round < maxRounds; round += 1) {
     if (params.signal.aborted) {
       return { finalText, thoughts: allThoughts, toolCalls: allToolCalls, nextSteps: workingSteps, aborted: true };
     }
 
-    const response = await callServerStep(
-      workingSteps,
-      params.thinkingLevel,
-      params.activeProjectContext,
-      params.signal,
-    );
+    let response: ApiStepResponse;
+    try {
+      response = await callServerStep(
+        workingSteps,
+        params.thinkingLevel,
+        params.activeProjectContext,
+        params.signal,
+      );
+    } catch (err) {
+      if (err instanceof AiApiError && err.isRateLimit) {
+        const retryAfterSeconds = err.retryAfterSeconds ?? 30;
+        const checkpointText = buildCheckpointSummary({
+          toolCalls: allToolCalls,
+          partialText: finalText,
+          reason: 'RATE_LIMITED',
+          retryAfterSeconds,
+          remainingChunks: params.remainingChunksCount,
+        });
+        return {
+          finalText: checkpointText,
+          thoughts: allThoughts,
+          toolCalls: allToolCalls,
+          nextSteps: workingSteps,
+          rateLimited: true,
+          canContinue: true,
+          pauseReason: 'RATE_LIMITED',
+          retryAfterSeconds,
+          deferredRoute,
+        };
+      }
+      throw err;
+    }
 
     const stepList = Array.isArray(response.steps) ? response.steps : [];
     workingSteps.push(...stepList);
@@ -383,6 +494,7 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
 
     if (functionCalls.length === 0) {
       finalText = response.output_text?.trim() || finalText;
+      completedNormally = true;
       params.onProgress({ thoughts: [...allThoughts], toolCalls: [...allToolCalls], text: finalText });
       break;
     }
@@ -470,6 +582,23 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
     }
 
     workingSteps.push(...resultSteps);
+  }
+
+  if (!completedNormally && allToolCalls.length > 0) {
+    return {
+      finalText: buildCheckpointSummary({
+        toolCalls: allToolCalls,
+        partialText: finalText,
+        reason: 'ROUND_LIMIT',
+        remainingChunks: params.remainingChunksCount,
+      }),
+      thoughts: allThoughts,
+      toolCalls: allToolCalls,
+      nextSteps: workingSteps,
+      canContinue: true,
+      pauseReason: 'ROUND_LIMIT',
+      deferredRoute,
+    };
   }
 
   return {

@@ -19,6 +19,7 @@ import type {
 import { sha256HexString } from '../core/security';
 import { localStore } from '../core/storage';
 import { parseProguardMapping } from '../engines/decompilerEngine';
+import { normalizeLegacySmaliDescriptors } from '../engines/editorEngine';
 import { runDecompilationWithWorker } from '../engines/decompilerWorkerClient';
 import { tokenizeCodeLine } from '../engines/explorerEngine';
 import { useAppState } from '../state/AppStateContext';
@@ -178,7 +179,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
   const activeCode = selectedClass
     ? codeFormat === 'JAVA'
       ? selectedClass.javaLikeCode
-      : selectedClass.smaliCode
+      : normalizeLegacySmaliDescriptors(selectedClass.smaliCode)
     : '';
   const codeLines = activeCode.split('\n');
 

@@ -1,19 +1,30 @@
-# REA v2.0.2 — Large-APK Asset Reading & Code Editor Read-Only UX Fix
+# REA v2.0.4 — Valid Dalvik Smali Descriptors & Clean Editor Validation
 
-Fixes unreadable text/JSON assets (`assets/builddatas.json`, `assets/therouter/routeMap.json`) on large APKs in both the AI Agent and Code Editor, removes the alarming red mobile `ERROR` bar on read-only reconstructed Java-like files, and adds one-tap switching to editable Smali.
+Fixes false-positive `Invalid return type descriptor ":void"` errors in the Smali Code Editor by emitting valid Dalvik descriptors from the DEX disassembler and auto-normalizing legacy cached Smali files on open.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.2`
-- **Version code:** `104`
-- **Release tag:** `v2.0.2`
+- **App version:** `2.0.4`
+- **Version code:** `106`
+- **Release tag:** `v2.0.4`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.2
+## What's New in v2.0.4
 
+- **Valid Dalvik Smali Descriptors (`decompilerEngine.ts`):** Preserves raw Dalvik type descriptors alongside human-readable FQN names so newly disassembled `.field` and `.method` directives (and method metadata descriptors) emit standard Smali syntax (e.g., `.method public <init>()V`, `.field public static final COUNT:Ljava/lang/String;`) while keeping Java-like reconstruction readable.
+- **Legacy Smali Auto-Normalization (`editorEngine.ts`, `CodeEditorScreen.tsx`, `DecompilerScreen.tsx`):** Automatically upgrades previously cached `.field` / `.method` lines using older `:void` / `:java.lang.String` notation to Dalvik descriptors on open so already-imported APKs show zero false-positive errors.
+- **Refined Smali Return-Type Validator (`editorEngine.ts`):** Keeps strict `ERROR` checks on genuinely malformed descriptors while reporting raw legacy `:void`-style signatures as a helpful `WARN` (`SMALI_LEGACY_RETURN_TYPE`).
+
+### Previous (v2.0.3)
+- **Rate-Limit Pause & Resume (`reaAgentClient.ts`, `AiScreen.tsx`, `server.ts`):** When Gemini returns HTTP 429 (`RESOURCE_EXHAUSTED` / `RATE_LIMITED`), the agent preserves every fetched tool result, thought, partial reply, and working-copy edit instead of wiping the message with a red error box, and displays **Continue** (with `Retry-After` countdown) and **Stop here** buttons.
+- **Cross-Chat Memory (`reaAgentMemory.ts`, `AiScreen.tsx`):** Automatically passes a compact, secret-redacted summary of previous chats (last tasks, inspected files, and working-copy edits, prioritizing the active APK) into new and switched chats, with a subtle active-memory badge on empty chats and **Paused** markers in Saved AI Chats.
+- **Rate-Limit Step Compaction & Split Batches:** Compacts older oversized tool payloads before each model call, splits long prompts on paragraph boundaries, and pauses cleanly between 6-round tool batches so large investigations don't lose progress.
+- **Cleaner Mobile Code Wrapping (`SafeMarkdownView.tsx`):** Keeps inline code identifiers whole on wrap instead of breaking mid-word on narrow phone screens.
+
+### Previous (v2.0.2)
 - **Fixed Extracted Text Asset Key Mismatch (`CodeEditorScreen.tsx`):** Replaced `entry.outputRelativePath` (`extracted/vN/...`) lookups with normalized `archivePath` lookups and batched on-demand archive reading so real `.json`, `.txt`, `.properties`, `.yaml`, `.cfg`, `.ini`, and other text assets actually load and become editable in working copies.
 - **On-Demand Large-APK Entry Reader (`apkEngine.ts`, `reaToolExecutor.ts`):** Added safe, single-entry filtered ZIP reads (supporting both single `.apk` and split `.apks`/`.xapk` containers) so AI tools (`read_text_artifact`, `write_working_copy_file`, `inspect_native_elf`, `inspect_sqlite_database`) and the Code Editor can read files even when they exceeded the initial browser cache cap. Also prioritizes text assets ahead of binary images during extraction.
 - **Honest, Clearer Read-Only UX (`CodeEditorScreen.tsx`):** Reconstructed Java-like views remain strictly read-only, now with a one-tap **Open Editable Smali** button inside the banner, a calm mobile **READ-ONLY** info bar with **Edit Smali** quick action (instead of a red `ERROR` bar), and **All / Edit / Locked** filter tabs in the Artifacts drawer.
