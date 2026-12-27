@@ -1,5 +1,12 @@
+export const MIN_AI_AUTO_CONTINUE_BATCHES = 1;
+export const MAX_AI_AUTO_CONTINUE_BATCHES = 100;
 export const DEFAULT_AI_AUTO_CONTINUE_MAX_BATCHES = 5;
 export const AI_AUTO_CONTINUE_MAX_BATCH_OPTIONS = [3, 5, 10, 20] as const;
+
+export const MIN_AI_AUTO_CONTINUE_MINUTES = 0;
+export const MAX_AI_AUTO_CONTINUE_MINUTES = 240;
+export const DEFAULT_AI_AUTO_CONTINUE_MAX_MINUTES = 0;
+export const AI_AUTO_CONTINUE_MAX_MINUTES_OPTIONS = [0, 5, 15, 30, 60] as const;
 
 export type AiAutoContinueSkipReason =
   | 'ENABLED'
@@ -7,12 +14,14 @@ export type AiAutoContinueSkipReason =
   | 'ABORTED'
   | 'HARD_ERROR'
   | 'CAP_REACHED'
+  | 'TIME_LIMIT_REACHED'
   | 'UNSUPPORTED_REASON';
 
 export interface AiAutoContinueDecision {
   shouldAutoContinue: boolean;
   delaySeconds: number;
   reason: AiAutoContinueSkipReason;
+  remainingMs?: number | null;
 }
 
 /**
@@ -21,13 +30,47 @@ export interface AiAutoContinueDecision {
 export function clampAutoContinueMaxBatches(raw: unknown): number {
   const num = typeof raw === 'number' ? raw : Number(raw);
   if (!Number.isFinite(num)) return DEFAULT_AI_AUTO_CONTINUE_MAX_BATCHES;
-  return Math.max(1, Math.min(25, Math.round(num)));
+  return Math.max(
+    MIN_AI_AUTO_CONTINUE_BATCHES,
+    Math.min(MAX_AI_AUTO_CONTINUE_BATCHES, Math.round(num)),
+  );
+}
+
+/**
+ * Clamps the user-configured max auto-continue time limit (in minutes).
+ * `0` means no time limit (governed only by the batch cap).
+ */
+export function clampAutoContinueMaxMinutes(raw: unknown): number {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num)) return DEFAULT_AI_AUTO_CONTINUE_MAX_MINUTES;
+  return Math.max(
+    MIN_AI_AUTO_CONTINUE_MINUTES,
+    Math.min(MAX_AI_AUTO_CONTINUE_MINUTES, Math.round(num)),
+  );
+}
+
+/**
+ * Formats a remaining auto-continue time budget cleanly for compact badges.
+ */
+export function formatAutoContinueTimeLeft(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  if (totalSec >= 3600) {
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    return `${hrs}h ${String(mins).padStart(2, '0')}m`;
+  }
+  if (totalSec >= 60) {
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${mins}m ${String(secs).padStart(2, '0')}s`;
+  }
+  return `${totalSec}s`;
 }
 
 /**
  * Decides whether the AI screen should automatically resume a paused checkpoint
  * and how long to wait first. Always stops on user abort, hard errors, or when
- * the configured per-turn auto-continue budget is exhausted.
+ * the configured per-turn auto-continue batch or time budget is exhausted.
  */
 export function decideAutoContinue(input: {
   enabled: boolean;
@@ -37,6 +80,9 @@ export function decideAutoContinue(input: {
   retryAfterSeconds?: number;
   autoBatchesUsed: number;
   maxBatches: number;
+  maxMinutes?: number;
+  autoStartedAtEpochMs?: number | null;
+  nowEpochMs?: number;
 }): AiAutoContinueDecision {
   if (!input.enabled) {
     return { shouldAutoContinue: false, delaySeconds: 0, reason: 'DISABLED' };
@@ -56,18 +102,41 @@ export function decideAutoContinue(input: {
     return { shouldAutoContinue: false, delaySeconds: 0, reason: 'CAP_REACHED' };
   }
 
+  let delaySeconds = 0;
   if (input.pauseReason === 'ROUND_LIMIT') {
-    return { shouldAutoContinue: true, delaySeconds: 1, reason: 'ENABLED' };
-  }
-
-  if (input.pauseReason === 'RATE_LIMITED') {
+    delaySeconds = 1;
+  } else if (input.pauseReason === 'RATE_LIMITED') {
     const rawWait =
       typeof input.retryAfterSeconds === 'number' && Number.isFinite(input.retryAfterSeconds)
         ? Math.ceil(input.retryAfterSeconds)
         : 30;
-    const boundedWait = Math.max(5, Math.min(120, rawWait));
-    return { shouldAutoContinue: true, delaySeconds: boundedWait, reason: 'ENABLED' };
+    delaySeconds = Math.max(5, Math.min(120, rawWait));
+  } else {
+    return { shouldAutoContinue: false, delaySeconds: 0, reason: 'UNSUPPORTED_REASON' };
   }
 
-  return { shouldAutoContinue: false, delaySeconds: 0, reason: 'UNSUPPORTED_REASON' };
+  const safeMinutes = clampAutoContinueMaxMinutes(input.maxMinutes ?? 0);
+  if (safeMinutes > 0) {
+    const maxDurationMs = safeMinutes * 60_000;
+    const now = typeof input.nowEpochMs === 'number' && Number.isFinite(input.nowEpochMs)
+      ? input.nowEpochMs
+      : Date.now();
+    const startedAt =
+      typeof input.autoStartedAtEpochMs === 'number' && Number.isFinite(input.autoStartedAtEpochMs)
+        ? input.autoStartedAtEpochMs
+        : now;
+    const elapsedMs = Math.max(0, now - startedAt);
+    const remainingMs = Math.max(0, maxDurationMs - elapsedMs);
+    if (remainingMs <= 0 || delaySeconds * 1000 > remainingMs) {
+      return {
+        shouldAutoContinue: false,
+        delaySeconds: 0,
+        reason: 'TIME_LIMIT_REACHED',
+        remainingMs,
+      };
+    }
+    return { shouldAutoContinue: true, delaySeconds, reason: 'ENABLED', remainingMs };
+  }
+
+  return { shouldAutoContinue: true, delaySeconds, reason: 'ENABLED', remainingMs: null };
 }

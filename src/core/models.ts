@@ -66,6 +66,7 @@ export interface AppSettings {
   securityLimits: SecurityLimits;
   aiAutoContinue: boolean;
   aiAutoContinueMaxBatches: number;
+  aiAutoContinueMaxMinutes: number;
 }
 
 export interface ImportedFileMetadata {

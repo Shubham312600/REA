@@ -22,7 +22,15 @@ import type { LogLevel, SecurityLimitPreset, ThemeMode, WorkspaceLayoutMode } fr
 import { inspectPermissionAudit } from '../core/capabilities';
 import { formatByteSize } from '../core/format';
 import { APP_BUILD_INFO, formatMegabytes } from '../core/security';
-import { AI_AUTO_CONTINUE_MAX_BATCH_OPTIONS } from '../features/ai/reaAutoContinue';
+import {
+  AI_AUTO_CONTINUE_MAX_BATCH_OPTIONS,
+  AI_AUTO_CONTINUE_MAX_MINUTES_OPTIONS,
+  MAX_AI_AUTO_CONTINUE_BATCHES,
+  MAX_AI_AUTO_CONTINUE_MINUTES,
+  MIN_AI_AUTO_CONTINUE_BATCHES,
+  clampAutoContinueMaxBatches,
+  clampAutoContinueMaxMinutes,
+} from '../features/ai/reaAutoContinue';
 import { useAppState } from '../state/AppStateContext';
 import {
   ConfirmDialog,
@@ -68,6 +76,7 @@ export function SettingsScreen() {
     updateMinLogLevel,
     updateAiAutoContinue,
     updateAiAutoContinueMaxBatches,
+    updateAiAutoContinueMaxMinutes,
     storageSummary,
     logs,
     navigate,
@@ -76,7 +85,65 @@ export function SettingsScreen() {
   } = useAppState();
 
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
+  const isPresetBatches = (AI_AUTO_CONTINUE_MAX_BATCH_OPTIONS as readonly number[]).includes(
+    settings.aiAutoContinueMaxBatches,
+  );
+  const isPresetMinutes = (AI_AUTO_CONTINUE_MAX_MINUTES_OPTIONS as readonly number[]).includes(
+    settings.aiAutoContinueMaxMinutes,
+  );
+  const [showCustomBatches, setShowCustomBatches] = useState(!isPresetBatches);
+  const [showCustomMinutes, setShowCustomMinutes] = useState(!isPresetMinutes);
+  const [customBatchesInput, setCustomBatchesInput] = useState(
+    String(settings.aiAutoContinueMaxBatches),
+  );
+  const [customMinutesInput, setCustomMinutesInput] = useState(
+    settings.aiAutoContinueMaxMinutes > 0 ? String(settings.aiAutoContinueMaxMinutes) : '',
+  );
   const permissionAudit = inspectPermissionAudit();
+
+  const applyCustomBatches = () => {
+    const parsed = Number(customBatchesInput.trim());
+    if (!customBatchesInput.trim() || !Number.isFinite(parsed)) {
+      setCustomBatchesInput(String(settings.aiAutoContinueMaxBatches));
+      showSnackbar(
+        `Enter a batch count between ${MIN_AI_AUTO_CONTINUE_BATCHES} and ${MAX_AI_AUTO_CONTINUE_BATCHES}.`,
+      );
+      return;
+    }
+    const clamped = clampAutoContinueMaxBatches(parsed);
+    updateAiAutoContinueMaxBatches(clamped);
+    setCustomBatchesInput(String(clamped));
+    setShowCustomBatches(!(AI_AUTO_CONTINUE_MAX_BATCH_OPTIONS as readonly number[]).includes(clamped));
+    showSnackbar(`Auto-continue set to up to ${clamped} batch${clamped === 1 ? '' : 'es'}.`);
+  };
+
+  const applyCustomMinutes = () => {
+    const raw = customMinutesInput.trim();
+    if (!raw || raw === '0') {
+      updateAiAutoContinueMaxMinutes(0);
+      setCustomMinutesInput('');
+      setShowCustomMinutes(false);
+      showSnackbar('Auto-continue time limit removed (batch cap only).');
+      return;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setCustomMinutesInput(
+        settings.aiAutoContinueMaxMinutes > 0 ? String(settings.aiAutoContinueMaxMinutes) : '',
+      );
+      showSnackbar(`Enter minutes between 0 and ${MAX_AI_AUTO_CONTINUE_MINUTES}.`);
+      return;
+    }
+    const clamped = clampAutoContinueMaxMinutes(parsed);
+    updateAiAutoContinueMaxMinutes(clamped);
+    setCustomMinutesInput(clamped > 0 ? String(clamped) : '');
+    setShowCustomMinutes(!(AI_AUTO_CONTINUE_MAX_MINUTES_OPTIONS as readonly number[]).includes(clamped));
+    showSnackbar(
+      clamped > 0
+        ? `Auto-continue time limit set to ${clamped} minute${clamped === 1 ? '' : 's'}.`
+        : 'Auto-continue time limit removed (batch cap only).',
+    );
+  };
 
   return (
     <div className="min-h-full bg-canvas overflow-y-auto">
@@ -185,18 +252,150 @@ export function SettingsScreen() {
             </button>
           </div>
           {settings.aiAutoContinue && (
-            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-outline-variant/60">
-              <span className="text-[11px] font-mono-code text-ink-secondary mr-1">
-                MAX AUTO BATCHES
-              </span>
-              {AI_AUTO_CONTINUE_MAX_BATCH_OPTIONS.map((count) => (
-                <FilterChip
-                  key={count}
-                  label={`${count} batches`}
-                  selected={settings.aiAutoContinueMaxBatches === count}
-                  onClick={() => updateAiAutoContinueMaxBatches(count)}
-                />
-              ))}
+            <div className="flex flex-col gap-3 pt-2 border-t border-outline-variant/60">
+              {/* Max auto batches */}
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono-code text-ink-secondary">
+                    MAX AUTO BATCHES
+                  </span>
+                  <span className="text-[11px] font-mono-code text-primary">
+                    {settings.aiAutoContinueMaxBatches}{' '}
+                    {settings.aiAutoContinueMaxBatches === 1 ? 'batch' : 'batches'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {AI_AUTO_CONTINUE_MAX_BATCH_OPTIONS.map((count) => (
+                    <FilterChip
+                      key={count}
+                      label={`${count} batches`}
+                      selected={settings.aiAutoContinueMaxBatches === count && !showCustomBatches}
+                      onClick={() => {
+                        updateAiAutoContinueMaxBatches(count);
+                        setCustomBatchesInput(String(count));
+                        setShowCustomBatches(false);
+                      }}
+                    />
+                  ))}
+                  <FilterChip
+                    label={
+                      !isPresetBatches
+                        ? `Custom (${settings.aiAutoContinueMaxBatches})`
+                        : 'Custom'
+                    }
+                    selected={showCustomBatches || !isPresetBatches}
+                    onClick={() => {
+                      setCustomBatchesInput(String(settings.aiAutoContinueMaxBatches));
+                      setShowCustomBatches(true);
+                    }}
+                  />
+                </div>
+                {(showCustomBatches || !isPresetBatches) && (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={MIN_AI_AUTO_CONTINUE_BATCHES}
+                      max={MAX_AI_AUTO_CONTINUE_BATCHES}
+                      aria-label="Custom auto-continue batches"
+                      placeholder={`${MIN_AI_AUTO_CONTINUE_BATCHES}–${MAX_AI_AUTO_CONTINUE_BATCHES}`}
+                      value={customBatchesInput}
+                      onChange={(e) => setCustomBatchesInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          applyCustomBatches();
+                        }
+                      }}
+                      className="w-28 rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-xs font-mono-code text-ink-primary placeholder:text-ink-secondary focus:outline-none focus:ring-2 focus:ring-primary"
+                    />
+                    <span className="text-xs text-ink-secondary">batches</span>
+                    <button
+                      type="button"
+                      onClick={applyCustomBatches}
+                      className="ml-auto rounded-lg bg-primary text-on-primary px-3 py-1.5 text-xs font-semibold hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Max auto duration (minutes) */}
+              <div className="flex flex-col gap-2 pt-2 border-t border-outline-variant/50">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono-code text-ink-secondary">
+                    MAX CONTINUE TIME
+                  </span>
+                  <span className="text-[11px] font-mono-code text-primary">
+                    {settings.aiAutoContinueMaxMinutes > 0
+                      ? `${settings.aiAutoContinueMaxMinutes} min`
+                      : 'No limit'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {AI_AUTO_CONTINUE_MAX_MINUTES_OPTIONS.map((mins) => (
+                    <FilterChip
+                      key={mins}
+                      label={mins === 0 ? 'No limit' : `${mins} min`}
+                      selected={settings.aiAutoContinueMaxMinutes === mins && !showCustomMinutes}
+                      onClick={() => {
+                        updateAiAutoContinueMaxMinutes(mins);
+                        setCustomMinutesInput(mins > 0 ? String(mins) : '');
+                        setShowCustomMinutes(false);
+                      }}
+                    />
+                  ))}
+                  <FilterChip
+                    label={
+                      !isPresetMinutes
+                        ? `Custom (${settings.aiAutoContinueMaxMinutes}m)`
+                        : 'Custom'
+                    }
+                    selected={showCustomMinutes || !isPresetMinutes}
+                    onClick={() => {
+                      setCustomMinutesInput(
+                        settings.aiAutoContinueMaxMinutes > 0
+                          ? String(settings.aiAutoContinueMaxMinutes)
+                          : '',
+                      );
+                      setShowCustomMinutes(true);
+                    }}
+                  />
+                </div>
+                {(showCustomMinutes || !isPresetMinutes) && (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      max={MAX_AI_AUTO_CONTINUE_MINUTES}
+                      aria-label="Custom auto-continue minutes"
+                      placeholder={`1–${MAX_AI_AUTO_CONTINUE_MINUTES}`}
+                      value={customMinutesInput}
+                      onChange={(e) => setCustomMinutesInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          applyCustomMinutes();
+                        }
+                      }}
+                      className="w-28 rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-xs font-mono-code text-ink-primary placeholder:text-ink-secondary focus:outline-none focus:ring-2 focus:ring-primary"
+                    />
+                    <span className="text-xs text-ink-secondary">min (0 = off)</span>
+                    <button
+                      type="button"
+                      onClick={applyCustomMinutes}
+                      className="ml-auto rounded-lg bg-primary text-on-primary px-3 py-1.5 text-xs font-semibold hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                )}
+                <p className="text-[11px] text-ink-secondary leading-snug">
+                  Stops starting new automatic batches once either the batch cap or time limit is reached.
+                </p>
+              </div>
             </div>
           )}
         </div>

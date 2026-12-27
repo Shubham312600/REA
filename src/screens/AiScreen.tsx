@@ -38,7 +38,10 @@ import {
   REA_AI_THINKING_LEVELS,
   type ReaAiThinkingLevel,
 } from '../features/ai/reaAgentTools';
-import { decideAutoContinue } from '../features/ai/reaAutoContinue';
+import {
+  decideAutoContinue,
+  formatAutoContinueTimeLeft,
+} from '../features/ai/reaAutoContinue';
 import {
   checkReaAiHealth,
   getEffectiveAiBackendUrl,
@@ -280,10 +283,16 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     resumeAtEpochMs: number;
     batchNumber: number;
     maxBatches: number;
+    deadlineEpochMs: number | null;
+  } | null>(null);
+  const [autoStopNote, setAutoStopNote] = useState<{
+    msgId: string;
+    reason: 'CAP_REACHED' | 'TIME_LIMIT_REACHED';
   } | null>(null);
 
   const priorStepsRef = useRef<unknown[]>(initialSession?.priorSteps ?? []);
   const autoBatchesUsedRef = useRef(0);
+  const autoStartedAtEpochMsRef = useRef<number | null>(null);
   const autoResumeTimerRef = useRef<number | null>(null);
   const continueCheckpointRef = useRef<
     ((msg: AiChatMessage, fromAuto?: boolean) => Promise<void>) | null
@@ -362,6 +371,8 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     setPendingApproval(null);
     cancelAutoResume();
     autoBatchesUsedRef.current = 0;
+    autoStartedAtEpochMsRef.current = null;
+    setAutoStopNote(null);
     setIsRunning(false);
     setActiveSessionId(target.id);
     setActiveSessionCreatedAt(target.createdAtEpochMs);
@@ -515,6 +526,8 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   const handleResetChat = () => {
     cancelAutoResume();
     autoBatchesUsedRef.current = 0;
+    autoStartedAtEpochMsRef.current = null;
+    setAutoStopNote(null);
     abortRef.current?.abort();
     setPendingApproval(null);
     priorStepsRef.current = [];
@@ -534,6 +547,8 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   const handleOpenSession = (session: AiChatSession) => {
     cancelAutoResume();
     autoBatchesUsedRef.current = 0;
+    autoStartedAtEpochMsRef.current = null;
+    setAutoStopNote(null);
     const targetProject = { id: session.projectId, name: session.projectName };
     lastSavedKeyRef.current = buildSessionSaveKey(
       session.id,
@@ -726,8 +741,19 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
           retryAfterSeconds: result.retryAfterSeconds,
           autoBatchesUsed: autoBatchesUsedRef.current,
           maxBatches: settings.aiAutoContinueMaxBatches,
+          maxMinutes: settings.aiAutoContinueMaxMinutes,
+          autoStartedAtEpochMs: autoStartedAtEpochMsRef.current,
+          nowEpochMs: pausedAt,
         });
         if (autoDecision.shouldAutoContinue) {
+          if (autoStartedAtEpochMsRef.current === null) {
+            autoStartedAtEpochMsRef.current = pausedAt;
+          }
+          const deadlineEpochMs =
+            settings.aiAutoContinueMaxMinutes > 0
+              ? autoStartedAtEpochMsRef.current + settings.aiAutoContinueMaxMinutes * 60_000
+              : null;
+          setAutoStopNote(null);
           const nextBatchNumber = autoBatchesUsedRef.current + 1;
           autoBatchesUsedRef.current = nextBatchNumber;
           const maxBatches = settings.aiAutoContinueMaxBatches;
@@ -751,6 +777,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
             resumeAtEpochMs: pausedAt + delayMs,
             batchNumber: nextBatchNumber,
             maxBatches,
+            deadlineEpochMs,
           });
           if (autoResumeTimerRef.current !== null) {
             window.clearTimeout(autoResumeTimerRef.current);
@@ -760,6 +787,11 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
             setAutoResume(null);
             void continueCheckpointRef.current?.(resumeSnapshot, true);
           }, delayMs);
+        } else if (
+          autoDecision.reason === 'CAP_REACHED' ||
+          autoDecision.reason === 'TIME_LIMIT_REACHED'
+        ) {
+          setAutoStopNote({ msgId: opts.assistantId, reason: autoDecision.reason });
         }
       }
     } catch (err) {
@@ -799,6 +831,8 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     if (!prompt || isRunning) return;
     cancelAutoResume();
     autoBatchesUsedRef.current = 0;
+    autoStartedAtEpochMsRef.current = null;
+    setAutoStopNote(null);
 
     const currentAttachment = attachedFile;
     if (!promptOverride) setInput('');
@@ -850,6 +884,8 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     cancelAutoResume();
     if (!fromAuto) {
       autoBatchesUsedRef.current = 0;
+      autoStartedAtEpochMsRef.current = null;
+      setAutoStopNote(null);
     }
     const remaining = msg.remainingChunks ?? [];
     const isRateOrErrorResume = msg.pauseReason === 'RATE_LIMITED' || msg.pauseReason === 'ERROR';
@@ -886,6 +922,8 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   const handleDismissCheckpoint = (msgId: string) => {
     cancelAutoResume();
     autoBatchesUsedRef.current = 0;
+    autoStartedAtEpochMsRef.current = null;
+    setAutoStopNote(null);
     setMessages((prev) =>
       prev.map((m) =>
         m.id === msgId
@@ -1291,6 +1329,16 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                     const autoSecondsLeft = isAutoPending
                       ? Math.max(0, Math.ceil((autoResume.resumeAtEpochMs - nowEpochMs) / 1000))
                       : 0;
+                    const budgetTimeLeft =
+                      isAutoPending && autoResume.deadlineEpochMs !== null
+                        ? formatAutoContinueTimeLeft(Math.max(0, autoResume.deadlineEpochMs - nowEpochMs))
+                        : null;
+                    const stopNoteForMsg = autoStopNote?.msgId === msg.id ? autoStopNote.reason : null;
+                    const autoStatusSuffix = isAutoPending
+                      ? budgetTimeLeft
+                        ? `${autoResume.batchNumber}/${autoResume.maxBatches} · ${budgetTimeLeft} left`
+                        : `${autoResume.batchNumber}/${autoResume.maxBatches}`
+                      : '';
                     return (
                       <div className="w-full rounded-xl border border-caution/60 bg-surface-container px-3.5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs">
                         <div className="flex items-start gap-2.5 min-w-0 sm:flex-1">
@@ -1299,22 +1347,30 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                             <div className="font-semibold text-ink-primary leading-snug">
                               {isAutoPending
                                 ? isRatePause
-                                  ? `Rate limit cooldown — auto-resuming (${autoResume.batchNumber}/${autoResume.maxBatches})`
-                                  : `Auto-continuing (${autoResume.batchNumber}/${autoResume.maxBatches})…`
-                                : isRatePause
-                                  ? 'Rate limit reached — progress saved'
-                                  : isErrorPause
-                                    ? 'Paused after warning — progress saved'
-                                    : 'Batch checkpoint — ready to continue'}
+                                  ? `Rate limit cooldown — auto-resuming (${autoStatusSuffix})`
+                                  : `Auto-continuing (${autoStatusSuffix})…`
+                                : stopNoteForMsg === 'TIME_LIMIT_REACHED'
+                                  ? 'Auto-continue paused — time limit reached'
+                                  : stopNoteForMsg === 'CAP_REACHED'
+                                    ? 'Auto-continue paused — batch limit reached'
+                                    : isRatePause
+                                      ? 'Rate limit reached — progress saved'
+                                      : isErrorPause
+                                        ? 'Paused after warning — progress saved'
+                                        : 'Batch checkpoint — ready to continue'}
                             </div>
                             <div className="text-[11px] text-ink-secondary leading-snug mt-0.5">
                               {isAutoPending
                                 ? `Resuming automatically in ${autoSecondsLeft}s. Tap Stop here to cancel.`
-                                : secondsLeft > 0
-                                  ? `Suggested wait: ~${secondsLeft}s before continuing.`
-                                  : isErrorPause
-                                    ? 'Your completed tool calls are saved above. Retry resumes safely.'
-                                    : 'Continue picks up right from your last completed step.'}
+                                : stopNoteForMsg === 'TIME_LIMIT_REACHED'
+                                  ? 'Your configured continue duration elapsed. Tap Continue to resume manually.'
+                                  : stopNoteForMsg === 'CAP_REACHED'
+                                    ? 'Your configured batch cap was reached. Tap Continue to resume manually.'
+                                    : secondsLeft > 0
+                                      ? `Suggested wait: ~${secondsLeft}s before continuing.`
+                                      : isErrorPause
+                                        ? 'Your completed tool calls are saved above. Retry resumes safely.'
+                                        : 'Continue picks up right from your last completed step.'}
                             </div>
                           </div>
                         </div>

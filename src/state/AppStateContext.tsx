@@ -30,7 +30,10 @@ import { installSessionStore } from '../core/installSessionStore';
 import { nativeStagingStore } from '../core/nativeStagingStore';
 import { APP_BUILD_INFO, createSecurityLimitsFromPreset } from '../core/security';
 import { localStore } from '../core/storage';
-import { clampAutoContinueMaxBatches } from '../features/ai/reaAutoContinue';
+import {
+  clampAutoContinueMaxBatches,
+  clampAutoContinueMaxMinutes,
+} from '../features/ai/reaAutoContinue';
 
 export type AppRoute =
   | { name: 'home' }
@@ -95,6 +98,7 @@ interface AppStateContextValue {
   updateMinLogLevel: (level: LogLevel) => void;
   updateAiAutoContinue: (enabled: boolean) => void;
   updateAiAutoContinueMaxBatches: (maxBatches: number) => void;
+  updateAiAutoContinueMaxMinutes: (maxMinutes: number) => void;
   projects: InspectorProject[];
   selectedProjectId: string | null;
   selectedProject: InspectorProject | null;
@@ -469,6 +473,20 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     [updateSettings],
   );
 
+  const updateAiAutoContinueMaxMinutes = useCallback(
+    (maxMinutes: number) => {
+      const clamped = clampAutoContinueMaxMinutes(maxMinutes);
+      updateSettings(
+        { aiAutoContinueMaxMinutes: clamped },
+        'AI Auto-Continue Time Limit Changed',
+        clamped > 0
+          ? `Max automatic continue duration set to ${clamped} minute${clamped === 1 ? '' : 's'}.`
+          : 'Auto-continue time limit removed (batch cap only).',
+      );
+    },
+    [updateSettings],
+  );
+
   const selectProject = useCallback((projectId: string | null) => {
     setSelectedProjectId(projectId);
     localStore.saveSelectedProjectId(projectId);
@@ -646,6 +664,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       updateMinLogLevel,
       updateAiAutoContinue,
       updateAiAutoContinueMaxBatches,
+      updateAiAutoContinueMaxMinutes,
       projects,
       selectedProjectId,
       selectedProject,
@@ -694,6 +713,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       updateMinLogLevel,
       updateAiAutoContinue,
       updateAiAutoContinueMaxBatches,
+      updateAiAutoContinueMaxMinutes,
       projects,
       selectedProjectId,
       selectedProject,

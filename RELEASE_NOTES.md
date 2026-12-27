@@ -1,18 +1,23 @@
-# REA v2.0.13 — AI Auto-Continue Setting
+# REA v2.0.14 — Custom Auto-Continue Batches & Time Limit
 
-Adds an opt-in **Auto-Continue Checkpoints** toggle and configurable batch limit under **Settings → AI Agent** so long investigations resume automatically without tapping Continue every batch.
+Adds custom batch limits (`1–100`) and a configurable duration limit (`0–240 min`) under **Settings → AI Agent → Auto-Continue Checkpoints**.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.13`
-- **Version code:** `115`
-- **Release tag:** `v2.0.13`
+- **App version:** `2.0.14`
+- **Version code:** `116`
+- **Release tag:** `v2.0.14`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.13
+## What's New in v2.0.14
+
+- **Custom Auto-Continue Batches (`SettingsScreen.tsx`, `reaAutoContinue.ts`):** Adds a **Custom** chip and numeric input (`1–100` batches) alongside the `3 / 5 / 10 / 20` presets, persisted in local storage.
+- **Custom Auto-Continue Duration (`SettingsScreen.tsx`, `AppStateContext.tsx`, `storage.ts`, `reaAutoContinue.ts`, `AiScreen.tsx`):** Adds **Max Continue Time** presets (`No limit`, `5 min`, `15 min`, `30 min`, `60 min`) plus a **Custom** minutes input (`0–240` min; `0` = batch cap only). The AI checkpoint banner shows the live remaining time budget and stops cleanly before starting another batch or wait that would exceed it.
+
+### Previous (v2.0.13)
 
 - **AI Auto-Continue Setting (`SettingsScreen.tsx`, `AppStateContext.tsx`, `storage.ts`):** Adds a persisted **Auto-Continue Checkpoints** switch (default off) and **Max Auto Batches** selector (`3`, `5`, `10`, `20` batches) under **Settings → AI Agent**.
 - **Safe Automatic Resumption (`reaAutoContinue.ts`, `AiScreen.tsx`):** Automatically resumes step batch checkpoints after a brief 1s countdown and rate-limit pauses after their bounded cooldown (`5s–120s`), shows live countdown status with **Stop here** / **Continue now** controls, always stops on hard errors or user abort, and cancels cleanly on chat switch or unmount.

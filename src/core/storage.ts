@@ -18,7 +18,9 @@ import type {
 import { createSecurityLimitsFromPreset } from './security';
 import {
   DEFAULT_AI_AUTO_CONTINUE_MAX_BATCHES,
+  DEFAULT_AI_AUTO_CONTINUE_MAX_MINUTES,
   clampAutoContinueMaxBatches,
+  clampAutoContinueMaxMinutes,
 } from '../features/ai/reaAutoContinue';
 import { clearAllEditorData, deleteProjectEditorData } from './editorStorage';
 import { clearAllLiveUpdateData, deleteProjectLiveUpdateData } from './liveUpdateStorage';
@@ -211,6 +213,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   securityLimits: createSecurityLimitsFromPreset('STANDARD'),
   aiAutoContinue: false,
   aiAutoContinueMaxBatches: DEFAULT_AI_AUTO_CONTINUE_MAX_BATCHES,
+  aiAutoContinueMaxMinutes: DEFAULT_AI_AUTO_CONTINUE_MAX_MINUTES,
 };
 
 function lsRead<T>(key: string, fallback: T): T {
@@ -242,6 +245,7 @@ export const localStore = {
       securityLimits: createSecurityLimitsFromPreset(preset),
       aiAutoContinue: Boolean(stored.aiAutoContinue),
       aiAutoContinueMaxBatches: clampAutoContinueMaxBatches(stored.aiAutoContinueMaxBatches),
+      aiAutoContinueMaxMinutes: clampAutoContinueMaxMinutes(stored.aiAutoContinueMaxMinutes),
     };
   },
   saveSettings(settings: AppSettings): void {
