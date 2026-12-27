@@ -1,18 +1,53 @@
-# REA v2.0.6 — Preserve Investigation History on Errors & Enforce Valid Gemini Turn Order
+# REA v2.0.11 — Batch 5 Diagnostics & Navigation Route Fixes
 
-Ensures completed tool calls, reasoning thoughts, and partial findings are never erased when a warning or error happens mid-investigation, and enforces valid Gemini turn ordering across long multi-batch tool conversations.
+Hardens `get_diagnostics_and_logs` and `navigate_app_screen` across all 22 routes: redacts secrets in returned logs/runtime events, rejects invalid explicit `projectId` values, and documents the full 22-route surface.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.6`
-- **Version code:** `108`
-- **Release tag:** `v2.0.6`
+- **App version:** `2.0.11`
+- **Version code:** `113`
+- **Release tag:** `v2.0.11`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.6
+## What's New in v2.0.11
+
+- **Diagnostic Log & Event Secret Redaction (`reaToolExecutor.ts`):** `get_diagnostics_and_logs` now runs `redactPotentialSecrets` over returned log messages and runtime event string fields before sending data back to the agent.
+- **Explicit Invalid `projectId` Guards (`reaToolExecutor.ts`):** `get_diagnostics_and_logs` and `navigate_app_screen` now return `ok: false` when an explicitly requested `projectId` does not match any project instead of silently falling back to the active project.
+- **Complete 22-Route Tool Description (`reaAgentTools.ts`):** Updated `navigate_app_screen` to list `ai` and `project_detail` alongside the other 20 routes so all 22 `AppRoute` destinations are advertised.
+
+### Previous (v2.0.10)
+
+- **Truthful Unavailable-Data Errors (`reaToolExecutor.ts`):** `analyze_security_posture`, `analyze_manifest_permissions`, `detect_packers`, and `discover_preview_screens_and_ir` now return `ok: false` when required extraction/decompilation data is unavailable instead of reporting a fake clean audit or empty result.
+- **Explicit Traversal-Path Rejections (`reaToolExecutor.ts`):** `inspect_native_elf` and `inspect_sqlite_database` now check `fetched.rejected` before missing-byte fallbacks so unsafe paths clearly report `Unsafe ... path rejected`.
+- **Blocked SQLite Query Visibility (`reaToolExecutor.ts`):** `inspect_sqlite_database` now surfaces blocked read-only policy rejections directly in its `summary` alongside `queryResult.allowed: false`, and reports the normalized archive path.
+- **Null-Safe APK Hash Comparison (`apkCompareEngine.ts`):** `compareApkPackages` safely handles missing `sha256Hex` values on partial extraction records instead of throwing `Cannot read properties of undefined (reading 'toLowerCase')`.
+
+### Previous (v2.0.9)
+
+- **Block Read-Only Format Override Bypass (`reaToolExecutor.ts`):** `write_working_copy_file` now checks the detected format before honoring any `format` override, rejecting attempts to write over read-only targets like `classes.dex`, `resources.arsc`, `.so`, or reconstructed `.java` files.
+- **Explicit String Guards (`reaToolExecutor.ts`):** Rejects omitted/non-string `newContent` in `write_working_copy_file`, omitted/non-string `replacement` in `patch_working_copy_file`, and empty `artifactPath`/`revisionId` in `restore_working_copy_revision`.
+- **Normalized Revision Filtering (`reaToolExecutor.ts`):** `list_working_copy_revisions` normalizes `extracted/vN/` and `./` prefixes when filtering by `artifactPath`.
+- **Sanitized Abort & Round-Limit Exits (`reaAgentClient.ts`):** Returns immediately on abort during the edit approval prompt and runs `sanitizeReplayStepsForThoughtSignatures` on all abort and round-limit returns so no dangling `function_call` remains.
+
+### Previous (v2.0.8)
+
+- **Two-Pass Search Indexing (`explorerEngine.ts`):** Indexes compact metadata (classes, methods, fields, string constants, ARSC resources, and `AndroidManifest.xml` components) across ALL classes before bulky Java-like/Smali text lines, so large APKs (>100 classes) no longer evict late strings, resources, or manifest components under the 25,000-entry cap.
+- **`search_code` Regex Error Reporting (`reaToolExecutor.ts`):** Invalid or unsafe regex patterns now return `ok: false` with the validation error in `summary` instead of silently returning `ok: true` with 0 matches.
+- **`list_classes` Empty-Filter Diagnostics (`reaToolExecutor.ts`):** Includes `totalUnfilteredClasses` and `availableDexFiles` so the agent immediately knows whether a `0 of 0` result came from a mismatched filter instead of an empty APK.
+- **`read_class_code` Empty Identifier Guard (`reaToolExecutor.ts`):** Rejects empty/whitespace identifiers cleanly instead of matching the first class via `.includes('')`.
+- **`read_manifest` & `read_xml_document` Truthful Errors (`reaToolExecutor.ts`):** Return `ok: false` when neither overview nor XML is available (or when listing XML docs fails decompilation).
+
+### Previous (v2.0.7)
+
+- **`select_project` Name & Query Fallback (`reaToolExecutor.ts`):** Resolves exact project name or package name passed in `projectId`, and falls back to `query` when a stale `projectId` does not match.
+- **`sync_live_update_preview` Accurate Rebuild Status & Diagnostics (`reaToolExecutor.ts`):** Reports Smali-only or non-previewable edits cleanly as `ok: true` with `state: 'REBUILD_REQUIRED'` and includes `outcome` and full `diagnostics` so failed XML validation is immediately actionable.
+- **`run_rebuild_preflight` Stage 2 Edit Checks (`reaToolExecutor.ts`):** Keeps Stage 1 fail-closed without a signing profile while still running Stage 2 working-copy checks so invalid, unsupported, or cross-project revisions are caught and reported immediately (`editsValidationOk`, `invalidRevisions`, `signingProfileRequired`).
+- **`list_jobs_and_activity` Explicit Filtering (`reaToolExecutor.ts`):** Returns all workstation jobs when `projectId` is omitted and returns `ok: false` when an explicitly requested `projectId` does not exist instead of silently returning all jobs.
+
+### Previous (v2.0.6)
 
 - **Zero Lost Investigation History on Errors/Warnings (`reaAgentClient.ts`, `AiScreen.tsx`, `aiChatHistoryStore.ts`):** Any API error, HTTP 400/500 warning, or abort now keeps every completed tool call, reasoning thought, partial reply, and working-copy edit visible and saved in chat history with an inline error banner and **Retry from checkpoint** / **Stop here** controls instead of replacing the message with a bare error box.
 - **Strict Gemini Turn-Order Enforcement (`reaAgentMemory.ts`, `server.ts`):** Always anchors a leading `user_input` turn when trimming long conversations, ensures every `function_call` turn immediately follows a `user_input` or `function_result` turn, and converts interrupted/dangling calls into compact plain-text context — fixing HTTP `400 Please ensure that function call turn comes immediately after a user turn or after a function response turn`.

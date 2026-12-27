@@ -88,6 +88,8 @@ export function buildSearchIndex(data: DecompilerProjectData): SearchIndexEntry[
     entries.push({ ...e, id: `srch_${idx++}` });
   };
 
+  // Pass 1: compact, high-value metadata across ALL classes, resources, and manifest
+  // so bulky text lines from early classes cannot evict late strings/resources/manifest.
   for (const cls of data.classes) {
     push({
       scope: 'CLASS_PACKAGE',
@@ -143,7 +145,42 @@ export function buildSearchIndex(data: DecompilerProjectData): SearchIndexEntry[
         locationResolvable: false,
       });
     }
+  }
 
+  for (const res of data.resources) {
+    push({
+      scope: 'RESOURCE_NAME_VALUE',
+      title: `@${res.type}/${res.name} (${res.resourceIdHex})`,
+      snippet: `${res.qualifier}: ${res.value}`,
+      documentId: 'resources:arsc',
+      documentFormat: 'RESOURCE_TABLE',
+      lineNumber: null,
+      locationResolvable: false,
+    });
+  }
+
+  const manifestDoc = data.xmlDocuments.find((d) => d.path === 'AndroidManifest.xml');
+  if (manifestDoc) {
+    const lines = manifestDoc.content.split('\n');
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li].trim();
+      if (/<(activity|service|receiver|provider|uses-permission)/.test(line)) {
+        push({
+          scope: 'MANIFEST_COMPONENT',
+          title: 'AndroidManifest.xml',
+          snippet: line.slice(0, 140),
+          documentId: 'xml:AndroidManifest.xml',
+          documentFormat: 'DECODED_XML',
+          lineNumber: li + 1,
+          locationResolvable: true,
+        });
+      }
+    }
+  }
+
+  // Pass 2: bulky reconstructed Java-like and Smali line entries within remaining budget.
+  for (const cls of data.classes) {
+    if (entries.length >= 25_000) break;
     const javaLines = cls.javaLikeCode.split('\n').slice(0, 120);
     for (let li = 0; li < javaLines.length; li++) {
       const line = javaLines[li].trim();
@@ -174,37 +211,6 @@ export function buildSearchIndex(data: DecompilerProjectData): SearchIndexEntry[
           documentFormat: 'SMALI',
           dexFileName: cls.dexFileName,
           packageName: cls.packageName,
-          lineNumber: li + 1,
-          locationResolvable: true,
-        });
-      }
-    }
-  }
-
-  for (const res of data.resources) {
-    push({
-      scope: 'RESOURCE_NAME_VALUE',
-      title: `@${res.type}/${res.name} (${res.resourceIdHex})`,
-      snippet: `${res.qualifier}: ${res.value}`,
-      documentId: 'resources:arsc',
-      documentFormat: 'RESOURCE_TABLE',
-      lineNumber: null,
-      locationResolvable: false,
-    });
-  }
-
-  const manifestDoc = data.xmlDocuments.find((d) => d.path === 'AndroidManifest.xml');
-  if (manifestDoc) {
-    const lines = manifestDoc.content.split('\n');
-    for (let li = 0; li < lines.length; li++) {
-      const line = lines[li].trim();
-      if (/<(activity|service|receiver|provider|uses-permission)/.test(line)) {
-        push({
-          scope: 'MANIFEST_COMPONENT',
-          title: 'AndroidManifest.xml',
-          snippet: line.slice(0, 140),
-          documentId: 'xml:AndroidManifest.xml',
-          documentFormat: 'DECODED_XML',
           lineNumber: li + 1,
           locationResolvable: true,
         });

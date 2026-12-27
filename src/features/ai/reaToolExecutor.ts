@@ -51,7 +51,7 @@ import { evaluateRebuildPreflight } from '../../engines/rebuildPipelineEngine';
 import { evaluateStaticSecurityFindings, summarizeSecurityPosture } from '../../engines/securityPostureEngine';
 import { runTestingLabSuite } from '../../engines/testingLabEngine';
 import type { AppRoute } from '../../state/AppStateContext';
-import { REA_EDITABLE_FORMATS, truncateToolText } from './reaAgentTools';
+import { REA_EDITABLE_FORMATS, redactPotentialSecrets, truncateToolText } from './reaAgentTools';
 
 export interface ReaToolExecutionContext {
   projects: InspectorProject[];
@@ -283,6 +283,7 @@ function findClassByIdentifier(
   identifier: string,
 ): DecompiledClassRecord | undefined {
   const q = identifier.trim();
+  if (!q) return undefined;
   const qLower = q.toLowerCase();
   return (
     classes.find((c) => c.classId === q) ??
@@ -558,19 +559,26 @@ export async function executeReaTool(
 
       case 'select_project': {
         const reqId = asString(args.projectId).trim();
+        const reqIdLower = reqId.toLowerCase();
         const query = asString(args.query).trim().toLowerCase();
-        const match = reqId
-          ? ctx.projects.find((p) => p.id === reqId)
-          : query
+        const match =
+          (reqId
+            ? ctx.projects.find((p) => p.id === reqId) ??
+              ctx.projects.find(
+                (p) =>
+                  p.name.toLowerCase() === reqIdLower ||
+                  (p.packageNameHint ?? '').toLowerCase() === reqIdLower,
+              )
+            : undefined) ??
+          (query
             ? ctx.projects.find(
                 (p) =>
                   p.name.toLowerCase().includes(query) ||
                   (p.packageNameHint ?? '').toLowerCase().includes(query) ||
                   p.id.toLowerCase().includes(query),
               )
-            : ctx.projects.length === 1
-              ? ctx.projects[0]
-              : undefined;
+            : undefined) ??
+          (!reqId && !query && ctx.projects.length === 1 ? ctx.projects[0] : undefined);
         if (!match) {
           return {
             ok: false,
@@ -675,13 +683,19 @@ export async function executeReaTool(
           'AI Live Update Sync',
           `Synced ${res.appliedArtifactIds.length} working-copy artifact(s) to Reconstructed Preview (${res.state}).`,
         );
+        const summaryText =
+          res.state === 'REBUILD_REQUIRED'
+            ? `Live Update sync skipped: ${latestRevisions.length} working-copy edit(s) require a full APK rebuild (not preview-reloadable).`
+            : `Live Update sync ${res.state}: ${res.appliedArtifactIds.length} applied, ${res.failedArtifactIds.length} skipped/failed.`;
         return {
-          ok: res.state === 'SUCCEEDED' || res.state === 'PARTIALLY_APPLIED',
-          summary: `Live Update sync ${res.state}: ${res.appliedArtifactIds.length} applied, ${res.failedArtifactIds.length} skipped/failed.`,
+          ok: res.state === 'SUCCEEDED' || res.state === 'PARTIALLY_APPLIED' || res.state === 'REBUILD_REQUIRED',
+          summary: summaryText,
           data: {
             state: res.state,
+            outcome: res.outcome,
             appliedArtifactIds: res.appliedArtifactIds,
             failedArtifactIds: res.failedArtifactIds,
+            diagnostics: res.diagnostics,
             transactionId: res.transactionId,
           },
           mutated: { kind: 'LIVE_UPDATE', projectId: project.id },
@@ -703,16 +717,76 @@ export async function executeReaTool(
           revisions: latestRevisions,
           signingProfile: null,
         });
+        const diagnostics = [...preflight.diagnostics];
+        const signingProfileRequired = diagnostics.some((d) => d.code === 'SIGNING_PROFILE_REQUIRED');
+        const invalidRevisions: string[] = [];
+        const supportedFormats = new Set<EditableArtifactFormat>(['DECODED_XML', 'TEXT_RESOURCE', 'SMALI']);
+        if (!diagnostics.some((d) => d.stage === 'VALIDATE_EDITS')) {
+          const now = Date.now();
+          if (latestRevisions.length === 0) {
+            diagnostics.push({
+              stage: 'VALIDATE_EDITS',
+              status: 'FAILED',
+              code: 'NO_REVISIONS_SELECTED',
+              message: 'No working-copy revisions selected for rebuild.',
+              timestampEpochMs: now,
+            });
+          } else {
+            for (const rev of latestRevisions) {
+              if (rev.projectId !== project.id) {
+                invalidRevisions.push(rev.artifactPath);
+                diagnostics.push({
+                  stage: 'VALIDATE_EDITS',
+                  status: 'FAILED',
+                  code: 'CROSS_PROJECT_REVISION',
+                  message: `Revision ${rev.revisionId} does not belong to project ${project.id}.`,
+                  timestampEpochMs: now,
+                });
+              } else if (!supportedFormats.has(rev.format)) {
+                invalidRevisions.push(rev.artifactPath);
+                diagnostics.push({
+                  stage: 'VALIDATE_EDITS',
+                  status: 'FAILED',
+                  code: 'UNSUPPORTED_EDIT_FORMAT',
+                  message: `Unsupported modification format "${rev.format}" on ${rev.artifactPath}; fail-closed.`,
+                  timestampEpochMs: now,
+                });
+              } else if (rev.validationStatus === 'INVALID') {
+                invalidRevisions.push(rev.artifactPath);
+                diagnostics.push({
+                  stage: 'VALIDATE_EDITS',
+                  status: 'FAILED',
+                  code: 'INVALID_REVISION_CONTENT',
+                  message: `Revision ${rev.revisionId} (${rev.artifactPath}) has validation errors and cannot be rebuilt.`,
+                  timestampEpochMs: now,
+                });
+              }
+            }
+            if (invalidRevisions.length === 0) {
+              diagnostics.push({
+                stage: 'VALIDATE_EDITS',
+                status: 'SUCCEEDED',
+                code: 'EDITS_VALIDATED',
+                message: `Validated ${latestRevisions.length} supported working-copy revision(s).`,
+                timestampEpochMs: now,
+              });
+            }
+          }
+        }
+        const editsValidationOk = latestRevisions.length > 0 && invalidRevisions.length === 0;
         return {
           ok: true,
           summary: preflight.ok
             ? `Rebuild preflight passed (${latestRevisions.length} revisions).`
-            : `Rebuild preflight reported: ${preflight.reason}`,
+            : `Rebuild preflight reported: ${preflight.reason}${invalidRevisions.length > 0 ? ` (${invalidRevisions.length} invalid edit(s): ${invalidRevisions.join(', ')})` : ''}`,
           data: {
             preflightOk: preflight.ok,
+            signingProfileRequired,
+            editsValidationOk,
+            invalidRevisions,
             revisionsCount: latestRevisions.length,
             revisions: latestRevisions.map(summarizeRevision),
-            diagnostics: preflight.diagnostics,
+            diagnostics,
             note: 'Full APK compilation, alignment, and signing require an external isolated JVM/Android build host.',
           },
         };
@@ -743,7 +817,18 @@ export async function executeReaTool(
       }
 
       case 'list_jobs_and_activity': {
-        const project = resolveProject(ctx, args.projectId);
+        const requestedProjectId = asString(args.projectId).trim();
+        let project: InspectorProject | null = null;
+        if (requestedProjectId) {
+          project = resolveProject(ctx, requestedProjectId);
+          if (!project) {
+            return {
+              ok: false,
+              summary: 'Project not found.',
+              data: { error: `No matching project found for "${requestedProjectId}".`, jobs: [], activity: [] },
+            };
+          }
+        }
         const limit = asInt(args.limit, 25, 1, 60);
         const jobs = (ctx.jobs ?? []).filter((j) => (project ? j.projectId === project.id : true)).slice(0, limit);
         const activity = (ctx.activity ?? []).slice(0, limit);
@@ -886,10 +971,18 @@ export async function executeReaTool(
           strings: c.stringConstants.length,
           isObfuscated: c.isObfuscated,
         }));
+        const availableDexFiles = Array.from(new Set(dec.classes.map((c) => c.dexFileName))).sort();
         return {
           ok: true,
           summary: `Listed ${page.length} of ${filtered.length} classes.`,
-          data: { total: filtered.length, offset, limit, classes: page },
+          data: {
+            total: filtered.length,
+            totalUnfilteredClasses: dec.classes.length,
+            availableDexFiles,
+            offset,
+            limit,
+            classes: page,
+          },
         };
       }
 
@@ -929,6 +1022,20 @@ export async function executeReaTool(
           documentFormat: entry.documentFormat,
           lineNumber: entry.lineNumber,
         }));
+        if (searchRes.error) {
+          return {
+            ok: false,
+            summary: `Search failed: ${searchRes.error}`,
+            data: {
+              query,
+              matchMode,
+              totalMatches: searchRes.totalMatched,
+              truncated: searchRes.truncated,
+              validationError: searchRes.error,
+              matches,
+            },
+          };
+        }
         return {
           ok: true,
           summary: `Found ${searchRes.totalMatched} match${searchRes.totalMatched === 1 ? '' : 'es'} for "${query}".`,
@@ -950,6 +1057,9 @@ export async function executeReaTool(
         if (!decRes.ok) return { ok: false, summary: 'Decompilation failed.', data: { error: decRes.error } };
         const dec = decRes.data;
         const identifier = asString(args.identifier).trim();
+        if (!identifier) {
+          return { ok: false, summary: 'Empty class identifier.', data: { error: 'Provide a classId, descriptor, or class name.' } };
+        }
         const cls = findClassByIdentifier(dec.classes, identifier);
         if (!cls) return { ok: false, summary: `Class "${identifier}" not found.`, data: { error: `No class matched "${identifier}".` } };
         const format = asString(args.format, 'BOTH').toUpperCase();
@@ -987,6 +1097,19 @@ export async function executeReaTool(
         const extRes = await ensureExtraction(ctx, project, false);
         const ext = extRes.ok ? extRes.report : null;
         const resolved = await readArtifactWithOverlay(ctx, project, 'AndroidManifest.xml');
+        const hasOverview = Boolean(ext?.manifestOverview);
+        if (!hasOverview && !resolved.ok) {
+          return {
+            ok: false,
+            summary: 'AndroidManifest.xml is unavailable.',
+            data: {
+              overview: null,
+              xml: null,
+              hasWorkingCopyEdit: false,
+              error: resolved.error,
+            },
+          };
+        }
         return {
           ok: true,
           summary: resolved.ok
@@ -1013,6 +1136,9 @@ export async function executeReaTool(
         const dec = decRes.ok ? decRes.data : null;
         const path = asString(args.path).trim();
         if (!path) {
+          if (!decRes.ok) {
+            return { ok: false, summary: 'Decompilation failed.', data: { error: decRes.error } };
+          }
           const filter = asString(args.filter).trim().toLowerCase();
           const docs = (dec?.xmlDocuments ?? []).filter((d) =>
             filter ? d.path.toLowerCase().includes(filter) : true,
@@ -1103,9 +1229,13 @@ export async function executeReaTool(
       case 'list_working_copy_revisions': {
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
-        const filterPath = asString(args.artifactPath).trim();
+        const rawFilterPath = asString(args.artifactPath).trim();
+        const normalizedFilter = rawFilterPath && !rawFilterPath.startsWith('smali:')
+          ? normalizeArchiveLookupPath(rawFilterPath, getEffectiveLimits(ctx))
+          : null;
+        const filterPath = normalizedFilter && normalizedFilter.ok ? normalizedFilter.normalizedPath : rawFilterPath;
         const revisions = await editorStorage.getRevisions(project.id);
-        const filtered = filterPath ? revisions.filter((r) => r.artifactPath === filterPath) : revisions;
+        const filtered = filterPath ? revisions.filter((r) => r.artifactPath === filterPath || r.artifactPath === rawFilterPath) : revisions;
         const drafts = await editorStorage.getProjectDrafts(project.id);
         return {
           ok: true,
@@ -1126,7 +1256,10 @@ export async function executeReaTool(
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
         const artifactPath = asString(args.artifactPath).trim();
-        const newContent = typeof args.newContent === 'string' ? args.newContent : '';
+        if (typeof args.newContent !== 'string') {
+          return { ok: false, summary: 'Missing newContent.', data: { error: 'newContent must be a UTF-8 string.' } };
+        }
+        const newContent = args.newContent;
         const note = asString(args.note, 'Updated by REA AI Agent').slice(0, 200);
         if (!artifactPath) return { ok: false, summary: 'Missing artifactPath.', data: { error: 'artifactPath is required.' } };
 
@@ -1144,20 +1277,22 @@ export async function executeReaTool(
           artifactId = resolved.artifactId;
           canonicalPath = resolved.artifactPath;
         } else {
-          // Allow rejecting read-only / unsafe formats cleanly
-          const check = validateSafeArchivePath(
-            artifactPath.replace(/^smali:/, ''),
-            createSecurityLimitsFromPreset('STANDARD'),
-          );
-          if (!artifactPath.startsWith('smali:') && !check.ok) {
-            return { ok: false, summary: 'Rejected unsafe path.', data: { error: resolved.error } };
+          // Reject unsafe paths and strictly disallow format-override bypasses on read-only formats
+          const isSmaliPath = artifactPath.startsWith('smali:');
+          if (!isSmaliPath) {
+            const pathCheck = normalizeArchiveLookupPath(artifactPath, getEffectiveLimits(ctx));
+            if (!pathCheck.ok) {
+              return { ok: false, summary: 'Rejected unsafe path.', data: { error: resolved.error } };
+            }
+            canonicalPath = pathCheck.normalizedPath;
+            artifactId = makeArtifactIdForPath(canonicalPath);
           }
-          const reqFmt = asString(args.format).toUpperCase() as EditableArtifactFormat;
-          const detected = artifactPath.startsWith('smali:') ? 'SMALI' : detectArtifactFormat(artifactPath);
-          format = REA_EDITABLE_FORMATS.has(reqFmt) ? reqFmt : detected;
-          if (!REA_EDITABLE_FORMATS.has(format)) {
+          const detected = isSmaliPath ? 'SMALI' : detectArtifactFormat(canonicalPath);
+          if (!REA_EDITABLE_FORMATS.has(detected)) {
             return { ok: false, summary: 'Read-only artifact.', data: { error: resolved.error } };
           }
+          const reqFmt = asString(args.format).toUpperCase() as EditableArtifactFormat;
+          format = REA_EDITABLE_FORMATS.has(reqFmt) ? reqFmt : detected;
           originalContent = '';
           originalSha256 = await computeSha256Hex('');
         }
@@ -1210,9 +1345,15 @@ export async function executeReaTool(
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
         const artifactPath = asString(args.artifactPath).trim();
         const target = typeof args.target === 'string' ? args.target : '';
-        const replacement = typeof args.replacement === 'string' ? args.replacement : '';
+        if (typeof args.replacement !== 'string') {
+          return { ok: false, summary: 'Missing replacement.', data: { error: 'replacement must be a string (use "" explicitly to delete text).' } };
+        }
+        const replacement = args.replacement;
         const replaceAll = Boolean(args.replaceAll);
         const note = asString(args.note, 'Patched by REA AI Agent').slice(0, 200);
+        if (!artifactPath) {
+          return { ok: false, summary: 'Missing artifactPath.', data: { error: 'artifactPath is required.' } };
+        }
         if (!target) {
           return { ok: false, summary: 'Empty target snippet.', data: { error: 'target must be non-empty.' } };
         }
@@ -1280,6 +1421,9 @@ export async function executeReaTool(
         const artifactPath = asString(args.artifactPath).trim();
         const revisionId = asString(args.revisionId).trim();
         const note = asString(args.note).trim() || undefined;
+        if (!artifactPath || !revisionId) {
+          return { ok: false, summary: 'Missing artifactPath or revisionId.', data: { error: 'Both artifactPath and revisionId are required.' } };
+        }
         const resolved = await readArtifactWithOverlay(ctx, project, artifactPath);
         if (!resolved.ok) return { ok: false, summary: 'Could not resolve artifact.', data: { error: resolved.error } };
         const restored = await editorStorage.restoreRevision(
@@ -1384,6 +1528,13 @@ export async function executeReaTool(
         const decRes = await ensureDecompilation(ctx, project, false);
         const ext = decRes.ok ? decRes.extraction : await localStore.getExtractionReport(project.id);
         const dec = decRes.ok ? decRes.data : await localStore.getDecompilerData(project.id);
+        if (!ext && !dec) {
+          return {
+            ok: false,
+            summary: 'Security audit unavailable: extraction and decompilation data are missing.',
+            data: { error: decRes.ok ? 'No extracted manifest or decompiled code available.' : decRes.error },
+          };
+        }
         const analysis = evaluateStaticSecurityFindings({
           manifest: ext?.manifestOverview ?? null,
           decompilerData: dec ?? null,
@@ -1414,8 +1565,14 @@ export async function executeReaTool(
         const project = resolveProject(ctx, args.projectId);
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
         const extRes = await ensureExtraction(ctx, project, false);
-        const ext = extRes.ok ? extRes.report : null;
-        const report = analyzeManifestAndPermissions(ext ?? null, project);
+        if (!extRes.ok) {
+          return {
+            ok: false,
+            summary: 'Manifest analysis unavailable: extraction failed.',
+            data: { error: extRes.error },
+          };
+        }
+        const report = analyzeManifestAndPermissions(extRes.report, project);
         return {
           ok: true,
           summary: `Manifest analysis: ${report.permissions.length} permissions, ${report.exportedComponentCount} exported components.`,
@@ -1429,6 +1586,13 @@ export async function executeReaTool(
         const decRes = await ensureDecompilation(ctx, project, false);
         const ext = decRes.ok ? decRes.extraction : await localStore.getExtractionReport(project.id);
         const dec = decRes.ok ? decRes.data : await localStore.getDecompilerData(project.id);
+        if (!ext && !dec) {
+          return {
+            ok: false,
+            summary: 'Packer detection unavailable: extraction and decompilation data are missing.',
+            data: { error: decRes.ok ? 'No extracted archive or decompiled code available.' : decRes.error },
+          };
+        }
         const assessment = detectPackerStubIndicators(dec ?? null, ext ?? null);
         return {
           ok: true,
@@ -1459,6 +1623,9 @@ export async function executeReaTool(
         const fetched = await readProjectArchiveEntry(project, path, {
           maxEntryBytes: 16 * 1024 * 1024,
         });
+        if (fetched.rejected) {
+          return { ok: false, summary: `Unsafe library path rejected: ${path}`, data: { error: `Path traversal or invalid archive path rejected for ${path}.` } };
+        }
         if (fetched.oversized) {
           return { ok: false, summary: `Library exceeds 16 MB inspection cap: ${path}`, data: { error: `Native library ${path} exceeds 16 MB limit.` } };
         }
@@ -1497,6 +1664,9 @@ export async function executeReaTool(
         const fetched = await readProjectArchiveEntry(project, path, {
           maxEntryBytes: 16 * 1024 * 1024,
         });
+        if (fetched.rejected) {
+          return { ok: false, summary: `Unsafe database path rejected: ${path}`, data: { error: `Path traversal or invalid archive path rejected for ${path}.` } };
+        }
         if (fetched.oversized) {
           return { ok: false, summary: `Database exceeds 16 MB inspection cap: ${path}`, data: { error: `SQLite file ${path} exceeds 16 MB limit.` } };
         }
@@ -1509,9 +1679,12 @@ export async function executeReaTool(
         const queryResult = query
           ? runReadOnlySqliteInspectQuery(parsed.info, query, 40, bytes)
           : null;
+        const summary = queryResult && !queryResult.allowed
+          ? `Parsed SQLite ${resolvedPath} (${parsed.info.tables.length} tables); query blocked: ${queryResult.error ?? 'read-only policy'}`
+          : `Parsed SQLite ${resolvedPath} (${parsed.info.tables.length} tables).`;
         return {
           ok: true,
-          summary: `Parsed SQLite ${path} (${parsed.info.tables.length} tables).`,
+          summary,
           data: {
             info: parsed.info,
             redactedFieldCount: parsed.redactedFieldCount,
@@ -1550,8 +1723,15 @@ export async function executeReaTool(
         const decRes = await ensureDecompilation(ctx, project, false);
         const ext = decRes.ok ? decRes.extraction : await localStore.getExtractionReport(project.id);
         const dec = decRes.ok ? decRes.data : await localStore.getDecompilerData(project.id);
-        const screens = discoverPreviewScreens(ext ?? null, dec ?? null);
         const layoutPath = asString(args.layoutPath).trim();
+        if (!layoutPath && !ext && !dec) {
+          return {
+            ok: false,
+            summary: 'Preview screen discovery unavailable: extraction and decompilation data are missing.',
+            data: { error: decRes.ok ? 'No extracted layouts or decompiled code available.' : decRes.error },
+          };
+        }
+        const screens = discoverPreviewScreens(ext ?? null, dec ?? null);
         if (!layoutPath) {
           return {
             ok: true,
@@ -1596,7 +1776,15 @@ export async function executeReaTool(
       }
 
       case 'get_diagnostics_and_logs': {
-        const project = resolveProject(ctx, args.projectId);
+        const rawProjectId = asString(args.projectId).trim();
+        const project = resolveProject(ctx, rawProjectId || undefined);
+        if (rawProjectId && !project) {
+          return {
+            ok: false,
+            summary: `Project not found: "${rawProjectId}".`,
+            data: { error: `No project matched "${rawProjectId}". Call list_projects to verify valid IDs.` },
+          };
+        }
         const limit = asInt(args.logLimit, 40, 1, 100);
         const runtimeEvents = project ? await localStore.getRuntimeEvents(project.id) : [];
         const capabilities = inspectCapabilities().map((c) => ({
@@ -1605,13 +1793,27 @@ export async function executeReaTool(
           status: c.status,
           readinessStatus: c.readinessStatus,
         }));
+        const redactedLogs = ctx.logs.slice(0, limit).map((entry) => ({
+          ...entry,
+          message: redactPotentialSecrets(entry.message),
+        }));
+        const redactRecord = <T extends Record<string, unknown>>(rec: T): T => {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(rec)) {
+            out[k] = typeof v === 'string' ? redactPotentialSecrets(v) : v;
+          }
+          return out as T;
+        };
+        const redactedEvents = runtimeEvents
+          .slice(-20)
+          .map((ev) => redactRecord(ev as unknown as Record<string, unknown>));
         return {
           ok: true,
-          summary: `Retrieved ${Math.min(limit, ctx.logs.length)} diagnostic logs and ${runtimeEvents.length} runtime events.`,
+          summary: `Retrieved ${redactedLogs.length} diagnostic logs and ${runtimeEvents.length} runtime events.`,
           data: {
-            logs: ctx.logs.slice(0, limit),
+            logs: redactedLogs,
             runtimeEventsCount: runtimeEvents.length,
-            recentRuntimeEvents: runtimeEvents.slice(-20),
+            recentRuntimeEvents: redactedEvents,
             capabilities,
           },
         };
@@ -1619,7 +1821,15 @@ export async function executeReaTool(
 
       case 'navigate_app_screen': {
         const screen = asString(args.screen).trim().toLowerCase();
-        const project = resolveProject(ctx, args.projectId);
+        const rawProjectId = asString(args.projectId).trim();
+        const project = resolveProject(ctx, rawProjectId || undefined);
+        if (rawProjectId && !project) {
+          return {
+            ok: false,
+            summary: `Project not found: "${rawProjectId}".`,
+            data: { error: `No project matched "${rawProjectId}". Call list_projects to verify valid IDs.` },
+          };
+        }
         const targetId = project?.id ?? getCurrentProjectId(ctx);
         const route = buildNavRoute(screen, targetId, asString(args.artifactId).trim() || undefined);
         const openImmediately = Boolean(args.openImmediately);

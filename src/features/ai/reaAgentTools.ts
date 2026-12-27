@@ -544,7 +544,7 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
     type: 'function',
     name: 'navigate_app_screen',
     description:
-      'Provide a link to open a screen inside APK Inspector Studio (home, projects, workspace, history, settings, diagnostics, import, decompiler, explorer, editor, call_graph, preview_lab, preview, actual_preview, runtime_monitor, local_execution, live_update, advanced_tools, compare, installed_apps). By default does NOT leave the AI page—it attaches a clickable Open button so tasks complete without interruption. Set openImmediately=true ONLY when the user explicitly asks to switch/open a screen.',
+      'Provide a link to open a screen inside APK Inspector Studio (home, projects, workspace, history, ai, settings, diagnostics, import, project_detail, compare, installed_apps, decompiler, explorer, editor, call_graph, preview_lab, preview, actual_preview, runtime_monitor, local_execution, live_update, advanced_tools). By default does NOT leave the AI page—it attaches a clickable Open button so tasks complete without interruption. Set openImmediately=true ONLY when the user explicitly asks to switch/open a screen.',
     parameters: {
       type: 'object',
       properties: {

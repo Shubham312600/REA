@@ -446,7 +446,13 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
 
   for (let round = 0; round < maxRounds; round += 1) {
     if (params.signal.aborted) {
-      return { finalText, thoughts: allThoughts, toolCalls: allToolCalls, nextSteps: workingSteps, aborted: true };
+      return {
+        finalText,
+        thoughts: allThoughts,
+        toolCalls: allToolCalls,
+        nextSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
+        aborted: true,
+      };
     }
 
     let response: ApiStepResponse;
@@ -537,7 +543,13 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
 
     for (const call of functionCalls) {
       if (params.signal.aborted) {
-        return { finalText, thoughts: allThoughts, toolCalls: allToolCalls, nextSteps: workingSteps, aborted: true };
+        return {
+          finalText,
+          thoughts: allThoughts,
+          toolCalls: allToolCalls,
+          nextSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
+          aborted: true,
+        };
       }
 
       const callArgs = (call.arguments && typeof call.arguments === 'object') ? call.arguments : {};
@@ -571,6 +583,16 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
           trace.status = 'denied';
           trace.summary = params.signal.aborted ? 'Cancelled by user.' : 'Edit skipped by user.';
           params.onProgress({ thoughts: [...allThoughts], toolCalls: [...allToolCalls] });
+          if (params.signal.aborted) {
+            return {
+              finalText: finalText || 'Stopped by user. Pending working-copy edit was not applied.',
+              thoughts: allThoughts,
+              toolCalls: allToolCalls,
+              nextSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
+              aborted: true,
+              deferredRoute,
+            };
+          }
           resultSteps.push({
             type: 'function_result',
             call_id: call.id,
@@ -628,7 +650,7 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
       }),
       thoughts: allThoughts,
       toolCalls: allToolCalls,
-      nextSteps: workingSteps,
+      nextSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
       canContinue: true,
       pauseReason: 'ROUND_LIMIT',
       deferredRoute,

@@ -433,7 +433,9 @@ export function compareApkPackages(
         rightSha256: null,
       });
     } else if (l && r) {
-      if (l.sha256Hex.toLowerCase() !== r.sha256Hex.toLowerCase() || l.byteSize !== r.byteSize) {
+      const leftHash = (l.sha256Hex ?? '').toLowerCase();
+      const rightHash = (r.sha256Hex ?? '').toLowerCase();
+      if (leftHash !== rightHash || l.byteSize !== r.byteSize) {
         modifiedFileCount++;
         catMap.get(r.category)!.modifiedCount++;
         allDiffs.push({
@@ -443,8 +445,8 @@ export function compareApkPackages(
           leftBytes: l.byteSize,
           rightBytes: r.byteSize,
           byteDelta: r.byteSize - l.byteSize,
-          leftSha256: l.sha256Hex,
-          rightSha256: r.sha256Hex,
+          leftSha256: l.sha256Hex ?? null,
+          rightSha256: r.sha256Hex ?? null,
         });
       } else {
         unchangedFileCount++;
