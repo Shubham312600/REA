@@ -41,6 +41,7 @@ import { ResumableRunner } from './resumableRunner.ts';
 import { CentralToolBroker, type ServerToolExecutor } from './toolBroker.ts';
 import {
   createMultiAgentStore,
+  redactForPersistence,
   type MultiAgentStore,
   type MultiAgentStoreInfo,
 } from './store/index.ts';
@@ -78,6 +79,94 @@ function tryParseJson(text: string): unknown {
   } catch {
     return null;
   }
+}
+
+function safeSnippet(value: unknown, maxChars: number): string {
+  const redacted = redactForPersistence(value);
+  const raw = typeof redacted === 'string' ? redacted : JSON.stringify(redacted, null, 2);
+  if (!raw) return '';
+  return raw.length > maxChars ? `${raw.slice(0, maxChars)}\n… [truncated ${raw.length - maxChars} chars]` : raw;
+}
+
+function extractLiveStepEvents(steps: unknown[]): Array<{
+  eventType: 'AGENT_THOUGHT' | 'AGENT_TOOL_CALL' | 'AGENT_TOOL_RESULT';
+  safePayload: Record<string, unknown>;
+}> {
+  if (!Array.isArray(steps) || steps.length === 0) return [];
+  const out: Array<{
+    eventType: 'AGENT_THOUGHT' | 'AGENT_TOOL_CALL' | 'AGENT_TOOL_RESULT';
+    safePayload: Record<string, unknown>;
+  }> = [];
+
+  for (const rawStep of steps) {
+    if (out.length >= 24) break;
+    if (!rawStep || typeof rawStep !== 'object') continue;
+    const step = rawStep as Record<string, unknown>;
+    const stepType = typeof step['type'] === 'string' ? step['type'] : '';
+
+    if (stepType === 'thought') {
+      const summaryArr = Array.isArray(step['summary']) ? step['summary'] : [];
+      const text = summaryArr
+        .map((s) =>
+          s && typeof s === 'object' && typeof (s as Record<string, unknown>)['text'] === 'string'
+            ? ((s as Record<string, unknown>)['text'] as string)
+            : '',
+        )
+        .join('')
+        .trim();
+      if (text) {
+        out.push({
+          eventType: 'AGENT_THOUGHT',
+          safePayload: { text: safeSnippet(text, 2000) },
+        });
+      }
+      continue;
+    }
+
+    if (stepType === 'function_call') {
+      const name = typeof step['name'] === 'string' ? step['name'] : 'unknown_tool';
+      const args = step['arguments'] ?? step['args'] ?? {};
+      out.push({
+        eventType: 'AGENT_TOOL_CALL',
+        safePayload: {
+          toolName: name,
+          argumentsPreview: safeSnippet(args, 2400),
+        },
+      });
+      continue;
+    }
+
+    if (stepType === 'function_result') {
+      const name = typeof step['name'] === 'string' ? step['name'] : 'unknown_tool';
+      const result = step['result'] ?? step['output'] ?? '';
+      out.push({
+        eventType: 'AGENT_TOOL_RESULT',
+        safePayload: {
+          toolName: name,
+          resultPreview: safeSnippet(result, 2400),
+        },
+      });
+      continue;
+    }
+
+    if (stepType === 'model_output' && Array.isArray(step['content'])) {
+      for (const block of step['content']) {
+        if (out.length >= 24) break;
+        if (!block || typeof block !== 'object') continue;
+        const b = block as Record<string, unknown>;
+        if (b['type'] === 'function_call') {
+          out.push({
+            eventType: 'AGENT_TOOL_CALL',
+            safePayload: {
+              toolName: typeof b['name'] === 'string' ? b['name'] : 'unknown_tool',
+              argumentsPreview: safeSnippet(b['arguments'] ?? b['args'] ?? {}, 2400),
+            },
+          });
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -523,6 +612,22 @@ export class MultiAgentOrchestrator {
       inboxMessages,
     });
 
+    await this.store.appendEvent({
+      id: this.nextId('evt'),
+      runId: run.id,
+      taskId: task.taskId,
+      agentId: task.assignedAgent,
+      eventType: 'AGENT_TURN_STARTED',
+      safePayload: {
+        title: task.title,
+        objective: safeSnippet(task.objective, 400),
+        promptPreview: safeSnippet(ctx.contextText, 1800),
+        attempt: startedTiming.attemptCount,
+        model: this.modelName,
+      },
+      createdAt: startIso,
+    });
+
     const invocation = await this.agentInvoker({
       agentId: task.assignedAgent,
       inputText: ctx.contextText,
@@ -539,6 +644,18 @@ export class MultiAgentOrchestrator {
           timing: pausedTiming,
           lastError: invocation.error.message,
           updatedAt: finishIso,
+        });
+        await this.store.appendEvent({
+          id: this.nextId('evt'),
+          runId: run.id,
+          taskId: task.taskId,
+          agentId: task.assignedAgent,
+          eventType: 'AGENT_QUOTA_PAUSE',
+          safePayload: {
+            message: invocation.error.message,
+            retryAfterSeconds: invocation.error.retryAfterSeconds,
+          },
+          createdAt: finishIso,
         });
         return {
           quotaPaused: {
@@ -561,7 +678,11 @@ export class MultiAgentOrchestrator {
         taskId: task.taskId,
         agentId: task.assignedAgent,
         eventType: 'TASK_FAILED',
-        safePayload: { error: invocation.error.message, durationMs: failedTiming.activeDurationMs },
+        safePayload: {
+          error: invocation.error.message,
+          code: invocation.error.code,
+          durationMs: failedTiming.activeDurationMs,
+        },
         createdAt: finishIso,
       });
       return { partialReason: `${task.assignedAgent} task "${task.title}" failed: ${invocation.error.message}` };
@@ -569,6 +690,38 @@ export class MultiAgentOrchestrator {
 
     const doneTiming = recordTaskCompleted(runningTask.timing, finishIso);
     const text = invocation.text || `${task.assignedAgent} completed task "${task.title}".`;
+
+    const stepEvents = extractLiveStepEvents(invocation.steps);
+    for (const stepEvt of stepEvents) {
+      await this.store.appendEvent({
+        id: this.nextId('evt'),
+        runId: run.id,
+        taskId: task.taskId,
+        agentId: task.assignedAgent,
+        eventType: stepEvt.eventType,
+        safePayload: stepEvt.safePayload,
+        createdAt: finishIso,
+      });
+    }
+
+    await this.store.appendEvent({
+      id: this.nextId('evt'),
+      runId: run.id,
+      taskId: task.taskId,
+      agentId: task.assignedAgent,
+      eventType: 'AGENT_CODE_OUTPUT',
+      safePayload: {
+        title: task.title,
+        model: invocation.model,
+        credentialSource: invocation.credentialSource,
+        durationMs: invocation.durationMs,
+        toolsAvailableCount: Array.isArray(invocation.allowedToolsSent)
+          ? invocation.allowedToolsSent.length
+          : 0,
+        output: safeSnippet(text, 6000),
+      },
+      createdAt: finishIso,
+    });
 
     await this.evidenceStore.record({
       runId: run.id,

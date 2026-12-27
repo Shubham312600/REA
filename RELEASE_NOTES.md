@@ -1,18 +1,23 @@
-# REA v2.0.38 — Durable Cloud SQL Persistence & Firebase Auth
+# REA v2.0.39 — Live Agent Code & Activity Inspector
 
-Connects a managed PostgreSQL database (Cloud SQL, `asia-southeast1`) with Drizzle ORM and Firebase Auth (Google sign-in) so multi-agent runs, checkpoints, approvals, messages, evidence, and live timing persist durably across server restarts and redeploys.
+Tap any of the 5 AI cards (**Lead AI, Developer AI, Reviewer AI, Research AI, Testing AI**) in the Team Control Room to open a live inspector showing prompts, reasoning thoughts, tool calls/results, generated code/output, messages, and errors in real time.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.38`
-- **Version code:** `140`
-- **Release tag:** `v2.0.38`
+- **App version:** `2.0.39`
+- **Version code:** `141`
+- **Release tag:** `v2.0.39`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.38
+## What's New in v2.0.39
+
+- **Tap-to-Inspect Live Agent Drawer (`AgentLiveInspectorDrawer.tsx`, `MultiAgentControlRoom.tsx`):** Every agent card is now tappable with a live status preview line and opens a mobile-friendly slide-up sheet (desktop slide-over drawer) featuring a quick 5-agent switcher, `All` / `Code & Tools` / `Thinking` / `Messages` filters, copyable/collapsible monospace code blocks, live pending tool calls, and sticky auto-scroll.
+- **Secret-Redacted Live Execution Events (`server/multiAgent/orchestrator.ts`, `agentLiveActivity.ts`):** Emits bounded, redacted `AGENT_TURN_STARTED`, `AGENT_THOUGHT`, `AGENT_TOOL_CALL`, `AGENT_TOOL_RESULT`, `AGENT_CODE_OUTPUT`, and `AGENT_QUOTA_PAUSE` events so each AI's real execution stream persists to Cloud SQL and updates live.
+
+### Previous (v2.0.38)
 
 - **Durable Cloud SQL PostgreSQL Store (`src/db/schema.ts`, `src/db/index.ts`, `server/multiAgent/store/postgresStore.ts`):** Provisions all 8 PostgreSQL tables (`users`, `ai_runs`, `ai_tasks`, `ai_messages`, `ai_evidence`, `ai_approvals`, `ai_agent_events`, `ai_checkpoints`) via Drizzle ORM using discrete `SQL_*` environment variables, lazy pooling, secret redaction, and sanitized error handling.
 - **Firebase Auth & Account-Scoped Runs (`src/lib/firebase.ts`, `src/lib/firebase-admin.ts`, `src/middleware/auth.ts`, `MultiAgentControlRoom.tsx`):** Adds optional Google sign-in in the Control Room backed by server-verified Firebase ID tokens and atomic user syncing (`src/db/users.ts`) while keeping cookie-based sessions working smoothly.

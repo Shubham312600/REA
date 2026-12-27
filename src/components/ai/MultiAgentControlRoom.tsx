@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronRight,
   Clock,
   FileSearch,
   ListChecks,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { SafeMarkdownView } from '../SafeMarkdownView';
+import { AgentLiveInspectorDrawer } from './AgentLiveInspectorDrawer';
 import {
   AGENT_MODE_OPTIONS,
   AUTONOMY_OPTIONS,
@@ -27,6 +29,7 @@ import {
   computeLiveRunTimingTotals,
   formatDuration,
   formatRunStatusLabel,
+  getAgentLivePreviewLine,
   getRunStatusTone,
   getTaskStatusTone,
   isTerminalRunStatus,
@@ -37,7 +40,7 @@ import {
   type MultiAgentRunSnapshot,
   type StatusTone,
 } from '../../features/ai/multiAgent';
-import type { AgentMode, AutonomyLevel, RunRecord } from '../../features/ai/multiAgent/types';
+import type { AgentId, AgentMode, AutonomyLevel, RunRecord } from '../../features/ai/multiAgent/types';
 import {
   executeReaTool,
   type ReaToolExecutionContext,
@@ -117,6 +120,7 @@ export function MultiAgentControlRoom({
   const [autonomyLevel, setAutonomyLevel] = useState<AutonomyLevel>(1);
   const [goalInput, setGoalInput] = useState('');
   const [activeTab, setActiveTab] = useState<DetailTab>('tasks');
+  const [inspectingAgentId, setInspectingAgentId] = useState<AgentId | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const activeRun = snapshot?.run ?? null;
@@ -683,6 +687,12 @@ export function MultiAgentControlRoom({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
           {agentCards.map((card) => {
             const cred = credByAgent.get(card.agentId);
+            const livePreview = getAgentLivePreviewLine({
+              agentId: card.agentId,
+              tasks: snapshot?.tasks ?? [],
+              events: snapshot?.events ?? [],
+              pendingClientTools: snapshot?.pendingClientTools ?? [],
+            });
             const tone: StatusTone =
               card.status === 'running'
                 ? 'active'
@@ -694,13 +704,23 @@ export function MultiAgentControlRoom({
                       ? 'caution'
                       : 'neutral';
             return (
-              <div
+              <button
                 key={card.agentId}
-                className="rounded-xl border border-outline-variant bg-surface-low p-2.5 flex flex-col gap-1.5 min-w-0"
+                type="button"
+                onClick={() => setInspectingAgentId(card.agentId)}
+                aria-label={`Inspect ${card.displayName} live activity`}
+                className={`text-left rounded-xl border p-2.5 flex flex-col gap-1.5 min-w-0 transition-colors hover:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer ${
+                  card.status === 'running'
+                    ? 'border-primary/55 bg-primary-container/20'
+                    : 'border-outline-variant bg-surface-low'
+                }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-ink-primary truncate">
-                    {card.displayName}
+                <div className="flex items-center justify-between gap-2 w-full">
+                  <span className="text-xs font-bold text-ink-primary truncate flex items-center gap-1.5">
+                    {card.status === 'running' && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse shrink-0" />
+                    )}
+                    <span className="truncate">{card.displayName}</span>
                   </span>
                   <span
                     className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium capitalize shrink-0 ${toneBorderBg(
@@ -710,16 +730,23 @@ export function MultiAgentControlRoom({
                     {card.status}
                   </span>
                 </div>
-                <div className="text-[11px] text-ink-secondary line-clamp-1">
+                <div className="text-[11px] text-ink-secondary line-clamp-1 w-full">
                   {card.activeTaskTitle ?? card.roleSummary}
                 </div>
-                <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] font-mono-code tabular-nums">
+                <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] font-mono-code tabular-nums w-full">
                   <span className="text-ink-primary font-semibold">{card.formattedActive}</span>
                   <span className="text-ink-secondary">
                     {card.completedCount}/{card.taskCount} done
                   </span>
                 </div>
-                <div className="flex items-center justify-between gap-2 text-[10px] text-ink-secondary">
+                <div className="flex items-center justify-between gap-2 text-[10px] text-ink-secondary w-full">
+                  <span className="truncate">{livePreview}</span>
+                  <span className="inline-flex items-center gap-0.5 text-primary font-medium shrink-0">
+                    Live
+                    <ChevronRight className="h-3 w-3" />
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[10px] text-ink-secondary/85 w-full">
                   <span>{credentialLabel(cred)}</span>
                   {card.pausedMs > 0 && (
                     <span className="font-mono-code tabular-nums">
@@ -727,7 +754,7 @@ export function MultiAgentControlRoom({
                     </span>
                   )}
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>
@@ -869,6 +896,19 @@ export function MultiAgentControlRoom({
               ))}
           </div>
         </section>
+      )}
+
+      {inspectingAgentId && (
+        <AgentLiveInspectorDrawer
+          agentId={inspectingAgentId}
+          cards={agentCards}
+          snapshot={snapshot}
+          credentialLabel={credentialLabel(credByAgent.get(inspectingAgentId))}
+          busyAction={busyAction}
+          onSelectAgent={(id) => setInspectingAgentId(id)}
+          onRetryTask={(taskId) => void handleRetryTask(taskId)}
+          onClose={() => setInspectingAgentId(null)}
+        />
       )}
     </div>
   );
