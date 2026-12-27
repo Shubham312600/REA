@@ -1,19 +1,24 @@
-# REA v2.0.1 — AI Backend Connection Fix for Android APK
+# REA v2.0.2 — Large-APK Asset Reading & Code Editor Read-Only UX Fix
 
-Fixes the AI Agent showing `Unexpected token '<', "<!doctype "... is not valid JSON` and `AI request failed with HTTP 200.` inside the installed Android APK when no remote Render backend URL was baked into the build.
+Fixes unreadable text/JSON assets (`assets/builddatas.json`, `assets/therouter/routeMap.json`) on large APKs in both the AI Agent and Code Editor, removes the alarming red mobile `ERROR` bar on read-only reconstructed Java-like files, and adds one-tap switching to editable Smali.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.1`
-- **Version code:** `103`
-- **Release tag:** `v2.0.1`
+- **App version:** `2.0.2`
+- **Version code:** `104`
+- **Release tag:** `v2.0.2`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.1
+## What's New in v2.0.2
 
+- **Fixed Extracted Text Asset Key Mismatch (`CodeEditorScreen.tsx`):** Replaced `entry.outputRelativePath` (`extracted/vN/...`) lookups with normalized `archivePath` lookups and batched on-demand archive reading so real `.json`, `.txt`, `.properties`, `.yaml`, `.cfg`, `.ini`, and other text assets actually load and become editable in working copies.
+- **On-Demand Large-APK Entry Reader (`apkEngine.ts`, `reaToolExecutor.ts`):** Added safe, single-entry filtered ZIP reads (supporting both single `.apk` and split `.apks`/`.xapk` containers) so AI tools (`read_text_artifact`, `write_working_copy_file`, `inspect_native_elf`, `inspect_sqlite_database`) and the Code Editor can read files even when they exceeded the initial browser cache cap. Also prioritizes text assets ahead of binary images during extraction.
+- **Honest, Clearer Read-Only UX (`CodeEditorScreen.tsx`):** Reconstructed Java-like views remain strictly read-only, now with a one-tap **Open Editable Smali** button inside the banner, a calm mobile **READ-ONLY** info bar with **Edit Smali** quick action (instead of a red `ERROR` bar), and **All / Edit / Locked** filter tabs in the Artifacts drawer.
+
+### Previous (v2.0.1)
 - **HTML Fallback Detection (`reaAgentClient.ts`):** Cleanly detects when `/api/ai/health` or `/api/ai/step` returns HTML (`index.html` SPA fallback with HTTP 200 inside Capacitor Android WebView) and shows a clear backend connection prompt instead of raw JSON parse errors.
 - **Connect Backend URL Panel (`AiScreen.tsx`):** Added a public HTTPS server URL control (strictly validated — no API keys ever entered or stored in the app) so an installed Android APK can connect to a Render backend immediately without rebuilding, plus auto-expand when disconnected.
 - **Render Cold-Start Hint:** Adds a helpful note on network errors that Render Free-tier servers may take 30–60s to wake up.

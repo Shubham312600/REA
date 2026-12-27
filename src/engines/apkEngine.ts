@@ -15,6 +15,7 @@ import type {
   SplitArtifactSummary,
 } from '../core/models';
 import {
+  createSecurityLimitsFromPreset,
   makeAppError,
   sha256Hex,
   validateApkSize,
@@ -85,14 +86,15 @@ function extractionPriorityTier(path: string): number {
   if (lower.endsWith('.dex')) return 2;
   if (lower.startsWith('res/layout') && lower.endsWith('.xml')) return 3;
   if (lower.startsWith('res/') && lower.endsWith('.xml')) return 4;
-  return 5;
+  if (lower.startsWith('assets/') && isProbablyTextEntry(lower)) return 5;
+  return 6;
 }
 
 /**
  * Orders archive entry paths deterministically so critical metadata entries
- * (AndroidManifest.xml, resources.arsc, DEX, layout XML, other res XML)
- * are always processed before generic assets/drawables, preserving relative
- * archive order within each priority tier.
+ * (AndroidManifest.xml, resources.arsc, DEX, layout XML, other res XML,
+ * and text assets) are always processed before generic binary assets/drawables,
+ * preserving relative archive order within each priority tier.
  */
 export function prioritizeExtractionPaths(paths: string[]): string[] {
   return paths
@@ -101,7 +103,7 @@ export function prioritizeExtractionPaths(paths: string[]): string[] {
     .map((item) => item.path);
 }
 
-function isProbablyTextEntry(path: string): boolean {
+export function isProbablyTextEntry(path: string): boolean {
   const lower = path.toLowerCase();
   return (
     lower.endsWith('.xml') ||
@@ -111,13 +113,21 @@ function isProbablyTextEntry(path: string): boolean {
     lower.endsWith('.mf') ||
     lower.endsWith('.sf') ||
     lower.endsWith('.js') ||
+    lower.endsWith('.mjs') ||
     lower.endsWith('.html') ||
+    lower.endsWith('.htm') ||
     lower.endsWith('.css') ||
     lower.endsWith('.md') ||
     lower.endsWith('.csv') ||
+    lower.endsWith('.tsv') ||
+    lower.endsWith('.svg') ||
+    lower.endsWith('.yaml') ||
+    lower.endsWith('.yml') ||
+    lower.endsWith('.conf') ||
     lower.endsWith('.pro') ||
     lower.endsWith('.cfg') ||
-    lower.endsWith('.ini')
+    lower.endsWith('.ini') ||
+    lower.endsWith('.version')
   );
 }
 
@@ -908,4 +918,224 @@ export async function runArtifactExtraction(
       ),
     };
   }
+}
+
+export const DEFAULT_ON_DEMAND_ENTRY_MAX_BYTES = 2 * 1024 * 1024;
+const ON_DEMAND_CACHE_ENTRY_MAX_BYTES = 512 * 1024;
+
+export interface ArchiveEntryReadResult {
+  entries: Map<string, Uint8Array>;
+  oversizedPaths: Set<string>;
+  rejectedPaths: Set<string>;
+  archiveMissing?: boolean;
+}
+
+/**
+ * Normalizes an artifact lookup path by stripping optional `extracted/vN/` or
+ * leading `./` prefixes and validating strictly against traversal.
+ */
+export function normalizeArchiveLookupPath(
+  rawPath: string,
+  limits?: SecurityLimits,
+): { ok: true; normalizedPath: string } | { ok: false; reason: string } {
+  let cleaned = rawPath.trim();
+  const extractedPrefixMatch = /^extracted\/v\d+\/(.+)$/i.exec(cleaned);
+  if (extractedPrefixMatch && extractedPrefixMatch[1]) {
+    cleaned = extractedPrefixMatch[1];
+  }
+  while (cleaned.startsWith('./')) {
+    cleaned = cleaned.slice(2);
+  }
+  if (/%2e%2e|%2f|%5c/i.test(cleaned)) {
+    return { ok: false, reason: 'Percent-encoded path traversal or separator is not allowed.' };
+  }
+  const effectiveLimits: SecurityLimits = limits ?? createSecurityLimitsFromPreset('STANDARD');
+  const check = validateSafeArchivePath(cleaned, effectiveLimits);
+  if (!check.ok) {
+    return { ok: false, reason: check.error.userMessage };
+  }
+  return { ok: true, normalizedPath: check.normalizedPath };
+}
+
+/**
+ * Pure helper that extracts only the requested entries from an APK or split
+ * APKS/XAPK container without decompressing unrelated entries. Enforces safe
+ * path validation and per-entry uncompressed size caps before returning bytes.
+ */
+export function extractArchiveEntriesByPaths(
+  archiveBytes: Uint8Array,
+  containerType: ApkContainerType,
+  targetPaths: Iterable<string>,
+  maxEntryBytes: number = DEFAULT_ON_DEMAND_ENTRY_MAX_BYTES,
+): ArchiveEntryReadResult {
+  const entries = new Map<string, Uint8Array>();
+  const oversizedPaths = new Set<string>();
+  const rejectedPaths = new Set<string>();
+  const wanted = new Set<string>();
+
+  for (const raw of targetPaths) {
+    const norm = normalizeArchiveLookupPath(raw);
+    if (!norm.ok) {
+      rejectedPaths.add(raw);
+      continue;
+    }
+    wanted.add(norm.normalizedPath);
+  }
+
+  if (wanted.size === 0) {
+    return { entries, oversizedPaths, rejectedPaths };
+  }
+
+  let apkBytes: Uint8Array | null = archiveBytes;
+  if (containerType === 'APKS' || containerType === 'XAPK') {
+    let selectedKey: string | null = null;
+    const outer = unzipSync(archiveBytes, {
+      filter(file) {
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith('base.apk')) {
+          selectedKey = file.name;
+          return true;
+        }
+        if (!selectedKey && lower.endsWith('.apk')) {
+          selectedKey = file.name;
+          return true;
+        }
+        return false;
+      },
+    });
+    const baseKey =
+      Object.keys(outer).find((k) => k.toLowerCase().endsWith('base.apk')) ||
+      Object.keys(outer).find((k) => k.toLowerCase().endsWith('.apk'));
+    apkBytes = baseKey ? outer[baseKey] : null;
+  }
+
+  if (!apkBytes) {
+    return { entries, oversizedPaths, rejectedPaths, archiveMissing: true };
+  }
+
+  const matched = unzipSync(apkBytes, {
+    filter(file) {
+      const norm = normalizeArchiveLookupPath(file.name);
+      if (!norm.ok || !wanted.has(norm.normalizedPath)) {
+        return false;
+      }
+      if (typeof file.originalSize === 'number' && file.originalSize > maxEntryBytes) {
+        oversizedPaths.add(norm.normalizedPath);
+        return false;
+      }
+      return true;
+    },
+  });
+
+  for (const [entryName, data] of Object.entries(matched)) {
+    const norm = normalizeArchiveLookupPath(entryName);
+    if (!norm.ok || !wanted.has(norm.normalizedPath)) continue;
+    if (data.byteLength > maxEntryBytes) {
+      oversizedPaths.add(norm.normalizedPath);
+      continue;
+    }
+    entries.set(norm.normalizedPath, data);
+  }
+
+  return { entries, oversizedPaths, rejectedPaths };
+}
+
+/**
+ * Reads one or more APK entries from the IndexedDB extracted cache first and
+ * falls back cleanly to a single filtered read from the immutable stored APK
+ * archive when entries were skipped by the initial browser cache cap.
+ */
+export async function readProjectArchiveEntries(
+  project: Pick<InspectorProject, 'id' | 'containerType'>,
+  targetPaths: Iterable<string>,
+  options?: { maxEntryBytes?: number; cacheFetched?: boolean },
+): Promise<ArchiveEntryReadResult> {
+  const maxEntryBytes = options?.maxEntryBytes ?? DEFAULT_ON_DEMAND_ENTRY_MAX_BYTES;
+  const cacheFetched = options?.cacheFetched ?? true;
+  const entries = new Map<string, Uint8Array>();
+  const oversizedPaths = new Set<string>();
+  const rejectedPaths = new Set<string>();
+  const missingFromCache: string[] = [];
+
+  for (const raw of targetPaths) {
+    const norm = normalizeArchiveLookupPath(raw);
+    if (!norm.ok) {
+      rejectedPaths.add(raw);
+      continue;
+    }
+    const key = norm.normalizedPath;
+    if (entries.has(key) || oversizedPaths.has(key) || missingFromCache.includes(key)) {
+      continue;
+    }
+    const cached = await localStore.getExtractedEntry(project.id, key);
+    if (cached) {
+      if (cached.byteLength > maxEntryBytes) {
+        oversizedPaths.add(key);
+      } else {
+        entries.set(key, cached);
+      }
+    } else {
+      missingFromCache.push(key);
+    }
+  }
+
+  if (missingFromCache.length === 0) {
+    return { entries, oversizedPaths, rejectedPaths };
+  }
+
+  const archiveBytes = await localStore.getProjectArchive(project.id);
+  if (!archiveBytes) {
+    return { entries, oversizedPaths, rejectedPaths, archiveMissing: true };
+  }
+
+  const fetched = extractArchiveEntriesByPaths(
+    archiveBytes,
+    project.containerType,
+    missingFromCache,
+    maxEntryBytes,
+  );
+
+  for (const p of fetched.rejectedPaths) rejectedPaths.add(p);
+  for (const p of fetched.oversizedPaths) oversizedPaths.add(p);
+  for (const [p, data] of fetched.entries.entries()) {
+    entries.set(p, data);
+    if (cacheFetched && data.byteLength <= ON_DEMAND_CACHE_ENTRY_MAX_BYTES) {
+      localStore.saveExtractedEntry(project.id, p, data).catch(() => {
+        // Opportunistic cache write; ignore browser storage quota errors
+      });
+    }
+  }
+
+  return {
+    entries,
+    oversizedPaths,
+    rejectedPaths,
+    archiveMissing: fetched.archiveMissing,
+  };
+}
+
+export async function readProjectArchiveEntry(
+  project: Pick<InspectorProject, 'id' | 'containerType'>,
+  rawPath: string,
+  options?: { maxEntryBytes?: number; cacheFetched?: boolean },
+): Promise<{
+  bytes: Uint8Array | null;
+  normalizedPath: string | null;
+  oversized: boolean;
+  rejected: boolean;
+  archiveMissing: boolean;
+}> {
+  const norm = normalizeArchiveLookupPath(rawPath);
+  if (!norm.ok) {
+    return { bytes: null, normalizedPath: null, oversized: false, rejected: true, archiveMissing: false };
+  }
+  const result = await readProjectArchiveEntries(project, [norm.normalizedPath], options);
+  const bytes = result.entries.get(norm.normalizedPath) ?? null;
+  return {
+    bytes,
+    normalizedPath: norm.normalizedPath,
+    oversized: result.oversizedPaths.has(norm.normalizedPath),
+    rejected: result.rejectedPaths.has(norm.normalizedPath),
+    archiveMissing: Boolean(result.archiveMissing),
+  };
 }

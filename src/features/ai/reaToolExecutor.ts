@@ -20,7 +20,12 @@ import { localStore } from '../../core/storage';
 import { createSecurityLimitsFromPreset, validateSafeArchivePath } from '../../core/security';
 import { analyzeManifestAndPermissions, parseSqliteStatic, runReadOnlySqliteInspectQuery } from '../../engines/advancedInspectionEngine';
 import { compareApkPackages } from '../../engines/apkCompareEngine';
-import { runArtifactExtraction } from '../../engines/apkEngine';
+import {
+  DEFAULT_ON_DEMAND_ENTRY_MAX_BYTES,
+  normalizeArchiveLookupPath,
+  readProjectArchiveEntry,
+  runArtifactExtraction,
+} from '../../engines/apkEngine';
 import { decodeBinaryXmlToString, isBinaryXml } from '../../engines/binaryXmlDecoder';
 import { buildStaticCallGraph, extractBoundedNeighborhood } from '../../engines/callGraphEngine';
 import { runDecompilationWithWorker } from '../../engines/decompilerWorkerClient';
@@ -351,30 +356,36 @@ async function readArtifactWithOverlay(
     };
   }
 
-  // Validate non-smali archive paths strictly against traversal
-  const pathCheck = validateSafeArchivePath(cleanPath, createSecurityLimitsFromPreset('STANDARD'));
+  // Validate and normalize non-smali archive paths strictly against traversal
+  // (also strips accidental `extracted/vN/` or leading `./` prefixes).
+  const pathCheck = normalizeArchiveLookupPath(cleanPath, createSecurityLimitsFromPreset('STANDARD'));
   if (!pathCheck.ok) {
-    return { ok: false, error: `Unsafe artifact path rejected: ${pathCheck.error.userMessage}` };
+    return { ok: false, error: `Unsafe artifact path rejected: ${pathCheck.reason}` };
   }
+  const normalizedPath = pathCheck.normalizedPath;
 
-  const latest = revisions.get(cleanPath) ?? null;
+  const latest = revisions.get(normalizedPath) ?? revisions.get(cleanPath) ?? null;
 
   // Case 2: AndroidManifest.xml
-  if (cleanPath === 'AndroidManifest.xml') {
-    const rawBytes = await localStore.getExtractedEntry(projectId, cleanPath);
+  if (normalizedPath === 'AndroidManifest.xml') {
     let originalContent = ext?.manifestOverview?.decodedXml ?? '';
-    if (!originalContent && rawBytes) {
-      originalContent = isBinaryXml(rawBytes)
-        ? decodeBinaryXmlToString(rawBytes).xml
-        : new TextDecoder().decode(rawBytes);
+    if (!originalContent) {
+      const fetched = await readProjectArchiveEntry(project, normalizedPath, {
+        maxEntryBytes: DEFAULT_ON_DEMAND_ENTRY_MAX_BYTES,
+      });
+      if (fetched.bytes) {
+        originalContent = isBinaryXml(fetched.bytes)
+          ? decodeBinaryXmlToString(fetched.bytes).xml
+          : new TextDecoder().decode(fetched.bytes);
+      }
     }
     if (!originalContent) {
       return { ok: false, error: 'Decoded AndroidManifest.xml is not available for this project.' };
     }
     return {
       ok: true,
-      artifactId: makeArtifactIdForPath(cleanPath),
-      artifactPath: cleanPath,
+      artifactId: makeArtifactIdForPath(normalizedPath),
+      artifactPath: normalizedPath,
       format: 'DECODED_XML',
       originalContent,
       currentContent: latest ? latest.content : originalContent,
@@ -384,12 +395,12 @@ async function readArtifactWithOverlay(
   }
 
   // Case 3: Decoded XML document in decompiler cache
-  const xmlDoc = dec?.xmlDocuments.find((d) => d.path === cleanPath);
+  const xmlDoc = dec?.xmlDocuments.find((d) => d.path === normalizedPath);
   if (xmlDoc) {
     return {
       ok: true,
-      artifactId: makeArtifactIdForPath(cleanPath),
-      artifactPath: cleanPath,
+      artifactId: makeArtifactIdForPath(normalizedPath),
+      artifactPath: normalizedPath,
       format: 'DECODED_XML',
       originalContent: xmlDoc.content,
       currentContent: latest ? latest.content : xmlDoc.content,
@@ -398,19 +409,34 @@ async function readArtifactWithOverlay(
     };
   }
 
-  // Case 4: Raw extracted entry
-  const bytes = await localStore.getExtractedEntry(projectId, cleanPath);
+  // Case 4: Extracted cache or on-demand read from immutable APK archive
+  const fetched = await readProjectArchiveEntry(project, normalizedPath, {
+    maxEntryBytes: DEFAULT_ON_DEMAND_ENTRY_MAX_BYTES,
+  });
+  if (fetched.rejected) {
+    return { ok: false, error: `Unsafe artifact path rejected: ${cleanPath}` };
+  }
+  if (fetched.oversized) {
+    return {
+      ok: false,
+      error: `Artifact "${normalizedPath}" exceeds the ${(DEFAULT_ON_DEMAND_ENTRY_MAX_BYTES / (1024 * 1024)).toFixed(0)} MB text read/edit limit.`,
+    };
+  }
+  const bytes = fetched.bytes;
   if (!bytes) {
-    return { ok: false, error: `Artifact not found in extracted cache: ${cleanPath}` };
+    const hint = fetched.archiveMissing
+      ? 'Source APK archive is unavailable in local storage.'
+      : 'Entry was not found in the APK archive or extracted cache.';
+    return { ok: false, error: `Could not read "${normalizedPath}". ${hint}` };
   }
 
-  const format = detectArtifactFormat(cleanPath);
+  const format = detectArtifactFormat(normalizedPath);
   if (isBinaryXml(bytes)) {
     const decoded = decodeBinaryXmlToString(bytes).xml;
     return {
       ok: true,
-      artifactId: makeArtifactIdForPath(cleanPath),
-      artifactPath: cleanPath,
+      artifactId: makeArtifactIdForPath(normalizedPath),
+      artifactPath: normalizedPath,
       format: 'DECODED_XML',
       originalContent: decoded,
       currentContent: latest ? latest.content : decoded,
@@ -420,17 +446,31 @@ async function readArtifactWithOverlay(
   }
 
   if (!REA_EDITABLE_FORMATS.has(format)) {
+    const extraHint =
+      format === 'JAVA_LIKE_RECONSTRUCTED'
+        ? ' Use read_class_code or edit the matching smali:<descriptor> artifact instead.'
+        : '';
     return {
       ok: false,
-      error: `Artifact "${cleanPath}" is ${EDIT_CAPABILITY_MATRIX[format].label} and cannot be read/edited as text.`,
+      error: `Artifact "${normalizedPath}" is ${EDIT_CAPABILITY_MATRIX[format].label} and cannot be read/edited as text.${extraHint}`,
     };
+  }
+
+  const sampleLen = Math.min(bytes.byteLength, 4096);
+  for (let i = 0; i < sampleLen; i++) {
+    if (bytes[i] === 0) {
+      return {
+        ok: false,
+        error: `Artifact "${normalizedPath}" contains binary NUL bytes and cannot be read or edited as UTF-8 text.`,
+      };
+    }
   }
 
   const originalContent = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
   return {
     ok: true,
-    artifactId: makeArtifactIdForPath(cleanPath),
-    artifactPath: cleanPath,
+    artifactId: makeArtifactIdForPath(normalizedPath),
+    artifactPath: normalizedPath,
     format,
     originalContent,
     currentContent: latest ? latest.content : originalContent,
@@ -1045,7 +1085,7 @@ export async function executeReaTool(
         if (!project) return { ok: false, summary: 'Project not found.', data: { error: 'No active project.' } };
         const path = asString(args.path).trim();
         const resolved = await readArtifactWithOverlay(ctx, project, path);
-        if (!resolved.ok) return { ok: false, summary: `Could not read ${path}.`, data: { error: resolved.error } };
+        if (!resolved.ok) return { ok: false, summary: resolved.error, data: { error: resolved.error } };
         const startLine = asInt(args.startLine, 1, 1, 200000);
         const maxLines = asInt(args.maxLines, 220, 1, 500);
         return {
@@ -1416,13 +1456,19 @@ export async function executeReaTool(
             data: { total: libs.length, libraries: libs.slice(0, 100) },
           };
         }
-        const bytes = await localStore.getExtractedEntry(project.id, path);
-        if (!bytes) return { ok: false, summary: `Library not found: ${path}`, data: { error: `No cached bytes for ${path}.` } };
-        const parsed = parseElfStatic(bytes, path);
+        const fetched = await readProjectArchiveEntry(project, path, {
+          maxEntryBytes: 16 * 1024 * 1024,
+        });
+        if (fetched.oversized) {
+          return { ok: false, summary: `Library exceeds 16 MB inspection cap: ${path}`, data: { error: `Native library ${path} exceeds 16 MB limit.` } };
+        }
+        const bytes = fetched.bytes;
+        if (!bytes) return { ok: false, summary: `Library not found: ${path}`, data: { error: `No cached or archive bytes found for ${path}.` } };
+        const parsed = parseElfStatic(bytes, fetched.normalizedPath ?? path);
         const maxSymbols = asInt(args.maxSymbols, 40, 1, 120);
         return {
           ok: true,
-          summary: `Parsed ELF ${path} (${parsed.abi}, ${parsed.machine}).`,
+          summary: `Parsed ELF ${fetched.normalizedPath ?? path} (${parsed.abi}, ${parsed.machine}).`,
           data: {
             ...parsed,
             importedSymbols: parsed.importedSymbols.slice(0, maxSymbols),
@@ -1448,10 +1494,17 @@ export async function executeReaTool(
             data: { total: candidates.length, databases: candidates.slice(0, 60) },
           };
         }
-        const bytes = await localStore.getExtractedEntry(project.id, path);
-        if (!bytes) return { ok: false, summary: `Database not found: ${path}`, data: { error: `No cached bytes for ${path}.` } };
-        const art = ext.artifacts.find((a) => a.archivePath === path);
-        const parsed = parseSqliteStatic(bytes, path, art?.sha256Hex ?? '0'.repeat(64));
+        const fetched = await readProjectArchiveEntry(project, path, {
+          maxEntryBytes: 16 * 1024 * 1024,
+        });
+        if (fetched.oversized) {
+          return { ok: false, summary: `Database exceeds 16 MB inspection cap: ${path}`, data: { error: `SQLite file ${path} exceeds 16 MB limit.` } };
+        }
+        const bytes = fetched.bytes;
+        if (!bytes) return { ok: false, summary: `Database not found: ${path}`, data: { error: `No cached or archive bytes found for ${path}.` } };
+        const resolvedPath = fetched.normalizedPath ?? path;
+        const art = ext.artifacts.find((a) => a.archivePath === resolvedPath);
+        const parsed = parseSqliteStatic(bytes, resolvedPath, art?.sha256Hex ?? '0'.repeat(64));
         const query = asString(args.readOnlyQuery).trim();
         const queryResult = query
           ? runReadOnlySqliteInspectQuery(parsed.info, query, 40, bytes)

@@ -41,6 +41,7 @@ import {
   computeSha256Hex,
   createUndoRedoState,
   DEFAULT_MAX_EDIT_BYTES,
+  detectArtifactFormat,
   formatXmlExplicitPreview,
   getArtifactEditCapability,
   previewFindReplace,
@@ -50,6 +51,7 @@ import {
   undoState,
   validateArtifactContent,
 } from '../engines/editorEngine';
+import { isProbablyTextEntry, readProjectArchiveEntries } from '../engines/apkEngine';
 import { tokenizeCodeLine } from '../engines/explorerEngine';
 import {
   ConfirmDialog,
@@ -130,6 +132,7 @@ export function CodeEditorScreen({
   const [artifacts, setArtifacts] = useState<EditorArtifactItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
   const [treeFilter, setTreeFilter] = useState('');
+  const [drawerFilter, setDrawerFilter] = useState<'ALL' | 'EDITABLE' | 'READ_ONLY'>('ALL');
   const [showMobileTree, setShowMobileTree] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(true);
 
@@ -226,19 +229,45 @@ export function CodeEditorScreen({
         }
 
         // 2. Extracted text assets & read-only binary markers
+        // Uses normalized archivePath + batched on-demand archive fallback so assets
+        // load properly even on large APKs where the initial browser cache cap was reached.
         if (extraction) {
           const textCandidates = extraction.artifacts
             .filter((e) => {
               const lower = e.archivePath.toLowerCase();
+              if (lower.startsWith('meta-inf/')) return false;
               return (
-                /\.(json|txt|properties|cfg|conf|ini|yaml|yml|csv|md|html|css|js|svg|pro)$/i.test(lower) &&
-                !lower.startsWith('meta-inf/')
+                e.isText ||
+                isProbablyTextEntry(lower) ||
+                detectArtifactFormat(e.archivePath) === 'TEXT_RESOURCE'
               );
             })
-            .slice(0, 40);
+            .filter((e) => !e.archivePath.toLowerCase().endsWith('.xml'))
+            .slice(0, 120);
+
+          const candidateRead = await readProjectArchiveEntries(
+            {
+              id: projectId,
+              containerType: project?.containerType ?? 'APK',
+            },
+            textCandidates.map((e) => e.archivePath),
+            { maxEntryBytes: DEFAULT_MAX_EDIT_BYTES },
+          );
 
           for (const entry of textCandidates) {
-            const rawBytes = await localStore.getExtractedEntry(projectId, entry.outputRelativePath);
+            const pathKey = entry.archivePath.replace(/\\/g, '/').replace(/^\/+/, '');
+            if (candidateRead.oversizedPaths.has(pathKey)) {
+              await pushArtifact(
+                `bin:${entry.archivePath}`,
+                entry.archivePath,
+                entry.archivePath,
+                'READ_ONLY',
+                'BINARY_OR_UNKNOWN',
+                `[Read-only oversized entry: ${entry.archivePath} (${entry.byteSize.toLocaleString()} bytes exceeds ${(DEFAULT_MAX_EDIT_BYTES / (1024 * 1024)).toFixed(0)} MB text edit limit)]`,
+              );
+              continue;
+            }
+            const rawBytes = candidateRead.entries.get(pathKey) ?? candidateRead.entries.get(entry.archivePath);
             if (!rawBytes) continue;
             if (rawBytes.byteLength > DEFAULT_MAX_EDIT_BYTES || !looksLikeUtf8Text(rawBytes)) {
               await pushArtifact(
@@ -423,6 +452,14 @@ export function CodeEditorScreen({
     () => (activeArtifact ? getArtifactEditCapability(activeArtifact.artifactPath, activeArtifact.format) : null),
     [activeArtifact],
   );
+
+  // When viewing a read-only reconstructed Java-like file, link straight to its editable Smali counterpart
+  const matchingSmaliArtifact = useMemo(() => {
+    if (!activeArtifact || activeArtifact.format !== 'JAVA_LIKE_RECONSTRUCTED') return null;
+    if (!activeArtifact.artifactId.startsWith('java:')) return null;
+    const classId = activeArtifact.artifactId.slice('java:'.length);
+    return artifacts.find((a) => a.artifactId === `smali:${classId}`) ?? null;
+  }, [activeArtifact, artifacts]);
 
   const activeHistory = useMemo(
     () => (activeArtifact ? revisionsByArtifact[activeArtifact.artifactId] ?? [] : []),
@@ -837,12 +874,24 @@ export function CodeEditorScreen({
     return map;
   }, [validation]);
 
+  const drawerCounts = useMemo(() => {
+    let editable = 0;
+    let readOnly = 0;
+    for (const a of artifacts) {
+      if (a.group === 'READ_ONLY') readOnly++;
+      else editable++;
+    }
+    return { all: artifacts.length, editable, readOnly };
+  }, [artifacts]);
+
   const filteredTree = useMemo(() => {
     const q = treeFilter.trim().toLowerCase();
-    return artifacts.filter(
-      (a) => !q || a.artifactPath.toLowerCase().includes(q) || a.displayName.toLowerCase().includes(q),
-    );
-  }, [artifacts, treeFilter]);
+    return artifacts.filter((a) => {
+      if (drawerFilter === 'EDITABLE' && a.group === 'READ_ONLY') return false;
+      if (drawerFilter === 'READ_ONLY' && a.group !== 'READ_ONLY') return false;
+      return !q || a.artifactPath.toLowerCase().includes(q) || a.displayName.toLowerCase().includes(q);
+    });
+  }, [artifacts, treeFilter, drawerFilter]);
 
   const groupedTree = useMemo(
     () => ({
@@ -1049,7 +1098,7 @@ export function CodeEditorScreen({
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           {/* Desktop Artifact Sidebar */}
           <aside className="hidden w-72 shrink-0 flex-col border-r border-outline-variant bg-surface-low lg:flex">
-            <div className="border-b border-outline-variant/70 p-2">
+            <div className="space-y-2 border-b border-outline-variant/70 p-2">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-secondary" />
                 <input
@@ -1060,12 +1109,39 @@ export function CodeEditorScreen({
                   className="w-full rounded-md border border-outline-variant bg-surface py-1.5 pl-8 pr-2 text-xs text-ink-primary placeholder:text-ink-secondary focus:border-primary focus:outline-none"
                 />
               </div>
+              <div className="grid grid-cols-3 gap-1 text-[10px] font-medium">
+                {(
+                  [
+                    { id: 'ALL', label: `All (${drawerCounts.all})` },
+                    { id: 'EDITABLE', label: `Edit (${drawerCounts.editable})` },
+                    { id: 'READ_ONLY', label: `Locked (${drawerCounts.readOnly})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setDrawerFilter(tab.id)}
+                    className={`rounded border px-1.5 py-1 transition-colors ${
+                      drawerFilter === tab.id
+                        ? 'border-primary/50 bg-primary-container text-on-primary-container'
+                        : 'border-outline-variant bg-surface text-ink-secondary hover:text-ink-primary'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-2">
               {renderTreeGroup('Editable XML', groupedTree.XML)}
               {renderTreeGroup('Editable Text Assets', groupedTree.TEXT)}
               {renderTreeGroup('Editable Smali', groupedTree.SMALI)}
               {renderTreeGroup('Read-Only Artifacts', groupedTree.READ_ONLY, true)}
+              {filteredTree.length === 0 && (
+                <div className="px-2 py-4 text-center text-[11px] text-ink-secondary">
+                  No artifacts match the current filter.
+                </div>
+              )}
             </div>
           </aside>
 
@@ -1084,7 +1160,7 @@ export function CodeEditorScreen({
                     <X className="h-4 w-4" />
                   </button>
                 </div>
-                <div className="border-b border-outline-variant/70 p-2">
+                <div className="space-y-2 border-b border-outline-variant/70 p-2">
                   <input
                     type="text"
                     value={treeFilter}
@@ -1092,12 +1168,39 @@ export function CodeEditorScreen({
                     placeholder="Filter artifacts…"
                     className="w-full rounded-md border border-outline-variant bg-surface px-2.5 py-1.5 text-xs text-ink-primary"
                   />
+                  <div className="grid grid-cols-3 gap-1 text-[10px] font-medium">
+                    {(
+                      [
+                        { id: 'ALL', label: `All (${drawerCounts.all})` },
+                        { id: 'EDITABLE', label: `Edit (${drawerCounts.editable})` },
+                        { id: 'READ_ONLY', label: `Locked (${drawerCounts.readOnly})` },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setDrawerFilter(tab.id)}
+                        className={`rounded border px-1.5 py-1 transition-colors ${
+                          drawerFilter === tab.id
+                            ? 'border-primary/50 bg-primary-container text-on-primary-container'
+                            : 'border-outline-variant bg-surface text-ink-secondary hover:text-ink-primary'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto p-2">
                   {renderTreeGroup('Editable XML', groupedTree.XML)}
                   {renderTreeGroup('Editable Text Assets', groupedTree.TEXT)}
                   {renderTreeGroup('Editable Smali', groupedTree.SMALI)}
                   {renderTreeGroup('Read-Only Artifacts', groupedTree.READ_ONLY, true)}
+                  {filteredTree.length === 0 && (
+                    <div className="px-2 py-4 text-center text-[11px] text-ink-secondary">
+                      No artifacts match the current filter.
+                    </div>
+                  )}
                 </div>
               </aside>
             </div>
@@ -1210,12 +1313,29 @@ export function CodeEditorScreen({
 
             {/* Read-Only Explanation Banner */}
             {activeCapability && !activeCapability.canSave && (
-              <div className="flex items-start gap-2 border-b border-outline-variant bg-surface-container px-3 py-2 text-xs text-ink-secondary">
-                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-caution" />
-                <div>
-                  <span className="font-semibold text-ink-primary">{activeCapability.label}.</span>{' '}
-                  {activeCapability.reason}
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-outline-variant bg-surface-container px-3 py-2 text-xs text-ink-secondary">
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <Lock className="mt-0.5 h-4 w-4 shrink-0 text-caution" />
+                  <div className="min-w-0">
+                    <span className="font-semibold text-ink-primary">{activeCapability.label}.</span>{' '}
+                    {activeCapability.reason}
+                  </div>
                 </div>
+                {matchingSmaliArtifact && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedId(matchingSmaliArtifact.artifactId);
+                      setDiffLeftId('ORIGINAL');
+                      setDiffRightId('CURRENT');
+                      setActiveTab('EDITOR');
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/40 bg-primary-container px-2.5 py-1 text-[11px] font-semibold text-on-primary-container hover:opacity-90"
+                  >
+                    <Code2 className="h-3.5 w-3.5" />
+                    Open Editable Smali
+                  </button>
+                )}
               </div>
             )}
 
@@ -1696,27 +1816,54 @@ export function CodeEditorScreen({
             {showDiagnostics && validation && validation.diagnostics.length > 0 && (
               <div className="max-h-36 overflow-y-auto border-t border-outline-variant bg-surface-low p-2 xl:hidden">
                 <div className="space-y-1">
-                  {validation.diagnostics.map((d) => (
-                    <button
-                      key={d.id}
-                      type="button"
-                      onClick={() => d.line && handleJumpToLine(d.line)}
-                      className="flex w-full items-start gap-2 rounded border border-outline-variant/60 bg-surface px-2 py-1 text-left text-[11px]"
-                    >
-                      <span
-                        className={`shrink-0 font-mono-code font-bold ${
-                          d.severity === 'ERROR'
-                            ? 'text-error'
-                            : d.severity === 'WARN'
-                              ? 'text-caution'
-                              : 'text-info'
+                  {validation.diagnostics.map((d) => {
+                    const isReadOnlyNotice = d.code === 'READ_ONLY_FORMAT';
+                    return (
+                      <div
+                        key={d.id}
+                        className={`flex w-full items-center gap-2 rounded border px-2 py-1.5 text-[11px] ${
+                          isReadOnlyNotice
+                            ? 'border-outline-variant bg-surface'
+                            : 'border-outline-variant/60 bg-surface'
                         }`}
                       >
-                        {d.line ? `L${d.line}` : d.severity}
-                      </span>
-                      <span className="min-w-0 flex-1 text-ink-primary">{d.message}</span>
-                    </button>
-                  ))}
+                        <button
+                          type="button"
+                          onClick={() => d.line && handleJumpToLine(d.line)}
+                          className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                        >
+                          <span
+                            className={`shrink-0 font-mono-code font-bold ${
+                              isReadOnlyNotice
+                                ? 'text-caution'
+                                : d.severity === 'ERROR'
+                                  ? 'text-error'
+                                  : d.severity === 'WARN'
+                                    ? 'text-caution'
+                                    : 'text-info'
+                            }`}
+                          >
+                            {isReadOnlyNotice ? 'READ-ONLY' : d.line ? `L${d.line}` : d.severity}
+                          </span>
+                          <span className="min-w-0 flex-1 text-ink-primary">{d.message}</span>
+                        </button>
+                        {isReadOnlyNotice && matchingSmaliArtifact && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedId(matchingSmaliArtifact.artifactId);
+                              setDiffLeftId('ORIGINAL');
+                              setDiffRightId('CURRENT');
+                              setActiveTab('EDITOR');
+                            }}
+                            className="shrink-0 rounded border border-primary/40 bg-primary-container px-2 py-0.5 text-[10px] font-semibold text-on-primary-container hover:opacity-90"
+                          >
+                            Edit Smali
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
