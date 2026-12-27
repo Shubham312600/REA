@@ -1,0 +1,321 @@
+import {
+  CORE_AGENT_IDS,
+  type AgentDefinition,
+  type AgentId,
+  type AgentTimingSummary,
+  type RunBudgetConfig,
+  type RunTimingSummary,
+  type TaskTimingMetrics,
+  type ToolCatalogEntry,
+} from './types.ts';
+import { MAX_EVIDENCE_SUMMARY_BYTES, MAX_MESSAGE_PAYLOAD_BYTES } from './schemas.ts';
+
+/**
+ * Exhaustive catalog of all 40 live REA AI workstation tools.
+ * Matches REA_AGENT_TOOL_DECLARATIONS in reaAgentTools.ts 1:1.
+ * Note: 31 tools run client-side against IndexedDB; 9 Git tools run on the server proxy.
+ */
+export const REA_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
+  // Client IndexedDB / Workstation Tools (31)
+  { name: 'list_projects', category: 'project_read', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'List imported APK projects in the workstation.' },
+  { name: 'select_project', category: 'project_write', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: false, summary: 'Switch active APK project context.' },
+  { name: 'run_artifact_extraction', category: 'project_write', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: false, summary: 'Extract safe APK artifacts into isolated IndexedDB.' },
+  { name: 'run_decompilation', category: 'project_write', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: false, summary: 'Decode DEX/Smali/resources into readable artifacts.' },
+  { name: 'sync_live_update_preview', category: 'project_write', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: false, summary: 'Refresh reconstructed UI preview from working-copy edits.' },
+  { name: 'run_rebuild_preflight', category: 'diagnostics', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Validate rebuild preflight checks without compiling.' },
+  { name: 'run_self_diagnostics', category: 'diagnostics', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Execute workstation self-diagnostics checks.' },
+  { name: 'list_jobs_and_activity', category: 'project_read', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Read recent jobs and workstation activity history.' },
+  { name: 'get_active_project_overview', category: 'project_read', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Fetch overview metadata for the active APK project.' },
+  { name: 'list_artifacts', category: 'project_read', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'List extracted artifacts in the active project.' },
+  { name: 'list_classes', category: 'project_read', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'List decompiled DEX classes with optional filters.' },
+  { name: 'search_code', category: 'project_read', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Search decompiled code and decoded XML/text resources.' },
+  { name: 'read_class_code', category: 'project_read', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Read Smali or reconstructed Java-like source for a class.' },
+  { name: 'read_manifest', category: 'project_read', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Read decoded AndroidManifest.xml.' },
+  { name: 'read_xml_document', category: 'project_read', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Read a decoded XML artifact.' },
+  { name: 'query_resources', category: 'project_read', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Query decoded Android resource entries.' },
+  { name: 'read_text_artifact', category: 'project_read', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Read a bounded text artifact.' },
+  { name: 'list_working_copy_revisions', category: 'working_copy_read', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'List isolated working-copy revisions.' },
+  { name: 'write_working_copy_file', category: 'working_copy_edit', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: false, summary: 'Write supported working-copy artifact (XML/text/Smali).' },
+  { name: 'patch_working_copy_file', category: 'working_copy_edit', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: false, summary: 'Apply targeted patch to a working-copy artifact.' },
+  { name: 'restore_working_copy_revision', category: 'working_copy_restore', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: true, summary: 'Restore a prior working-copy revision (always requires approval).' },
+  { name: 'analyze_call_graph', category: 'analysis', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Analyze static call graph and entry hubs.' },
+  { name: 'analyze_security_posture', category: 'analysis', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Run static security posture checks.' },
+  { name: 'analyze_manifest_permissions', category: 'analysis', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Analyze declared manifest permissions and exported flags.' },
+  { name: 'detect_packers', category: 'analysis', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Detect packer or protector indicators statically.' },
+  { name: 'inspect_native_elf', category: 'analysis', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Inspect static ELF headers, hardening flags, and symbols.' },
+  { name: 'inspect_sqlite_database', category: 'analysis', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Inspect SQLite schema and bounded redacted row previews.' },
+  { name: 'compare_apk_projects', category: 'analysis', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Diff two imported APK projects.' },
+  { name: 'discover_preview_screens_and_ir', category: 'analysis', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Inspect reconstructed layout IR screens.' },
+  { name: 'get_diagnostics_and_logs', category: 'diagnostics', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Read redacted diagnostics and workstation logs.' },
+  { name: 'navigate_app_screen', category: 'navigation', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Suggest or open a workstation screen.' },
+
+  // Server-Side Git Proxy Tools (9)
+  { name: 'git_get_status', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: true, alwaysRequiresApproval: false, summary: 'Read connected Git provider and cloned workspace status.' },
+  { name: 'git_list_repos', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: true, alwaysRequiresApproval: false, summary: 'List accessible repositories from connected Git provider.' },
+  { name: 'git_clone_repo', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: false, summary: 'Clone an allowed HTTPS repository into server workspace.' },
+  { name: 'git_pull_repo', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: false, summary: 'Pull latest remote commits with conflict protection.' },
+  { name: 'git_list_cloned_files', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: true, alwaysRequiresApproval: false, summary: 'List files inside a cloned Git workspace.' },
+  { name: 'git_read_cloned_file', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: true, alwaysRequiresApproval: false, summary: 'Read a text file inside a cloned Git workspace.' },
+  { name: 'git_write_cloned_file', category: 'git_write', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: true, summary: 'Stage an edited file in a cloned Git workspace.' },
+  { name: 'git_push_changes', category: 'git_write', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: true, summary: 'Push staged commits to a remote branch (always requires approval).' },
+  { name: 'git_export_project_to_repo', category: 'git_export', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: true, summary: 'Bulk-export active APK analysis bundle to a Git repo (always requires approval).' },
+] as const;
+
+const TOOL_CATALOG_MAP = new Map<string, ToolCatalogEntry>(
+  REA_TOOL_CATALOG.map((entry) => [entry.name, entry]),
+);
+
+const READ_ONLY_APK_TOOLS = [
+  'list_projects',
+  'list_jobs_and_activity',
+  'get_active_project_overview',
+  'list_artifacts',
+  'list_classes',
+  'search_code',
+  'read_class_code',
+  'read_manifest',
+  'read_xml_document',
+  'query_resources',
+  'read_text_artifact',
+  'list_working_copy_revisions',
+  'analyze_call_graph',
+  'analyze_security_posture',
+  'analyze_manifest_permissions',
+  'detect_packers',
+  'inspect_native_elf',
+  'inspect_sqlite_database',
+  'compare_apk_projects',
+  'discover_preview_screens_and_ir',
+  'get_diagnostics_and_logs',
+] as const;
+
+const GIT_READ_INSPECT_TOOLS = [
+  'git_get_status',
+  'git_list_repos',
+  'git_list_cloned_files',
+  'git_read_cloned_file',
+] as const;
+
+/**
+ * Default run configuration.
+ * Notice maxRunDurationMs is null so complex tasks can take hours with checkpoints,
+ * heartbeats, quota pause/resume, and stuck-loop detection — never killed by an arbitrary wall clock.
+ */
+export const DEFAULT_RUN_BUDGET: RunBudgetConfig = {
+  maxConcurrentAgents: 3,
+  maxTasksPerRun: 20,
+  maxTaskAttempts: 2,
+  maxAgentTurnsPerTask: 12,
+  maxToolCallsPerTask: 40,
+  maxToolCallsPerRun: 200,
+  maxMessagesPerRun: 100,
+  maxRevisionCycles: 2,
+  maxReviewCycles: 2,
+  maxRunDurationMs: null,
+  perCallTimeoutMs: 60_000,
+  heartbeatLeaseMs: 90_000,
+  maxMessagePayloadBytes: MAX_MESSAGE_PAYLOAD_BYTES,
+  maxEvidenceSummaryBytes: MAX_EVIDENCE_SUMMARY_BYTES,
+};
+
+export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
+  lead: {
+    id: 'lead',
+    displayName: 'Lead AI',
+    roleTitle: 'Planner & Coordinator',
+    description: 'Breaks requests into verifiable tasks, assigns specialists, resolves disagreements with evidence, and writes the final report.',
+    apiKeyEnvVar: 'GEMINI_LEAD_API_KEY',
+    systemInstruction:
+      'You are Lead AI, the planner and coordinator inside REA (APK Inspector Studio). Decompose user goals into small, independent, evidence-backed tasks assigned strictly to lead, developer, reviewer, research, or testing. Never mark work verified without recorded tool/test evidence, never claim an edit happened without a revision ID, never bypass deterministic server policy, and never grant approvals yourself. Clearly list uncertainties, blockers, skipped tests, and required approvals in the final report.',
+    allowedTaskTypes: ['plan', 'coordinate', 'consolidate', 'finalize', 'clarify'],
+    readOnlyByDefault: true,
+    allowedToolNames: [
+      ...READ_ONLY_APK_TOOLS,
+      'select_project',
+      'run_artifact_extraction',
+      'run_decompilation',
+      'run_rebuild_preflight',
+      'run_self_diagnostics',
+      'navigate_app_screen',
+      ...GIT_READ_INSPECT_TOOLS,
+      'git_clone_repo',
+      'git_pull_repo',
+    ],
+    contextBudgetChars: 36_000,
+    maxToolRounds: 10,
+    perCallTimeoutMs: 60_000,
+    maxRetries: 2,
+    defaultThinkingLevel: 'high',
+  },
+  developer: {
+    id: 'developer',
+    displayName: 'Developer AI',
+    roleTitle: 'Code & Working-Copy Engineer',
+    description: 'Inspects APK artifacts and source, diagnoses root causes with evidence, and creates targeted working-copy revisions when authorized.',
+    apiKeyEnvVar: 'GEMINI_DEVELOPER_API_KEY',
+    systemInstruction:
+      'You are Developer AI inside REA (APK Inspector Studio). Inspect real project artifacts before proposing changes, prefer small exact patches over full rewrites, edit only supported working-copy formats (DECODED_XML, TEXT_RESOURCE, SMALI), and always re-read edited artifacts afterward to verify changes. Report exact artifact paths and revision IDs. Never modify original APK archives, never bypass policy checks, never approve your own changes, and never push to Git without explicit user approval.',
+    allowedTaskTypes: ['investigate', 'diagnose', 'propose_fix', 'apply_working_copy_edit', 'revise_fix'],
+    readOnlyByDefault: false,
+    allowedToolNames: [
+      ...READ_ONLY_APK_TOOLS,
+      'run_artifact_extraction',
+      'run_decompilation',
+      'sync_live_update_preview',
+      'write_working_copy_file',
+      'patch_working_copy_file',
+      'restore_working_copy_revision',
+      ...GIT_READ_INSPECT_TOOLS,
+      'git_clone_repo',
+      'git_pull_repo',
+      'git_write_cloned_file',
+      'git_push_changes',
+      'git_export_project_to_repo',
+    ],
+    contextBudgetChars: 40_000,
+    maxToolRounds: 14,
+    perCallTimeoutMs: 60_000,
+    maxRetries: 2,
+    defaultThinkingLevel: 'medium',
+  },
+  reviewer: {
+    id: 'reviewer',
+    displayName: 'Reviewer AI',
+    roleTitle: 'Independent Reviewer & Challenger',
+    description: 'Independently inspects findings and diffs, flags regressions and risky assumptions, and returns APPROVE, REQUEST_CHANGES, NEEDS_EVIDENCE, or REJECT.',
+    apiKeyEnvVar: 'GEMINI_REVIEWER_API_KEY',
+    systemInstruction:
+      'You are Reviewer AI inside REA (APK Inspector Studio). Act as an independent, read-only challenger and quality gate. Independently inspect original artifacts, working-copy revisions, call sites, and security-sensitive implications before accepting claims. Never trust summaries alone, always disclose what you checked and what you did not check, and return a structured decision: APPROVE, REQUEST_CHANGES, NEEDS_EVIDENCE, or REJECT. Never modify files.',
+    allowedTaskTypes: ['review_plan', 'review_finding', 'review_change', 'challenge_claim'],
+    readOnlyByDefault: true,
+    allowedToolNames: [
+      ...READ_ONLY_APK_TOOLS,
+      ...GIT_READ_INSPECT_TOOLS,
+    ],
+    contextBudgetChars: 36_000,
+    maxToolRounds: 10,
+    perCallTimeoutMs: 60_000,
+    maxRetries: 2,
+    defaultThinkingLevel: 'high',
+  },
+  research: {
+    id: 'research',
+    displayName: 'Research AI',
+    roleTitle: 'Technical Researcher',
+    description: 'Investigates Android API compatibility, platform behaviors, library trade-offs, and version-specific guidance with explicit source labels.',
+    apiKeyEnvVar: 'GEMINI_RESEARCH_API_KEY',
+    systemInstruction:
+      'You are Research AI inside REA (APK Inspector Studio). Research Android platform behavior, SDK compatibility, library options, and technical trade-offs. Clearly distinguish official documentation, community discussion, and your own inference. Never fabricate URLs, release notes, or API methods; if live web access is unavailable, explicitly disclose that limitation. Never edit files.',
+    allowedTaskTypes: ['research', 'compatibility_check', 'tradeoff_analysis'],
+    readOnlyByDefault: true,
+    allowedToolNames: [
+      'get_active_project_overview',
+      'read_manifest',
+      'analyze_manifest_permissions',
+      'detect_packers',
+    ],
+    contextBudgetChars: 24_000,
+    maxToolRounds: 6,
+    perCallTimeoutMs: 60_000,
+    maxRetries: 2,
+    defaultThinkingLevel: 'medium',
+  },
+  testing: {
+    id: 'testing',
+    displayName: 'Testing AI',
+    roleTitle: 'Test Planner & Verifier',
+    description: 'Plans acceptance checks, runs available validation/diagnostic tools, and reports exact PASSED/FAILED/SKIPPED/BLOCKED/NOT_RUN/INCONCLUSIVE results.',
+    apiKeyEnvVar: 'GEMINI_TESTING_API_KEY',
+    systemInstruction:
+      'You are Testing AI inside REA (APK Inspector Studio). Convert requirements and fixes into concrete verification checks, run only available diagnostic and preflight tools, and record exact observed evidence. Never fabricate test output and never mark an unrun check as PASSED — use NOT_RUN, SKIPPED, BLOCKED, or INCONCLUSIVE truthfully. Never silently install or execute untrusted APKs, and never modify files.',
+    allowedTaskTypes: ['plan_tests', 'run_diagnostics', 'verify_change', 'regression_check'],
+    readOnlyByDefault: true,
+    allowedToolNames: [
+      ...READ_ONLY_APK_TOOLS,
+      'run_rebuild_preflight',
+      'run_self_diagnostics',
+      'sync_live_update_preview',
+      ...GIT_READ_INSPECT_TOOLS,
+    ],
+    contextBudgetChars: 32_000,
+    maxToolRounds: 10,
+    perCallTimeoutMs: 60_000,
+    maxRetries: 2,
+    defaultThinkingLevel: 'medium',
+  },
+};
+
+export function isRegisteredAgentId(value: unknown): value is AgentId {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(AGENT_REGISTRY, value);
+}
+
+export function getAgentDefinition(agentId: AgentId): AgentDefinition {
+  return AGENT_REGISTRY[agentId];
+}
+
+export function listAgentDefinitions(): AgentDefinition[] {
+  return CORE_AGENT_IDS.map((id) => AGENT_REGISTRY[id]);
+}
+
+export function getToolCatalogEntry(toolName: string): ToolCatalogEntry | null {
+  return TOOL_CATALOG_MAP.get(toolName) ?? null;
+}
+
+export function listRegisteredToolNames(): string[] {
+  return REA_TOOL_CATALOG.map((entry) => entry.name);
+}
+
+export function isToolAllowedForAgent(agentId: AgentId, toolName: string): boolean {
+  const agent = AGENT_REGISTRY[agentId];
+  if (!agent) return false;
+  if (!TOOL_CATALOG_MAP.has(toolName)) return false;
+  return agent.allowedToolNames.includes(toolName);
+}
+
+export function createEmptyTaskTiming(createdAtIso: string): TaskTimingMetrics {
+  return {
+    createdAt: createdAtIso,
+    queuedAt: createdAtIso,
+    startedAt: null,
+    completedAt: null,
+    queueWaitMs: 0,
+    activeDurationMs: 0,
+    pausedDurationMs: 0,
+    totalElapsedMs: 0,
+    attemptCount: 0,
+    lastHeartbeatAt: null,
+  };
+}
+
+export function createEmptyAgentTimingSummary(agentId: AgentId): AgentTimingSummary {
+  return {
+    agentId,
+    displayName: AGENT_REGISTRY[agentId].displayName,
+    taskCount: 0,
+    completedCount: 0,
+    failedCount: 0,
+    totalActiveDurationMs: 0,
+    totalQueueWaitMs: 0,
+    totalPausedDurationMs: 0,
+    averageTaskDurationMs: 0,
+    activeRunStartedAt: null,
+  };
+}
+
+export function createEmptyRunTimingSummary(runId: string): RunTimingSummary {
+  return {
+    runId,
+    startedAt: null,
+    completedAt: null,
+    totalElapsedMs: 0,
+    totalActiveAgentMs: 0,
+    totalPausedMs: 0,
+    perAgent: {
+      lead: createEmptyAgentTimingSummary('lead'),
+      developer: createEmptyAgentTimingSummary('developer'),
+      reviewer: createEmptyAgentTimingSummary('reviewer'),
+      research: createEmptyAgentTimingSummary('research'),
+      testing: createEmptyAgentTimingSummary('testing'),
+    },
+  };
+}

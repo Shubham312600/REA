@@ -70,6 +70,12 @@ import {
   type GitProvider,
   type GitProviderUser,
 } from './server/gitService.ts';
+import {
+  MultiAgentOrchestrator,
+  buildMultiAgentHealthPayload,
+  createMultiAgentRouter,
+  type ResolvedCallerIdentity,
+} from './server/multiAgent/index.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -284,8 +290,8 @@ async function startServer() {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
         res.setHeader('Access-Control-Max-Age', '600');
       } else {
         res.status(403).json({
@@ -304,15 +310,99 @@ async function startServer() {
     next();
   });
 
-  app.get('/api/ai/health', (_req, res) => {
-    const configured = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const multiAgentOrchestrator = new MultiAgentOrchestrator();
+
+  function hashSessionId(sid: string): string {
+    return crypto.createHash('sha256').update(sid).digest('hex').slice(0, 24);
+  }
+
+  function resolveMultiAgentCaller(req: express.Request): ResolvedCallerIdentity | null {
+    const authHeader = req.headers.authorization;
+    const bearerSid =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : undefined;
+    if (bearerSid && isValidHex64Token(bearerSid)) {
+      const gh = getGitHubSession(bearerSid);
+      if (gh) {
+        return {
+          ownerId: `gh:${gh.user.id}`,
+          userId: `human:gh:${gh.user.login}`,
+          authSource: 'github_oauth',
+        };
+      }
+      const hashed = hashSessionId(bearerSid);
+      return {
+        ownerId: `sess:${hashed}`,
+        userId: `human:sess:${hashed.slice(0, 12)}`,
+        authSource: 'session_bearer',
+      };
+    }
+
+    const cookieSid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    if (typeof cookieSid === 'string' && isValidHex64Token(cookieSid)) {
+      const gh = getGitHubSession(cookieSid);
+      if (gh) {
+        return {
+          ownerId: `gh:${gh.user.id}`,
+          userId: `human:gh:${gh.user.login}`,
+          authSource: 'github_oauth',
+        };
+      }
+      const hashed = hashSessionId(cookieSid);
+      return {
+        ownerId: `sess:${hashed}`,
+        userId: `human:sess:${hashed.slice(0, 12)}`,
+        authSource: 'session_cookie',
+      };
+    }
+    return null;
+  }
+
+  function issueMultiAgentSession(
+    _req: express.Request,
+    res: express.Response,
+    opts: { isNative: boolean },
+  ): { identity: ResolvedCallerIdentity; sessionToken?: string } {
+    const sid = crypto.randomBytes(32).toString('hex');
+    const hashed = hashSessionId(sid);
+    res.cookie(SESSION_COOKIE_NAME, sid, {
+      ...baseCookieOptions,
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
+    return {
+      identity: {
+        ownerId: `sess:${hashed}`,
+        userId: `human:sess:${hashed.slice(0, 12)}`,
+        authSource: opts.isNative ? 'session_bearer' : 'session_cookie',
+      },
+      ...(opts.isNative ? { sessionToken: sid } : {}),
+    };
+  }
+
+  app.get('/api/ai/health', (req, res) => {
+    const multiAgent = buildMultiAgentHealthPayload(multiAgentOrchestrator);
+    const configured = Boolean(process.env.GEMINI_API_KEY?.trim()) || multiAgent.anyAvailable;
+    const hasSession = resolveMultiAgentCaller(req) !== null;
     res.json({
       ok: true,
       configured,
       model: REA_AI_MODEL,
       toolCount: REA_AGENT_TOOL_DECLARATIONS.length,
+      multiAgent: { ...multiAgent, hasSession },
     });
   });
+
+  app.use(
+    '/api/ai',
+    createMultiAgentRouter({
+      orchestrator: multiAgentOrchestrator,
+      resolveCaller: resolveMultiAgentCaller,
+      issueSession: issueMultiAgentSession,
+      isTrustedOrigin: isTrustedMutationOrigin,
+      rateLimitPerMin,
+    }),
+  );
 
   app.post('/api/ai/step', async (req, res) => {
     const now = Date.now();

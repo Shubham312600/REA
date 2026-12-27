@@ -27,12 +27,14 @@ import {
   Square,
   Trash2,
   Upload,
+  Users,
   Wrench,
   X,
   XCircle,
 } from 'lucide-react';
 import { formatTimestamp } from '../core/format';
 import { SafeMarkdownView } from '../components/SafeMarkdownView';
+import { MultiAgentControlRoom } from '../components/ai/MultiAgentControlRoom';
 import {
   REA_AI_MODEL,
   REA_AI_THINKING_LEVELS,
@@ -73,6 +75,11 @@ import {
   compactStepsForRateLimit,
   splitLongTextIntoChunks,
 } from '../features/ai/reaAgentMemory';
+import {
+  decideChatAutoScroll,
+  isNearBottom,
+  type ChatScrollReason,
+} from '../features/ai/chatScrollPolicy';
 import { useAppState } from '../state/AppStateContext';
 
 const STARTER_PROMPTS = [
@@ -262,6 +269,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     () => initialSession?.thinkingLevel ?? 'medium',
   );
   const [requireEditApproval, setRequireEditApproval] = useState(true);
+  const [viewMode, setViewMode] = useState<'chat' | 'team'>('chat');
   const [isRunning, setIsRunning] = useState(false);
   const [health, setHealth] = useState<AiHealthStatus | null>(null);
   const [pendingApproval, setPendingApproval] = useState<PendingEditApproval | null>(null);
@@ -330,8 +338,40 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
       : '',
   );
   const abortRef = useRef<AbortController | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const shouldFollowRef = useRef(true);
+  const scrollReasonRef = useRef<ChatScrollReason>('session_switch');
+  const touchStartYRef = useRef<number | null>(null);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+
+  const scrollContainerToBottom = (behavior: 'auto' | 'smooth') => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  };
+
+  const handleConversationScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const nearBottom = isNearBottom({
+      scrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+    });
+    shouldFollowRef.current = nearBottom;
+    if (nearBottom) {
+      setShowJumpToLatest(false);
+    }
+  };
+
+  const handleJumpToLatest = () => {
+    shouldFollowRef.current = true;
+    scrollReasonRef.current = 'manual_jump';
+    setShowJumpToLatest(false);
+    scrollContainerToBottom('smooth');
+  };
 
   const filteredSessions = useMemo(
     () => filterAiChatSessions(sessions, historyQuery),
@@ -378,6 +418,9 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     setActiveSessionCreatedAt(target.createdAtEpochMs);
     setActiveSessionTitle(target.title);
     setActiveSessionProject(targetProject);
+    scrollReasonRef.current = 'session_switch';
+    shouldFollowRef.current = true;
+    setShowJumpToLatest(false);
     setMessages(target.messages);
     setThinkingLevel(target.thinkingLevel);
     priorStepsRef.current = target.priorSteps ?? [];
@@ -484,7 +527,40 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   ]);
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    if (messages.length === 0) {
+      setShowJumpToLatest(false);
+      shouldFollowRef.current = true;
+      scrollReasonRef.current = 'assistant_update';
+      return;
+    }
+    const el = scrollContainerRef.current;
+    const nearBottom = el
+      ? isNearBottom({
+          scrollTop: el.scrollTop,
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+        })
+      : true;
+    const reason: ChatScrollReason =
+      scrollReasonRef.current === 'session_switch' || scrollReasonRef.current === 'user_sent'
+        ? scrollReasonRef.current
+        : pendingApproval
+          ? 'approval_prompt'
+          : 'assistant_update';
+    scrollReasonRef.current = 'assistant_update';
+
+    const decision = decideChatAutoScroll({
+      userScrolledUp: !shouldFollowRef.current,
+      // When the user was already following at bottom before new content increased scrollHeight,
+      // keep following instead of treating the newly added content height as a manual scroll-up.
+      isNearBottom: shouldFollowRef.current || nearBottom,
+      reason,
+    });
+    shouldFollowRef.current = decision.nextShouldFollow;
+    setShowJumpToLatest(decision.showJumpButton);
+    if (decision.shouldScroll) {
+      scrollContainerToBottom(decision.behavior);
+    }
   }, [messages, pendingApproval]);
 
   useEffect(() => {
@@ -563,6 +639,9 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     setActiveSessionCreatedAt(session.createdAtEpochMs);
     setActiveSessionTitle(session.title);
     setActiveSessionProject(targetProject);
+    scrollReasonRef.current = 'session_switch';
+    shouldFollowRef.current = true;
+    setShowJumpToLatest(false);
     setMessages(session.messages);
     setThinkingLevel(session.thinkingLevel);
     priorStepsRef.current = session.priorSteps ?? [];
@@ -863,6 +942,11 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
       timestampEpochMs: Date.now(),
     };
 
+    // Re-engage auto-follow when the user sends a fresh prompt
+    scrollReasonRef.current = 'user_sent';
+    shouldFollowRef.current = true;
+    setShowJumpToLatest(false);
+
     // Clear stale continue flags on older messages once user starts a fresh message
     setMessages((prev) => [
       ...prev.map((m) => (m.canContinue ? { ...m, canContinue: false } : m)),
@@ -1064,7 +1148,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
           </select>
         </label>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-start">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-start">
           <label className="flex items-center gap-1.5 shrink-0">
             <Cpu className="h-3.5 w-3.5 text-ink-secondary" />
             <select
@@ -1094,11 +1178,90 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
             <ShieldCheck className="h-3.5 w-3.5" />
             {requireEditApproval ? 'Approve Edits' : 'Auto-Apply'}
           </button>
+
+          <div
+            role="tablist"
+            aria-label="AI workspace mode"
+            className="inline-flex items-center rounded-lg border border-outline-variant bg-surface p-0.5 shrink-0"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'chat'}
+              onClick={() => setViewMode('chat')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                viewMode === 'chat'
+                  ? 'bg-primary text-on-primary'
+                  : 'text-ink-secondary hover:text-ink-primary'
+              }`}
+            >
+              <MessageSquare className="h-3 w-3" /> Chat
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'team'}
+              onClick={() => setViewMode('team')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                viewMode === 'team'
+                  ? 'bg-primary text-on-primary'
+                  : 'text-ink-secondary hover:text-ink-primary'
+              }`}
+            >
+              <Users className="h-3 w-3" /> Team
+            </button>
+          </div>
         </div>
       </div>
 
+      {viewMode === 'team' ? (
+        <MultiAgentControlRoom
+          selectedProjectId={selectedProjectId}
+          selectedProjectName={selectedProject?.name ?? null}
+          onShowSnackbar={showSnackbar}
+          toolContext={{
+            projects,
+            selectedProjectId,
+            activeProjectIdRef: { current: selectedProjectId },
+            logs,
+            jobs,
+            activity,
+            securityLimits: settings.securityLimits,
+            navigate,
+            selectProject,
+            upsertProject,
+            recordJob,
+            recordActivity,
+            appendLog,
+            showSnackbar,
+          }}
+        />
+      ) : (
+        <>
       {/* Conversation Area */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-3 flex flex-col gap-3 max-w-[900px] w-full mx-auto">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleConversationScroll}
+        onWheel={(e) => {
+          if (e.deltaY < 0) {
+            shouldFollowRef.current = false;
+          }
+        }}
+        onTouchStart={(e) => {
+          touchStartYRef.current = e.touches[0]?.clientY ?? null;
+        }}
+        onTouchMove={(e) => {
+          const startY = touchStartYRef.current;
+          const curY = e.touches[0]?.clientY;
+          if (startY !== null && curY !== undefined && curY > startY + 4) {
+            shouldFollowRef.current = false;
+          }
+        }}
+        onTouchEnd={() => {
+          touchStartYRef.current = null;
+        }}
+        className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-3 flex flex-col gap-3 max-w-[900px] w-full mx-auto"
+      >
         {health && (!health.ok || !health.configured) && (
           <div className="shrink-0 rounded-xl border border-caution/50 bg-caution-container px-3 py-2.5 flex flex-col gap-2 text-xs text-ink-primary">
             <div className="flex items-start gap-2">
@@ -1447,7 +1610,18 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
       </div>
 
       {/* Composer */}
-      <div className="shrink-0 border-t border-outline-variant bg-surface-low px-3 py-2.5">
+      <div className="shrink-0 relative border-t border-outline-variant bg-surface-low px-3 py-2.5">
+        {showJumpToLatest && messages.length > 0 && (
+          <button
+            type="button"
+            onClick={handleJumpToLatest}
+            aria-label="Jump to latest messages"
+            className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-20 inline-flex items-center gap-1.5 rounded-full border border-outline-variant bg-surface px-3 py-1.5 text-xs font-medium text-ink-primary shadow-md hover:bg-surface-container transition-colors"
+          >
+            <ChevronDown className="h-3.5 w-3.5 text-primary" />
+            <span>Jump to latest</span>
+          </button>
+        )}
         <div className="max-w-[900px] mx-auto flex flex-col gap-2">
           {attachedFile && (
             <div className="inline-flex items-center gap-1.5 self-start rounded-lg border border-primary/40 bg-primary-container px-2.5 py-1 text-[11px] text-on-primary-container">
@@ -1520,6 +1694,8 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
           </div>
         </div>
       </div>
+        </>
+      )}
 
       {/* Saved AI Chats History Drawer */}
       {historyOpen && (

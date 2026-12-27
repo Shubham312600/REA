@@ -1,18 +1,91 @@
-# REA v2.0.23 — One-Command AI Git Export & Checklist (Batch 3)
+# REA v2.0.37 — Multi-Agent Hardening, Docs & Final Verification Gate (Batch 14)
 
-Connects REA's expanded export bundle and multi-provider chunked bulk push directly to the built-in AI agent so one chat command extracts, decompiles, uploads across chunks to **GitHub**, **GitLab**, or **Bitbucket**, and outputs an exact exported-vs-skipped checklist.
+Completes the 14-batch multi-agent AI rollout with updated architecture and Render deployment docs, final parity and security-boundary gate tests, secret scanning, and full desktop/mobile browser verification.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.23`
-- **Version code:** `125`
-- **Release tag:** `v2.0.23`
+- **App version:** `2.0.37`
+- **Version code:** `139`
+- **Release tag:** `v2.0.37`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.23
+## What's New in v2.0.37
+
+- **Architecture & Render Documentation (`docs/ARCHITECTURE.md`, `docs/RENDER_BACKEND_DEPLOY.md`):** Documents the 5 core agents, 40-tool hybrid server/IndexedDB bridge, optional per-agent keys, unlimited multi-hour resumable runs (`maxRunDurationMs: null`), live per-agent Time Tracker, REST routes, and PostgreSQL migration (`001_multi_agent.sql`).
+- **Final Verification Gate (`src/engines/multiAgentFinalGate.test.ts`):** Locks in the 5-agent invariant (no standalone Security Agent), unlimited default duration, empty `.env.example` role key placeholders, idempotent SQL migration requirements, client secret/storage hygiene, and `NO-GO` checklist status.
+
+### Previous (v2.0.36)
+
+- **Multi-Agent Control Room (`src/components/ai/MultiAgentControlRoom.tsx`):** Provides Auto/Single/Multi mode switching, Autonomy 0–3 selection, live-ticking per-agent and total Time Tracker (active, paused, and elapsed separated cleanly), single-use human Approve/Reject banners, Resume/Cancel/Delete controls, Retry on failed tasks, and honest unlimited-duration / in-memory store notices.
+- **View Models & AI Screen Integration (`controlRoomView.ts`, `AiScreen.tsx`):** Adds a clean Chat/Team tab toggle in the AI Controls Strip wired to the live workstation IndexedDB tool executor while leaving single-agent chat and scroll behavior untouched.
+
+### Previous (v2.0.35)
+
+- **Typed Multi-Agent Client (`src/features/ai/multiAgent/multiAgentClient.ts`):** Wraps every `/api/ai/runs` endpoint and `/api/ai/health` using the shared Render/local URL resolver, keeps bearer session tokens in memory only, and sends CSRF-safe headers on mutations.
+- **Local Tool Runner & Adaptive Auto-Resuming Poller:** Executes pending workstation/IndexedDB tool calls with secret redaction and one-time nonce verification, polls snapshots and events incrementally without hard run timeouts, and auto-resumes quota-paused runs once their checkpoint cooldown passes.
+
+### Previous (v2.0.34)
+
+- **Multi-Agent REST Router (`server/multiAgent/router.ts`):** Exposes `/api/ai/runs` creation, listing, snapshot, cascade delete, cursor-based event polling, tasks with live timing, messages, evidence, human-only single-use approve/reject, quota resume, cancel, task retry, and nonce-verified client tool dispatch/result endpoints.
+- **Session Isolation, CSRF Protection & Secret-Free Health (`server.ts`):** Binds runs to hashed session or GitHub OAuth owner identities, guards mutating routes with origin and cookie CSRF checks, preserves `POST /api/ai/step`, and reports 5-agent configuration status and `unlimitedRunDuration: true` without exposing keys.
+
+### Previous (v2.0.33)
+
+- **Deterministic Orchestrator (`server/multiAgent/orchestrator.ts`):** Coordinates all 5 core agents (`lead`, `developer`, `reviewer`, `research`, `testing`) across smart agent selection, DAG validation, bounded task scheduling, message bus, evidence store, hybrid tool broker, checkpointed pause/resume, and real per-agent/per-task time tracking.
+- **Review/Testing Loops & Truthful Final Gate:** Caps `REQUEST_CHANGES` revision loops by `maxReviewCycles`, enforces single-use human approvals and owner isolation, and finalizes runs as `PARTIAL` rather than `COMPLETED` whenever review remains unresolved or tests are `NOT_RUN`.
+
+### Previous (v2.0.32)
+
+- **Per-Agent & Per-Task Time Tracker (`src/features/ai/multiAgent/timeTracker.ts`):** Measures exact queue wait, active work time (excluding quota/approval pauses), paused duration, total elapsed time, per-agent averages, live running elapsed helpers, and human-friendly formatting (`ms`, `s`, `m s`, `h m s`).
+- **Multi-Hour Resumable Runner (`server/multiAgent/resumableRunner.ts`):** Saves sequential redacted checkpoints, pauses cleanly on quota/outage with `resumeAfterIso`, auto-resumes when ready, recovers active/paused runs across restarts, and stops stuck repeated-error loops — with no arbitrary wall-clock run cap.
+
+### Previous (v2.0.31)
+
+- **Per-Agent Gemini Adapter (`server/multiAgent/geminiAdapter.ts`):** Supports optional dedicated keys (`GEMINI_LEAD_API_KEY`, `GEMINI_DEVELOPER_API_KEY`, `GEMINI_REVIEWER_API_KEY`, `GEMINI_RESEARCH_API_KEY`, `GEMINI_TESTING_API_KEY`) with controlled fallback to `GEMINI_API_KEY`, secret-free status summaries, `store: false` calls, allowlist-filtered tool declarations, per-call network timeouts, one-retry transient handling (`502/503/504`), and `429` quota-pause classification with `retryAfterSeconds`.
+- **Smart Agent Selector (`src/features/ai/multiAgent/agentSelector.ts`):** Routes short simple lookups to Lead AI alone in `auto` mode and coordinates specialist teams (`developer`, `reviewer`, `research`, `testing`) for edits, audits, compatibility research, and testing.
+
+### Previous (v2.0.30)
+
+- **Central Tool Broker (`server/multiAgent/toolBroker.ts`):** Authorizes every tool call against run ownership, assigned agent identity, tool-call budgets, `evaluateToolPolicy`, and single-use digest-bound approvals.
+- **Hybrid Server/IndexedDB Bridge:** Runs the 9 Git proxy tools directly on the server and dispatches the 31 workstation/IndexedDB tools using cryptographic one-time nonces that block forged or replayed client results.
+
+### Previous (v2.0.29)
+
+- **Agent Message Bus (`server/multiAgent/messageBus.ts`):** Validates sender/recipient roles (no standalone Security Agent), run/task ownership, message types, payload sizes (32 KB), and per-run caps while redacting secrets and emitting `MESSAGE_SENT` audit events.
+- **Evidence Store (`server/multiAgent/evidenceStore.ts`):** Computes SHA-256 content hashes, redacts sensitive fields, bounds summaries to 8 KB UTF-8, links evidence IDs to task outputs, and supports hash lookups.
+- **Context Builder (`server/multiAgent/contextBuilder.ts`):** Assembles role-budgeted prompt context ordering raw artifact/revision/tool evidence ahead of peer prose summaries so Reviewer AI stays independent.
+
+### Previous (v2.0.28)
+
+- **Store Contract & In-Memory Fallback (`server/multiAgent/store/`):** Defines `MultiAgentStore` across runs, tasks, messages, evidence, approvals, events, and checkpoints with owner isolation, cascading delete, cursor-based event polling, resumable-run lookup, retention pruning (preserving active/paused multi-hour runs), deep secret redaction, and an honest `durable: false` notice until PostgreSQL is attached.
+- **PostgreSQL Migration (`001_multi_agent.sql`):** Idempotent schema for `ai_runs`, `ai_tasks`, `ai_messages`, `ai_evidence`, `ai_approvals`, `ai_agent_events`, and `ai_checkpoints` with `ON DELETE CASCADE`, `timing_json`, heartbeat lease columns (`lease_worker_id`, `lease_expires_at`), `arguments_digest`, and query indexes.
+
+### Previous (v2.0.27)
+
+- **State Machines (`src/features/ai/multiAgent/stateMachine.ts`):** Orchestrator-only run state transitions and guarded task transitions with immutable terminal states (`COMPLETED`, `PARTIAL`, `FAILED`, `CANCELLED`).
+- **DAG Plan Validator (`src/features/ai/multiAgent/planValidator.ts`):** 3-color cycle detection with exact cycle reporting, deterministic topological ordering, autonomy level verification, and read-only agent enforcement.
+- **Long-Run Scheduler (`src/features/ai/multiAgent/scheduler.ts`):** Priority/dependency scheduling with bounded concurrency, explicit Lead dependency waivers, heartbeat lease renewal & restart reclamation, stuck-loop detection, and `maxRunDurationMs: null` unlimited runtime evaluation.
+
+### Previous (v2.0.26)
+
+- **Deterministic Tool Policy (`src/features/ai/multiAgent/toolPolicy.ts`):** Evaluates all 40 tools by registered core agent identity (no standalone Security Agent), role allowlist, autonomy levels 0–3, task read-only flags, project scope, and strict working-copy path/format checks (blocking traversal, `.git/`, `META-INF/`, `.dex`, `resources.arsc`, `.so`, `.apk`, and read-only `JAVA_LIKE` formats).
+- **Single-Use Approval Service (`src/features/ai/multiAgent/approvalService.ts`):** Binds approvals to canonical SHA-256 `(toolName, arguments)` digests via Web Crypto, redacts secrets from displayed arguments and summaries, expires stale requests, rejects agent self-approval, and consumes each approval after one use so permissions never carry over.
+
+### Previous (v2.0.25)
+
+- **5-Agent Core Registry (`src/features/ai/multiAgent/agentRegistry.ts`):** Registers `lead`, `developer`, `reviewer`, `research`, and `testing` (no standalone Security Agent — deterministic checks stay in server policy code) with distinct instructions, key env references, thinking levels, and strict allowlists covering all 40 live REA tools (31 client IndexedDB + 9 server Git proxy).
+- **Runtime Schemas & Validation (`src/features/ai/multiAgent/schemas.ts`):** Pure validators for Lead plans, Review decisions, Research references (HTTP/HTTPS only), truthful Test results (`PASSED` requires concrete evidence), Agent messages (cross-run & 32 KB bounds), and Run creation requests.
+- **Unlimited Run Budget & Timing Types (`types.ts`):** Defaults `maxRunDurationMs` to `null` (no hard wall-clock run limit) while preserving per-call network timeouts and heartbeat leases, and defines per-task, per-agent, and per-run timing structures.
+
+### Previous (v2.0.24)
+
+- **Free-Scroll AI Chat (`src/features/ai/chatScrollPolicy.ts`, `src/screens/AiScreen.tsx`):** Replaces unconditional smooth `scrollIntoView` with a user-respecting sticky-follow policy. Scrolling up via mouse wheel, scrollbar, or touch immediately pauses auto-follow so streaming responses and approval cards never pull the page downward.
+- **Jump to Latest Button (`AiScreen.tsx`):** Adds a floating **Jump to latest** button above the composer whenever you are scrolled above the bottom during new updates; sending a message, switching chats, or clicking the button smoothly resumes following.
+
+### Previous (v2.0.23)
 
 - **One-Command AI Bulk Export (`git_export_project_to_repo`, 40th AI tool):** Automatically runs extraction and decompilation on demand, collects `res/` XML layouts, redacted text assets/configs, native `.so` ELF reports, SQLite schema/preview reports, APK analysis summaries, saved edits, and verification CI checks, uploads everything across bounded chunks via **GitHub**, **GitLab**, or **Bitbucket**, and returns an honest exported-vs-skipped checklist (also supports `dryRun: true`).
 - **Shared Checklist Report (`githubExportBuilder.ts`, `ProjectGitHubSyncCard.tsx`):** Adds a shared Markdown checklist formatter for the AI agent and a matching collapsible **Export Checklist** preview inside the GitHub Sync card.

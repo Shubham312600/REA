@@ -1,6 +1,6 @@
 # Architecture — REA / APK Inspector Studio
 
-> **Truthfulness Notice:** This document reflects the live repository architecture (**`2.0.23`**, **`versionCode: 125`**). Browser-side static analysis, Decompiler, Explorer, Call Graph, Code Editor, Reconstructed Preview, Testing Lab, and Local Execution TypeScript domain/UI/tests run and pass in-container. **All 8 Kotlin Capacitor plugins, 3 native services, Shizuku Maven dependency resolution (`13.1.5`), and physical Android 12–16 device acceptance tests remain pending CI compilation and real-hardware execution.** Legacy remote emulator hosting (`server/emulator/`, Redroid/QEMU/Docker) was **retired in Batch 18**.
+> **Truthfulness Notice:** This document reflects the live repository architecture (**`2.0.37`**, **`versionCode: 139`**). Browser-side static analysis, Decompiler, Explorer, Call Graph, Code Editor, Reconstructed Preview, Testing Lab, and Local Execution TypeScript domain/UI/tests run and pass in-container. **All 8 Kotlin Capacitor plugins, 3 native services, Shizuku Maven dependency resolution (`13.1.5`), and physical Android 12–16 device acceptance tests remain pending CI compilation and real-hardware execution.** Legacy remote emulator hosting (`server/emulator/`, Redroid/QEMU/Docker) was **retired in Batch 18**.
 
 ## 1. Current Architecture Summary
 
@@ -86,10 +86,18 @@ All native files are reproducibly injected after `npx cap add android && npx cap
 - `MediaProjection` requires fresh per-session OS consent, runs as a foreground service with persistent notification, enforces `3 min` / `12 MB` frame / `50 MB` session / `10 fps` caps, and never uploads frames by default.
 - Zero `QUERY_ALL_PACKAGES`, `READ_LOGS`, or `MANAGE_EXTERNAL_STORAGE` in native Kotlin code; zero `eval`, `new Function`, `dangerouslySetInnerHTML`, or `document.write` in `src/`.
 
-## 5. Related Documentation
+## 5. Multi-Agent AI Orchestration (5 Core Agents)
+REA includes a server-orchestrated 5-agent team (**Lead AI**, **Developer AI**, **Reviewer AI**, **Research AI**, **Testing AI** — strictly no standalone Security Agent):
+
+- **Shared Domain (`src/features/ai/multiAgent/`):** Zod-free strict schemas, 5-agent registry aligned 1:1 with all **40 live tools** (31 `client_indexeddb` + 9 `server_git_proxy`), tool policy engine, digest-bound single-use human approvals, state machines, 3-color DAG cycle validator, bounded scheduler with heartbeat leases, smart `auto`/`single`/`multi` selector, real per-agent & per-task **Time Tracker** (`timeTracker.ts`), typed REST client + auto-resuming poller (`multiAgentClient.ts`), and Control Room view models (`controlRoomView.ts`).
+- **Server Runtime (`server/multiAgent/`):** Owner-isolated store contract (`memoryStore.ts` honest `durable: false` default + idempotent PostgreSQL migration `store/migrations/001_multi_agent.sql`), redacted message bus, SHA-256 evidence store, Reviewer-independent context builder, hybrid central tool broker with one-time nonces for IndexedDB calls, per-agent Gemini adapter (`geminiAdapter.ts`), multi-hour checkpointed resumable runner (`resumableRunner.ts`, **`maxRunDurationMs: null`** — no arbitrary wall-clock run cap), deterministic orchestrator (`orchestrator.ts`) with capped review/testing loops and truthful `COMPLETED` vs `PARTIAL` final gate, and owner-scoped REST router (`router.ts`) mounted alongside preserved `POST /api/ai/step`.
+- **UI Control Room (`src/components/ai/MultiAgentControlRoom.tsx`):** Integrated inside `AiScreen.tsx` via a `Chat` / `Team` tab toggle with live-ticking per-agent active/paused/elapsed durations, mode (`Auto`/`Single`/`Multi`) and Autonomy (`0–3`) selectors, single-use Approve/Reject banners, task/message/evidence/summary tabs, and Resume/Cancel/Delete/Retry controls.
+
+## 6. Related Documentation
 - `docs/LOCAL_ANDROID_EXECUTION_GUIDE.md` — Standard, Shizuku ADB, and Shizuku Root user workflow
 - `docs/SHIZUKU_INTEGRATION.md` — Maven pinning, lifecycle, UID mapping, and capability matrix
 - `docs/LOCAL_EXECUTION_SECURITY.md` — Consent gates, safe operation registry, Accessibility & MediaProjection bounds
+- `docs/RENDER_BACKEND_DEPLOY.md` — Render hosting, optional per-agent keys, and PostgreSQL durability notes
 - `docs/implementation/REA_LOCAL_EXECUTION_DELIVERY_REPORT.md` — Batch 0–18 delivery status and honest verification evidence
 - `docs/device-tests/LOCAL_EXECUTION_ANDROID_12_16_MATRIX.md` — Physical-device Android 12–16 & 12-scenario matrix
 - `docs/ANDROID_APK_BUILD_AND_SIGNING.md` — CI injection, signing, and release verification

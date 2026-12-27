@@ -1,0 +1,800 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  FileSearch,
+  ListChecks,
+  Loader2,
+  MessageSquare,
+  Play,
+  RotateCcw,
+  ShieldCheck,
+  Square,
+  Trash2,
+  Users,
+  XCircle,
+} from 'lucide-react';
+import { SafeMarkdownView } from '../SafeMarkdownView';
+import {
+  AGENT_MODE_OPTIONS,
+  AUTONOMY_OPTIONS,
+  MultiAgentApiClient,
+  computeLiveAgentCards,
+  computeLiveRunTimingTotals,
+  formatDuration,
+  formatRunStatusLabel,
+  getRunStatusTone,
+  getTaskStatusTone,
+  isTerminalRunStatus,
+  startMultiAgentPoller,
+  type AgentCredentialStatusClient,
+  type MultiAgentHealthInfo,
+  type MultiAgentPollerHandle,
+  type MultiAgentRunSnapshot,
+  type StatusTone,
+} from '../../features/ai/multiAgent';
+import type { AgentMode, AutonomyLevel, RunRecord } from '../../features/ai/multiAgent/types';
+import {
+  executeReaTool,
+  type ReaToolExecutionContext,
+} from '../../features/ai/reaToolExecutor';
+
+type DetailTab = 'tasks' | 'messages' | 'evidence' | 'summary';
+
+function toneBorderBg(tone: StatusTone): string {
+  switch (tone) {
+    case 'ready':
+      return 'border-ready/45 bg-ready-container/40 text-ink-primary';
+    case 'active':
+      return 'border-primary/45 bg-primary-container/35 text-ink-primary';
+    case 'caution':
+      return 'border-caution/50 bg-caution-container/50 text-ink-primary';
+    case 'error':
+      return 'border-error/45 bg-error-container/40 text-ink-primary';
+    default:
+      return 'border-outline-variant bg-surface text-ink-secondary';
+  }
+}
+
+function credentialLabel(status: AgentCredentialStatusClient | undefined): string {
+  if (!status) return 'Key unknown';
+  if (status.source === 'role_key') return 'Dedicated key';
+  if (status.source === 'shared_fallback') return 'Shared fallback';
+  return 'Key missing';
+}
+
+const TEAM_PRESETS = [
+  'Inspect the active APK manifest, permissions, and exported components with independent review.',
+  'Search decompiled code for HTTP endpoints and verify findings with available checks.',
+  'Plan Android 12–16 compatibility review for the active project.',
+];
+
+export interface MultiAgentControlRoomProps {
+  selectedProjectId: string | null;
+  selectedProjectName: string | null;
+  toolContext: ReaToolExecutionContext;
+  onShowSnackbar: (message: string) => void;
+}
+
+export function MultiAgentControlRoom({
+  selectedProjectId,
+  selectedProjectName,
+  toolContext,
+  onShowSnackbar,
+}: MultiAgentControlRoomProps) {
+  const clientRef = useRef<MultiAgentApiClient | null>(null);
+  if (!clientRef.current) {
+    clientRef.current = new MultiAgentApiClient();
+  }
+  const pollerRef = useRef<MultiAgentPollerHandle | null>(null);
+  const toolContextRef = useRef(toolContext);
+  toolContextRef.current = toolContext;
+
+  const [health, setHealth] = useState<MultiAgentHealthInfo | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [snapshot, setSnapshot] = useState<MultiAgentRunSnapshot | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [launching, setLaunching] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  const [agentMode, setAgentMode] = useState<AgentMode>('auto');
+  const [autonomyLevel, setAutonomyLevel] = useState<AutonomyLevel>(1);
+  const [goalInput, setGoalInput] = useState('');
+  const [activeTab, setActiveTab] = useState<DetailTab>('tasks');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const activeRun = snapshot?.run ?? null;
+  const runActive = Boolean(activeRun && !isTerminalRunStatus(activeRun.status));
+
+  // Tick every second while a run is active so per-agent durations run live
+  useEffect(() => {
+    if (!runActive) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [runActive]);
+
+  // Load secret-free multi-agent health and any existing caller runs
+  useEffect(() => {
+    const client = clientRef.current!;
+    let cancelled = false;
+    void (async () => {
+      let serverHasSession = false;
+      try {
+        const res = await client.fetchHealth();
+        if (!cancelled) {
+          setHealth(res.multiAgent);
+          setHealthError(null);
+          serverHasSession = Boolean(res.multiAgent?.hasSession);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setHealthError(err instanceof Error ? err.message : 'Unable to load multi-agent health.');
+        }
+      }
+      if (!serverHasSession && !client.getSessionToken()) return;
+      try {
+        const list = await client.listRuns(15);
+        if (!cancelled && list.runs.length > 0) {
+          setRuns(list.runs);
+          setActiveRunId((prev) => prev ?? list.runs[0]!.id);
+        }
+      } catch {
+        // Ignore transient run list errors on initial mount
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Poll the active run and drain nonce-verified local IndexedDB tool requests
+  useEffect(() => {
+    pollerRef.current?.stop();
+    pollerRef.current = null;
+    if (!activeRunId) return;
+
+    const client = clientRef.current!;
+    const handle = startMultiAgentPoller({
+      client,
+      runId: activeRunId,
+      autoResume: true,
+      toolRunner: async (toolName, args, signal) => {
+        const res = await executeReaTool(
+          { ...toolContextRef.current, signal },
+          toolName,
+          args,
+        );
+        return {
+          ok: res.ok,
+          summary: res.summary,
+          data: res.data,
+          sourceReference: res.mutated?.artifactPath ?? res.mutated?.projectId,
+        };
+      },
+      onSnapshot: (snap) => {
+        setSnapshot(snap);
+        setNowMs(Date.now());
+        setRuns((prev) => {
+          const exists = prev.some((r) => r.id === snap.run.id);
+          return exists
+            ? prev.map((r) => (r.id === snap.run.id ? snap.run : r))
+            : [snap.run, ...prev];
+        });
+      },
+      onError: (err) => {
+        setErrorBanner(err.message);
+      },
+      onTerminal: (snap) => {
+        setSnapshot(snap);
+        setNowMs(Date.now());
+        if (snap.run.finalSummary) {
+          setActiveTab('summary');
+        }
+      },
+    });
+    pollerRef.current = handle;
+
+    return () => {
+      handle.stop();
+    };
+  }, [activeRunId]);
+
+  const agentCards = useMemo(
+    () => computeLiveAgentCards(snapshot?.tasks ?? [], nowMs),
+    [snapshot?.tasks, nowMs],
+  );
+
+  const liveTotals = useMemo(
+    () => computeLiveRunTimingTotals(activeRun, snapshot?.tasks ?? [], nowMs),
+    [activeRun, snapshot?.tasks, nowMs],
+  );
+
+  const pendingApprovals = useMemo(
+    () => (snapshot?.approvals ?? []).filter((a) => a.status === 'PENDING'),
+    [snapshot?.approvals],
+  );
+
+  const credByAgent = useMemo(() => {
+    const map = new Map<string, AgentCredentialStatusClient>();
+    for (const a of health?.agents ?? []) {
+      map.set(a.agentId, a);
+    }
+    return map;
+  }, [health?.agents]);
+
+  const handleLaunch = async (promptOverride?: string) => {
+    const prompt = (promptOverride ?? goalInput).trim();
+    if (!prompt || launching) return;
+    setLaunching(true);
+    setErrorBanner(null);
+    try {
+      const client = clientRef.current!;
+      const created = await client.createRun({
+        input: prompt,
+        projectId: selectedProjectId,
+        agentMode,
+        autonomyLevel,
+        startImmediately: true,
+      });
+      setGoalInput('');
+      setRuns((prev) => [created.run, ...prev.filter((r) => r.id !== created.run.id)]);
+      setActiveRunId(created.run.id);
+      setActiveTab('tasks');
+      onShowSnackbar(`Started ${agentMode} run with ${created.selectedAgents.length} agent(s).`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to start team run.');
+    } finally {
+      setLaunching(false);
+    }
+  };
+
+  const handleApprove = async (approvalId: string, approve: boolean) => {
+    if (!activeRunId) return;
+    setBusyAction(approvalId);
+    setErrorBanner(null);
+    try {
+      const client = clientRef.current!;
+      if (approve) {
+        await client.approveAction(activeRunId, approvalId);
+        onShowSnackbar('Action approved.');
+      } else {
+        await client.rejectAction(activeRunId, approvalId);
+        onShowSnackbar('Action rejected.');
+      }
+      await pollerRef.current?.pollOnce();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Approval update failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResume = async () => {
+    if (!activeRunId) return;
+    setBusyAction('resume');
+    setErrorBanner(null);
+    try {
+      await clientRef.current!.resumeRun(activeRunId);
+      await pollerRef.current?.pollOnce();
+      onShowSnackbar('Run resumed.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to resume run.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!activeRunId) return;
+    setBusyAction('cancel');
+    setErrorBanner(null);
+    try {
+      await clientRef.current!.cancelRun(activeRunId);
+      await pollerRef.current?.pollOnce();
+      onShowSnackbar('Run cancelled.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to cancel run.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRetryTask = async (taskId: string) => {
+    if (!activeRunId) return;
+    setBusyAction(`retry:${taskId}`);
+    setErrorBanner(null);
+    try {
+      await clientRef.current!.retryTask(activeRunId, taskId, true);
+      await pollerRef.current?.pollOnce();
+      onShowSnackbar('Task queued for retry.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Task retry failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeleteRun = async () => {
+    if (!activeRunId) return;
+    setBusyAction('delete');
+    setErrorBanner(null);
+    try {
+      await clientRef.current!.deleteRun(activeRunId);
+      setRuns((prev) => {
+        const next = prev.filter((r) => r.id !== activeRunId);
+        setActiveRunId(next[0]?.id ?? null);
+        return next;
+      });
+      setSnapshot(null);
+      onShowSnackbar('Run deleted.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to delete run.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-3 flex flex-col gap-3 max-w-[900px] w-full mx-auto">
+      {/* Status & Store Durability Banner */}
+      {(healthError || (health && !health.anyAvailable)) && (
+        <div className="rounded-xl border border-caution/50 bg-caution-container px-3 py-2 flex items-start gap-2 text-xs text-ink-primary">
+          <AlertTriangle className="h-4 w-4 text-caution shrink-0 mt-0.5" />
+          <div className="min-w-0 flex-1">
+            {healthError ||
+              'Configure the server Gemini key (or dedicated per-agent keys) in Settings > Secrets or Render Environment Variables to execute team runs.'}
+          </div>
+        </div>
+      )}
+
+      {health && !health.store.durable && (
+        <div className="rounded-xl border border-outline-variant bg-surface-low px-3 py-2 flex items-start gap-2 text-[11px] text-ink-secondary">
+          <Clock className="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" />
+          <div className="min-w-0 flex-1">
+            <strong className="text-ink-primary">No hard run time limit.</strong> Runs pause on quota and auto-resume from checkpoints. Store mode:{' '}
+            <span className="font-mono-code text-ink-primary">in-memory (non-durable)</span> — attach PostgreSQL (<span className="font-mono-code">001_multi_agent.sql</span>) for restart-safe multi-hour persistence.
+          </div>
+        </div>
+      )}
+
+      {errorBanner && (
+        <div className="rounded-xl border border-error/50 bg-error-container/60 px-3 py-2 flex items-start gap-2 text-xs text-ink-primary">
+          <XCircle className="h-4 w-4 text-error shrink-0 mt-0.5" />
+          <div className="min-w-0 flex-1 break-words">{errorBanner}</div>
+          <button
+            type="button"
+            onClick={() => setErrorBanner(null)}
+            className="text-[11px] font-semibold text-ink-secondary hover:text-ink-primary shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Launch Panel */}
+      <section className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Users className="h-4 w-4 text-primary shrink-0" />
+            <h2 className="font-display text-sm font-bold text-ink-primary truncate">
+              Multi-Agent Control Room
+            </h2>
+          </div>
+          <span className="text-[11px] text-ink-secondary truncate">
+            {selectedProjectName ? `APK: ${selectedProjectName}` : 'No active APK selected'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <label className="flex flex-col gap-1 text-[11px] text-ink-secondary">
+            <span>Agent Mode</span>
+            <select
+              aria-label="Multi-agent mode"
+              value={agentMode}
+              onChange={(e) => setAgentMode(e.target.value as AgentMode)}
+              className="w-full rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-xs text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              {AGENT_MODE_OPTIONS.map((opt) => (
+                <option key={opt.mode} value={opt.mode}>
+                  {opt.mode === 'auto'
+                    ? 'Auto · Smart Select'
+                    : opt.mode === 'single'
+                      ? 'Single · Lead AI Only'
+                      : 'Multi · 5-Agent Team'}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-[11px] text-ink-secondary">
+            <span>Autonomy Level</span>
+            <select
+              aria-label="Autonomy level"
+              value={autonomyLevel}
+              onChange={(e) => setAutonomyLevel(Number(e.target.value) as AutonomyLevel)}
+              className="w-full rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-xs text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              {AUTONOMY_OPTIONS.map((opt) => (
+                <option key={opt.level} value={opt.level}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={goalInput}
+            onChange={(e) => setGoalInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleLaunch();
+              }
+            }}
+            placeholder="Describe a goal for the 5-agent team…"
+            aria-label="Team run goal"
+            className="flex-1 min-w-0 rounded-xl border border-outline-variant bg-surface px-3 py-2 text-xs sm:text-sm text-ink-primary placeholder:text-ink-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          />
+          <button
+            type="button"
+            onClick={() => void handleLaunch()}
+            disabled={!goalInput.trim() || launching}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-primary text-on-primary px-4 py-2 text-xs font-semibold hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
+          >
+            {launching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+            Start Run
+          </button>
+        </div>
+
+        {!activeRun && (
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
+            {TEAM_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setGoalInput(preset)}
+                className="text-left rounded-lg border border-outline-variant bg-surface px-2.5 py-1 text-[11px] text-ink-secondary hover:text-ink-primary hover:border-primary/40 transition-colors"
+              >
+                {preset.length > 52 ? `${preset.slice(0, 52)}…` : preset}
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Run Switcher & Controls Bar */}
+      {activeRun && (
+        <section className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold shrink-0 ${toneBorderBg(
+                  getRunStatusTone(activeRun.status),
+                )}`}
+              >
+                {formatRunStatusLabel(activeRun.status)}
+              </span>
+              {runs.length > 1 ? (
+                <select
+                  aria-label="Select run"
+                  value={activeRun.id}
+                  onChange={(e) => setActiveRunId(e.target.value)}
+                  className="rounded-lg border border-outline-variant bg-surface px-2 py-1 text-xs font-mono-code text-ink-primary min-w-0 max-w-[200px]"
+                >
+                  {runs.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.status} · {r.userRequest.slice(0, 28)}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-xs font-medium text-ink-primary truncate">
+                  {activeRun.userRequest}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {(activeRun.status === 'PAUSED' || activeRun.status === 'WAITING_FOR_APPROVAL') && (
+                <button
+                  type="button"
+                  onClick={() => void handleResume()}
+                  disabled={busyAction !== null}
+                  className="inline-flex items-center gap-1 rounded-lg bg-primary text-on-primary px-2.5 py-1 text-[11px] font-semibold hover:opacity-90 disabled:opacity-50"
+                >
+                  <Play className="h-3 w-3" /> Resume
+                </button>
+              )}
+              {!isTerminalRunStatus(activeRun.status) && (
+                <button
+                  type="button"
+                  onClick={() => void handleCancel()}
+                  disabled={busyAction !== null}
+                  className="inline-flex items-center gap-1 rounded-lg border border-error/45 bg-surface px-2.5 py-1 text-[11px] font-semibold text-error hover:bg-error-container/40 disabled:opacity-50"
+                >
+                  <Square className="h-3 w-3" /> Cancel
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleDeleteRun()}
+                disabled={busyAction !== null}
+                aria-label="Delete run"
+                className="inline-flex items-center justify-center rounded-lg border border-outline-variant bg-surface p-1.5 text-ink-secondary hover:text-error disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 text-[11px]">
+            <div className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5">
+              <div className="text-ink-secondary">Elapsed</div>
+              <div className="font-mono-code font-semibold text-ink-primary tabular-nums">
+                {liveTotals.formattedElapsed}
+              </div>
+            </div>
+            <div className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5">
+              <div className="text-ink-secondary">Active Work</div>
+              <div className="font-mono-code font-semibold text-primary tabular-nums">
+                {liveTotals.formattedActive}
+              </div>
+            </div>
+            <div className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5">
+              <div className="text-ink-secondary">Paused</div>
+              <div className="font-mono-code font-semibold text-ink-primary tabular-nums">
+                {liveTotals.formattedPaused}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Pending Single-Use Human Approvals */}
+      {pendingApprovals.length > 0 && (
+        <section className="rounded-xl border border-caution/60 bg-caution-container/50 p-3 flex flex-col gap-2">
+          <div className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
+            <ShieldCheck className="h-4 w-4 text-caution shrink-0" />
+            Pending Human Approval ({pendingApprovals.length})
+          </div>
+          {pendingApprovals.map((appr) => (
+            <div
+              key={appr.id}
+              className="rounded-lg border border-outline-variant bg-surface px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+            >
+              <div className="min-w-0">
+                <div className="font-medium text-ink-primary break-words">{appr.actionSummary}</div>
+                <div className="text-[11px] font-mono-code text-ink-secondary truncate">
+                  {appr.requestedByAgent} · {appr.toolName ?? appr.actionType}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleApprove(appr.id, true)}
+                  disabled={busyAction !== null}
+                  className="rounded-lg bg-primary text-on-primary px-3 py-1 text-[11px] font-semibold hover:opacity-90 disabled:opacity-50"
+                >
+                  Approve
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleApprove(appr.id, false)}
+                  disabled={busyAction !== null}
+                  className="rounded-lg border border-outline-variant bg-surface-low px-3 py-1 text-[11px] font-semibold text-ink-secondary hover:text-error disabled:opacity-50"
+                >
+                  Reject
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {/* 5-Agent Live Status & Time Tracker Grid */}
+      <section className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-secondary px-0.5">
+          <span className="font-semibold text-ink-primary uppercase tracking-wider text-[10px]">
+            Core Agent Team (5) · Live Time Tracker
+          </span>
+          <span className="font-mono-code shrink-0">No wall-clock cap</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          {agentCards.map((card) => {
+            const cred = credByAgent.get(card.agentId);
+            const tone: StatusTone =
+              card.status === 'running'
+                ? 'active'
+                : card.status === 'completed'
+                  ? 'ready'
+                  : card.status === 'failed'
+                    ? 'error'
+                    : card.status === 'queued'
+                      ? 'caution'
+                      : 'neutral';
+            return (
+              <div
+                key={card.agentId}
+                className="rounded-xl border border-outline-variant bg-surface-low p-2.5 flex flex-col gap-1.5 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-ink-primary truncate">
+                    {card.displayName}
+                  </span>
+                  <span
+                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium capitalize shrink-0 ${toneBorderBg(
+                      tone,
+                    )}`}
+                  >
+                    {card.status}
+                  </span>
+                </div>
+                <div className="text-[11px] text-ink-secondary line-clamp-1">
+                  {card.activeTaskTitle ?? card.roleSummary}
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] font-mono-code tabular-nums">
+                  <span className="text-ink-primary font-semibold">{card.formattedActive}</span>
+                  <span className="text-ink-secondary">
+                    {card.completedCount}/{card.taskCount} done
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[10px] text-ink-secondary">
+                  <span>{credentialLabel(cred)}</span>
+                  {card.pausedMs > 0 && (
+                    <span className="font-mono-code tabular-nums">
+                      paused {card.formattedPaused}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Run Detail Inspector Tabs */}
+      {snapshot && (
+        <section className="rounded-xl border border-outline-variant bg-surface-low overflow-hidden flex flex-col">
+          <div className="flex items-center border-b border-outline-variant bg-surface overflow-x-auto">
+            {(
+              [
+                { id: 'tasks', label: `Tasks (${snapshot.tasks.length})`, Icon: ListChecks },
+                { id: 'messages', label: `Messages (${snapshot.messages.length})`, Icon: MessageSquare },
+                { id: 'evidence', label: `Evidence (${snapshot.evidence.length})`, Icon: FileSearch },
+                { id: 'summary', label: 'Summary', Icon: CheckCircle2 },
+              ] as const
+            ).map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`px-3 py-2 text-xs font-medium flex items-center gap-1.5 border-b-2 whitespace-nowrap transition-colors ${
+                  activeTab === id
+                    ? 'border-primary text-primary bg-surface-low'
+                    : 'border-transparent text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="p-3 flex flex-col gap-2 text-xs">
+            {activeTab === 'tasks' &&
+              (snapshot.tasks.length === 0 ? (
+                <div className="text-ink-secondary py-2">No tasks scheduled yet.</div>
+              ) : (
+                snapshot.tasks.map((task) => (
+                  <div
+                    key={task.taskId}
+                    className="rounded-lg border border-outline-variant bg-surface px-3 py-2 flex flex-col gap-1"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-ink-primary break-words">{task.title}</div>
+                        <div className="text-[11px] font-mono-code text-ink-secondary">
+                          {task.assignedAgent} · active {formatDuration(task.timing.activeDurationMs)}
+                          {task.timing.pausedDurationMs > 0
+                            ? ` · paused ${formatDuration(task.timing.pausedDurationMs)}`
+                            : ''}
+                          {task.dependsOn.length > 0
+                            ? ` · waits on ${task.dependsOn.join(', ')}`
+                            : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${toneBorderBg(
+                            getTaskStatusTone(task.status),
+                          )}`}
+                        >
+                          {task.status}
+                        </span>
+                        {task.status === 'FAILED' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRetryTask(task.taskId)}
+                            disabled={busyAction !== null}
+                            className="inline-flex items-center gap-1 rounded-md border border-primary/40 px-2 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary-container/40"
+                          >
+                            <RotateCcw className="h-3 w-3" /> Retry
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {task.lastError && (
+                      <div className="text-[11px] text-error break-words">{task.lastError}</div>
+                    )}
+                  </div>
+                ))
+              ))}
+
+            {activeTab === 'messages' &&
+              (snapshot.messages.length === 0 ? (
+                <div className="text-ink-secondary py-2">No inter-agent messages recorded yet.</div>
+              ) : (
+                snapshot.messages.map((msg) => (
+                  <div
+                    key={msg.messageId}
+                    className="rounded-lg border border-outline-variant bg-surface px-3 py-2 flex flex-col gap-1"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono-code text-ink-secondary">
+                      <span>
+                        {msg.fromAgent} → {msg.toAgent}
+                      </span>
+                      <span>{msg.messageType}</span>
+                    </div>
+                    <div className="text-ink-primary break-words">
+                      {typeof msg.payload?.['summary'] === 'string'
+                        ? msg.payload['summary']
+                        : JSON.stringify(msg.payload)}
+                    </div>
+                  </div>
+                ))
+              ))}
+
+            {activeTab === 'evidence' &&
+              (snapshot.evidence.length === 0 ? (
+                <div className="text-ink-secondary py-2">No evidence recorded yet.</div>
+              ) : (
+                snapshot.evidence.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="rounded-lg border border-outline-variant bg-surface px-3 py-2 flex flex-col gap-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono-code text-ink-secondary">
+                      <span>
+                        {ev.agentId} · {ev.evidenceType}
+                        {ev.sourceTool ? ` · ${ev.sourceTool}` : ''}
+                      </span>
+                      <span>{ev.confidence}</span>
+                    </div>
+                    <div className="text-ink-primary break-words">{ev.summary}</div>
+                    <div className="text-[10px] font-mono-code text-ink-secondary truncate">
+                      sha256: {ev.contentHash.slice(0, 20)}…
+                    </div>
+                  </div>
+                ))
+              ))}
+
+            {activeTab === 'summary' &&
+              (activeRun?.finalSummary ? (
+                <SafeMarkdownView content={activeRun.finalSummary} />
+              ) : (
+                <div className="text-ink-secondary py-2">
+                  Run is still in progress. Final outcome and time tracker summary will appear once all tasks complete.
+                </div>
+              ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
