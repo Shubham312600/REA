@@ -51,6 +51,17 @@ import { evaluateRebuildPreflight } from '../../engines/rebuildPipelineEngine';
 import { evaluateStaticSecurityFindings, summarizeSecurityPosture } from '../../engines/securityPostureEngine';
 import { runTestingLabSuite } from '../../engines/testingLabEngine';
 import type { AppRoute } from '../../state/AppStateContext';
+import {
+  cloneGitRepository,
+  fetchGitStatus,
+  fetchProviderRepos,
+  listClonedGitFiles,
+  pullGitRepository,
+  pushClonedGitChanges,
+  readClonedGitFile,
+  writeClonedGitFile,
+  type GitProvider,
+} from '../git/gitClient';
 import { REA_EDITABLE_FORMATS, redactPotentialSecrets, truncateToolText } from './reaAgentTools';
 
 export interface ReaToolExecutionContext {
@@ -1857,6 +1868,155 @@ export async function executeReaTool(
             artifactId: asString(args.artifactId).trim() || undefined,
             route,
           },
+        };
+      }
+
+      case 'git_get_status': {
+        const status = await fetchGitStatus();
+        const connected = (['github', 'gitlab', 'bitbucket'] as GitProvider[]).filter(
+          (p) => status.providers[p]?.connected,
+        );
+        return {
+          ok: true,
+          summary: `Connected Git providers: ${connected.length ? connected.join(', ') : 'none'}. Cloned repos: ${status.clonedRepos.length}.`,
+          data: status,
+        };
+      }
+
+      case 'git_list_repos': {
+        const rawProvider = asString(args.provider).trim().toLowerCase();
+        if (rawProvider !== 'github' && rawProvider !== 'gitlab' && rawProvider !== 'bitbucket') {
+          return {
+            ok: false,
+            summary: 'Invalid Git provider.',
+            data: { error: 'Provider must be github, gitlab, or bitbucket.' },
+          };
+        }
+        const repos = await fetchProviderRepos(rawProvider);
+        return {
+          ok: true,
+          summary: `Listed ${repos.length} ${rawProvider} repositories.`,
+          data: { provider: rawProvider, total: repos.length, repos: repos.slice(0, 60) },
+        };
+      }
+
+      case 'git_clone_repo': {
+        const repoUrl = asString(args.repoUrl).trim() || undefined;
+        const rawProvider = asString(args.provider).trim().toLowerCase();
+        const provider: GitProvider | undefined =
+          rawProvider === 'github' || rawProvider === 'gitlab' || rawProvider === 'bitbucket'
+            ? rawProvider
+            : undefined;
+        const owner = asString(args.owner).trim() || undefined;
+        const repo = asString(args.repo).trim() || undefined;
+        const branch = asString(args.branch).trim() || undefined;
+        const maxFiles = args.maxFiles !== undefined ? asInt(args.maxFiles, 150, 1, 250) : undefined;
+        ctx.onToolProgress?.(`Cloning ${repoUrl ?? `${owner ?? ''}/${repo ?? ''}`}…`);
+        const res = await cloneGitRepository({ repoUrl, provider, owner, repo, branch, maxFiles });
+        ctx.recordActivity('AI Cloned Git Repository', `${res.repo.fullName} (${res.repo.branch}) — ${res.repo.fileCount} files.`);
+        return {
+          ok: true,
+          summary: `Cloned ${res.repo.fullName}@${res.repo.branch} (${res.repo.fileCount} files, HEAD ${res.repo.headCommitSha.slice(0, 7) || 'empty'}).`,
+          data: {
+            repo: res.repo,
+            files: res.files.slice(0, 120),
+            filesListTruncated: res.files.length > 120,
+          },
+        };
+      }
+
+      case 'git_pull_repo': {
+        const repoKey = asString(args.repoKey).trim();
+        if (!repoKey) {
+          return { ok: false, summary: 'Missing repoKey.', data: { error: 'Provide repoKey from git_clone_repo or git_get_status.' } };
+        }
+        ctx.onToolProgress?.(`Pulling latest changes for ${repoKey}…`);
+        const res = await pullGitRepository(repoKey);
+        ctx.recordActivity(
+          'AI Pulled Git Updates',
+          `${res.summary.fullName}@${res.summary.branch}: ${res.upToDate ? 'already up to date' : `+${res.added.length} ~${res.modified.length} -${res.removed.length} (${res.conflicts.length} conflicts)`}.`,
+        );
+        return {
+          ok: true,
+          summary: res.upToDate
+            ? `${res.summary.fullName}@${res.summary.branch} is already up to date.`
+            : `Pulled ${res.summary.fullName}@${res.summary.branch}: +${res.added.length} added, ~${res.modified.length} updated, -${res.removed.length} removed, ${res.conflicts.length} conflict(s).`,
+          data: res,
+        };
+      }
+
+      case 'git_list_cloned_files': {
+        const repoKey = asString(args.repoKey).trim();
+        if (!repoKey) {
+          return { ok: false, summary: 'Missing repoKey.', data: { error: 'Provide repoKey.' } };
+        }
+        const pathContains = asString(args.pathContains).trim() || undefined;
+        const res = await listClonedGitFiles(repoKey, pathContains);
+        return {
+          ok: true,
+          summary: `Listed ${res.files.length} file(s) in ${res.repo.fullName}.`,
+          data: {
+            repo: res.repo,
+            files: res.files.slice(0, 200),
+            deletedPaths: res.deletedPaths,
+          },
+        };
+      }
+
+      case 'git_read_cloned_file': {
+        const repoKey = asString(args.repoKey).trim();
+        const path = asString(args.path).trim();
+        if (!repoKey || !path) {
+          return { ok: false, summary: 'Missing repoKey or path.', data: { error: 'Provide both repoKey and path.' } };
+        }
+        const file = await readClonedGitFile(repoKey, path);
+        const sliced = sliceLines(file.content, asInt(args.startLine, 1, 1, 200000), asInt(args.maxLines, 250, 1, 500));
+        return {
+          ok: true,
+          summary: `Read ${file.path} (lines ${sliced.startLine}-${sliced.endLine}/${sliced.totalLines}).`,
+          data: {
+            repoKey: file.repoKey,
+            path: file.path,
+            dirty: file.dirty,
+            conflict: file.conflict,
+            ...sliced,
+          },
+        };
+      }
+
+      case 'git_write_cloned_file': {
+        const repoKey = asString(args.repoKey).trim();
+        const path = asString(args.path).trim();
+        const actionRaw = asString(args.action, 'upsert').trim().toLowerCase();
+        const action: 'upsert' | 'delete' = actionRaw === 'delete' ? 'delete' : 'upsert';
+        if (!repoKey || !path) {
+          return { ok: false, summary: 'Missing repoKey or path.', data: { error: 'Provide repoKey and path.' } };
+        }
+        const content = action === 'upsert' ? asString(args.content) : undefined;
+        const res = await writeClonedGitFile({ repoKey, path, content, action });
+        ctx.recordActivity('AI Staged Git File', `${action === 'delete' ? 'Deleted' : 'Updated'} ${path} in ${res.repo.fullName}.`);
+        return {
+          ok: true,
+          summary: action === 'delete'
+            ? `Staged deletion of ${path} in ${res.repo.fullName}.`
+            : `Staged update to ${path} in ${res.repo.fullName} (${res.repo.dirtyCount} dirty file(s)).`,
+          data: res,
+        };
+      }
+
+      case 'git_push_changes': {
+        const repoKey = asString(args.repoKey).trim();
+        const commitMessage = asString(args.commitMessage).trim();
+        if (!repoKey || !commitMessage) {
+          return { ok: false, summary: 'Missing repoKey or commitMessage.', data: { error: 'Provide repoKey and commitMessage.' } };
+        }
+        ctx.onToolProgress?.(`Pushing commit to ${repoKey}…`);
+        const res = await pushClonedGitChanges({ repoKey, commitMessage });
+        ctx.recordActivity('AI Pushed Git Commit', `${res.summary.fullName}@${res.summary.branch}: ${res.commitSha.slice(0, 7)}`);
+        return {
+          ok: true,
+          summary: `Pushed ${res.pushedFiles.length} updated and ${res.deletedFiles.length} deleted file(s) to ${res.summary.fullName}@${res.summary.branch} (${res.commitSha.slice(0, 7) || 'committed'}).`,
+          data: res,
         };
       }
 

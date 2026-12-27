@@ -43,6 +43,31 @@ import {
   sanitizeGithubFilePath,
   type GitHubPushFile,
 } from './server/githubService.ts';
+import {
+  GIT_PROVIDERS,
+  cloneRepository,
+  deleteGitProviderToken,
+  getGitProviderSession,
+  getWorkspaceFromSession,
+  isValidGitBranch,
+  isValidGitOwnerPath,
+  isValidGitProvider,
+  isValidGitRepo,
+  listProviderRepos,
+  listWorkspacesInSession,
+  parseGitRepoUrl,
+  pullRepository,
+  pushWorkspaceChanges,
+  redactGitError,
+  removeWorkspaceFromSession,
+  sanitizeGitFilePath,
+  saveGitProviderToken,
+  saveWorkspaceToSession,
+  summarizeWorkspace,
+  verifyGitProviderToken,
+  type GitProvider,
+  type GitProviderUser,
+} from './server/gitService.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -227,22 +252,31 @@ async function startServer() {
       : 30;
   const rateBuckets = new Map<string, number[]>();
 
+  function isSameOriginHeader(req: express.Request, origin: string): boolean {
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol).split(',')[0].trim();
+    try {
+      const parsedOrigin = new URL(origin);
+      return Boolean(
+        host &&
+        parsedOrigin.protocol === `${proto}:` &&
+        parsedOrigin.host === String(host).split(',')[0].trim(),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function isTrustedMutationOrigin(req: express.Request): boolean {
+    const origin = req.headers.origin;
+    if (typeof origin !== 'string' || origin.length === 0) return false;
+    return isAllowedRequestOrigin(origin, allowedOrigins) || isSameOriginHeader(req, origin);
+  }
+
   app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
     if (typeof origin === 'string' && origin.length > 0) {
-      const host = req.headers['x-forwarded-host'] || req.headers.host;
-      const proto = String(req.headers['x-forwarded-proto'] || req.protocol).split(',')[0].trim();
-      let isSameOrigin = false;
-      try {
-        const parsedOrigin = new URL(origin);
-        isSameOrigin = Boolean(
-          host &&
-          parsedOrigin.protocol === `${proto}:` &&
-          parsedOrigin.host === String(host).split(',')[0].trim(),
-        );
-      } catch {
-        isSameOrigin = false;
-      }
+      const isSameOrigin = isSameOriginHeader(req, origin);
 
       if (isSameOrigin || allowedOrigins.has(origin)) {
         res.setHeader('Access-Control-Allow-Origin', origin);
@@ -728,6 +762,481 @@ async function startServer() {
       const safeMsg = redactPotentialSecrets(err instanceof Error ? err.message : 'GitHub push failed.');
       res.status(500).json({ ok: false, code: 'GITHUB_PUSH_ERROR', message: safeMsg });
     }
+  });
+
+  // Multi-provider Git (GitHub, GitLab, Bitbucket) session, clone, pull, workspace & push routes
+  function resolveGitProviderAuth(
+    sid: string | undefined,
+    provider: GitProvider,
+  ): { token: string; user: GitProviderUser; source: 'git_session' | 'github_oauth' } | null {
+    const direct = getGitProviderSession(sid, provider);
+    if (direct) {
+      return { token: direct.token, user: direct.user, source: 'git_session' };
+    }
+    if (provider === 'github') {
+      const gh = getGitHubSession(sid);
+      if (gh) {
+        return { token: gh.accessToken, user: gh.user, source: 'github_oauth' };
+      }
+    }
+    return null;
+  }
+
+  function ensureGitSessionId(req: express.Request, res: express.Response): string {
+    const existing = extractSessionId(req);
+    if (existing && isValidHex64Token(existing)) {
+      return existing;
+    }
+    const sid = crypto.randomBytes(32).toString('hex');
+    res.cookie(SESSION_COOKIE_NAME, sid, {
+      ...baseCookieOptions,
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
+    return sid;
+  }
+
+  function resolveRepoTargetFromBody(body: {
+    repoKey?: unknown;
+    repoUrl?: unknown;
+    provider?: unknown;
+    owner?: unknown;
+    repo?: unknown;
+    branch?: unknown;
+  }): { provider: GitProvider; owner: string; repo: string; branch?: string } | { error: string } {
+    if (typeof body.repoUrl === 'string' && body.repoUrl.trim().length > 0) {
+      const parsed = parseGitRepoUrl(body.repoUrl);
+      if (!parsed) {
+        return {
+          error:
+            'Enter a valid HTTPS repository URL on github.com, gitlab.com, or bitbucket.org (no credentials or query parameters).',
+        };
+      }
+      const overrideBranch =
+        typeof body.branch === 'string' && body.branch.trim().length > 0
+          ? body.branch.trim()
+          : parsed.branch;
+      if (overrideBranch && !isValidGitBranch(overrideBranch)) {
+        return { error: 'Invalid branch name.' };
+      }
+      return {
+        provider: parsed.provider,
+        owner: parsed.owner,
+        repo: parsed.repo,
+        branch: overrideBranch,
+      };
+    }
+
+    if (!isValidGitProvider(body.provider)) {
+      return { error: 'Select a valid Git provider: github, gitlab, or bitbucket.' };
+    }
+    const owner = typeof body.owner === 'string' ? body.owner.trim() : '';
+    const repo = typeof body.repo === 'string' ? body.repo.trim().replace(/\.git$/i, '') : '';
+    if (!isValidGitOwnerPath(body.provider, owner) || !isValidGitRepo(repo)) {
+      return { error: 'Invalid repository owner/namespace or name.' };
+    }
+    const branch =
+      typeof body.branch === 'string' && body.branch.trim().length > 0
+        ? body.branch.trim()
+        : undefined;
+    if (branch && !isValidGitBranch(branch)) {
+      return { error: 'Invalid branch name.' };
+    }
+    return { provider: body.provider, owner, repo, branch };
+  }
+
+  app.get('/api/git/status', (req, res) => {
+    const sid = extractSessionId(req);
+    const providers = {} as Record<
+      GitProvider,
+      { connected: boolean; source: 'git_session' | 'github_oauth' | null; user: GitProviderUser | null }
+    >;
+    for (const provider of GIT_PROVIDERS) {
+      const auth = resolveGitProviderAuth(sid, provider);
+      providers[provider] = auth
+        ? { connected: true, source: auth.source, user: auth.user }
+        : { connected: false, source: null, user: null };
+    }
+    res.json({
+      ok: true,
+      providers,
+      clonedRepos: listWorkspacesInSession(sid),
+    });
+  });
+
+  app.post('/api/git/connect', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { provider?: unknown; token?: unknown; clientMode?: unknown };
+    if (!isValidGitProvider(body.provider)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROVIDER', message: 'Provider must be github, gitlab, or bitbucket.' });
+      return;
+    }
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    if (token.length < 6 || token.length > 512) {
+      res.status(400).json({ ok: false, code: 'INVALID_TOKEN', message: 'Provide a valid personal access token.' });
+      return;
+    }
+    try {
+      const user = await verifyGitProviderToken(body.provider, token);
+      const sid = ensureGitSessionId(req, res);
+      saveGitProviderToken(sid, body.provider, token, user);
+      res.json({
+        ok: true,
+        provider: body.provider,
+        user,
+        ...(body.clientMode === 'native' ? { sessionToken: sid } : {}),
+      });
+    } catch (err) {
+      res.status(401).json({
+        ok: false,
+        code: 'GIT_AUTH_FAILED',
+        message: redactGitError(err, `Failed to verify ${body.provider} access token.`),
+      });
+    }
+  });
+
+  app.post('/api/git/disconnect', (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { provider?: unknown };
+    if (!isValidGitProvider(body.provider)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROVIDER', message: 'Provider must be github, gitlab, or bitbucket.' });
+      return;
+    }
+    const sid = extractSessionId(req);
+    deleteGitProviderToken(sid, body.provider);
+    if (body.provider === 'github' && sid) {
+      deleteGitHubSession(sid);
+    }
+    res.json({ ok: true, provider: body.provider });
+  });
+
+  app.get('/api/git/repos', async (req, res) => {
+    const providerParam = req.query['provider'];
+    if (!isValidGitProvider(providerParam)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROVIDER', message: 'Specify provider=github, gitlab, or bitbucket.' });
+      return;
+    }
+    const sid = extractSessionId(req);
+    const auth = resolveGitProviderAuth(sid, providerParam);
+    if (!auth) {
+      res.status(401).json({
+        ok: false,
+        code: 'NOT_CONNECTED',
+        message: `Connect your ${providerParam} account first to list repositories.`,
+      });
+      return;
+    }
+    try {
+      const repos = await listProviderRepos(providerParam, auth.token);
+      res.json({ ok: true, provider: providerParam, repos });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'GIT_LIST_REPOS_ERROR',
+        message: redactGitError(err, `Failed to list ${providerParam} repositories.`),
+      });
+    }
+  });
+
+  app.post('/api/git/clone', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      repoUrl?: unknown;
+      provider?: unknown;
+      owner?: unknown;
+      repo?: unknown;
+      branch?: unknown;
+      maxFiles?: unknown;
+      clientMode?: unknown;
+    };
+    const target = resolveRepoTargetFromBody(body);
+    if ('error' in target) {
+      res.status(400).json({ ok: false, code: 'INVALID_REPO_TARGET', message: target.error });
+      return;
+    }
+    const sid = ensureGitSessionId(req, res);
+    const auth = resolveGitProviderAuth(sid, target.provider);
+    const maxFiles =
+      typeof body.maxFiles === 'number' && Number.isFinite(body.maxFiles)
+        ? Math.max(1, Math.min(250, Math.floor(body.maxFiles)))
+        : 150;
+
+    try {
+      const ws = await cloneRepository({
+        provider: target.provider,
+        owner: target.owner,
+        repo: target.repo,
+        branch: target.branch,
+        token: auth?.token,
+        maxFiles,
+      });
+      saveWorkspaceToSession(sid, ws);
+      const files = Array.from(ws.files.values()).map((f) => ({
+        path: f.path,
+        byteSize: f.byteSize,
+        dirty: f.dirty,
+        conflict: f.conflict,
+      }));
+      res.json({
+        ok: true,
+        repo: summarizeWorkspace(ws),
+        files,
+        ...(body.clientMode === 'native' ? { sessionToken: sid } : {}),
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        code: 'GIT_CLONE_ERROR',
+        message: redactGitError(err, 'Failed to clone repository.'),
+      });
+    }
+  });
+
+  app.post('/api/git/pull', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { repoKey?: unknown };
+    const repoKey = typeof body.repoKey === 'string' ? body.repoKey.trim() : '';
+    const sid = extractSessionId(req);
+    const ws = getWorkspaceFromSession(sid, repoKey);
+    if (!ws) {
+      res.status(404).json({
+        ok: false,
+        code: 'REPO_NOT_CLONED',
+        message: 'Repository is not cloned in your active session. Clone it first.',
+      });
+      return;
+    }
+    const auth = resolveGitProviderAuth(sid, ws.provider);
+    try {
+      const result = await pullRepository(ws, auth?.token);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        code: 'GIT_PULL_ERROR',
+        message: redactGitError(err, 'Failed to pull updates from remote.'),
+      });
+    }
+  });
+
+  app.get('/api/git/files', (req, res) => {
+    const repoKey = typeof req.query['repoKey'] === 'string' ? req.query['repoKey'].trim() : '';
+    const pathFilter =
+      typeof req.query['pathContains'] === 'string'
+        ? req.query['pathContains'].trim().toLowerCase()
+        : '';
+    const sid = extractSessionId(req);
+    const ws = getWorkspaceFromSession(sid, repoKey);
+    if (!ws) {
+      res.status(404).json({ ok: false, code: 'REPO_NOT_CLONED', message: 'Cloned repository not found.' });
+      return;
+    }
+    const files = Array.from(ws.files.values())
+      .filter((f) => (!pathFilter ? true : f.path.toLowerCase().includes(pathFilter)))
+      .sort((a, b) => a.path.localeCompare(b.path))
+      .map((f) => ({
+        path: f.path,
+        byteSize: f.byteSize,
+        dirty: f.dirty,
+        conflict: f.conflict,
+      }));
+    res.json({
+      ok: true,
+      repo: summarizeWorkspace(ws),
+      files,
+      deletedPaths: Array.from(ws.deletedPaths).sort(),
+    });
+  });
+
+  app.post('/api/git/file/read', (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { repoKey?: unknown; path?: unknown };
+    const repoKey = typeof body.repoKey === 'string' ? body.repoKey.trim() : '';
+    const safePath = sanitizeGitFilePath(body.path);
+    if (!safePath) {
+      res.status(400).json({ ok: false, code: 'INVALID_PATH', message: 'Invalid or unsafe file path.' });
+      return;
+    }
+    const sid = extractSessionId(req);
+    const ws = getWorkspaceFromSession(sid, repoKey);
+    if (!ws) {
+      res.status(404).json({ ok: false, code: 'REPO_NOT_CLONED', message: 'Cloned repository not found.' });
+      return;
+    }
+    const entry = ws.files.get(safePath);
+    if (!entry) {
+      res.status(404).json({ ok: false, code: 'FILE_NOT_FOUND', message: `File "${safePath}" not found in workspace.` });
+      return;
+    }
+    res.json({
+      ok: true,
+      repoKey: ws.repoKey,
+      path: entry.path,
+      content: entry.content,
+      byteSize: entry.byteSize,
+      dirty: entry.dirty,
+      conflict: entry.conflict,
+    });
+  });
+
+  app.post('/api/git/file/write', (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      repoKey?: unknown;
+      path?: unknown;
+      content?: unknown;
+      action?: unknown;
+    };
+    const repoKey = typeof body.repoKey === 'string' ? body.repoKey.trim() : '';
+    const safePath = sanitizeGitFilePath(body.path);
+    if (!safePath) {
+      res.status(400).json({ ok: false, code: 'INVALID_PATH', message: 'Invalid or unsafe file path.' });
+      return;
+    }
+    const sid = extractSessionId(req);
+    const ws = getWorkspaceFromSession(sid, repoKey);
+    if (!ws) {
+      res.status(404).json({ ok: false, code: 'REPO_NOT_CLONED', message: 'Cloned repository not found.' });
+      return;
+    }
+    if (body.action === 'delete') {
+      const existing = ws.files.get(safePath);
+      if (existing?.remoteSha) {
+        ws.deletedPaths.add(safePath);
+      }
+      ws.files.delete(safePath);
+      ws.totalBytes = Array.from(ws.files.values()).reduce((sum, f) => sum + f.byteSize, 0);
+      res.json({ ok: true, deleted: true, path: safePath, repo: summarizeWorkspace(ws) });
+      return;
+    }
+    if (typeof body.content !== 'string') {
+      res.status(400).json({ ok: false, code: 'INVALID_CONTENT', message: 'File content must be text.' });
+      return;
+    }
+    const byteSize = Buffer.byteLength(body.content, 'utf8');
+    if (byteSize > 512_000) {
+      res.status(400).json({ ok: false, code: 'FILE_TOO_LARGE', message: 'File exceeds the 512 KB text edit limit.' });
+      return;
+    }
+    const existing = ws.files.get(safePath);
+    if (!existing && ws.files.size >= 300) {
+      res.status(400).json({ ok: false, code: 'WORKSPACE_FILE_LIMIT', message: 'Workspace file limit reached (300 files).' });
+      return;
+    }
+    ws.files.set(safePath, {
+      path: safePath,
+      content: body.content,
+      byteSize,
+      remoteSha: existing?.remoteSha || '',
+      dirty: true,
+      conflict: false,
+    });
+    ws.deletedPaths.delete(safePath);
+    ws.totalBytes = Array.from(ws.files.values()).reduce((sum, f) => sum + f.byteSize, 0);
+    res.json({
+      ok: true,
+      path: safePath,
+      byteSize,
+      dirty: true,
+      repo: summarizeWorkspace(ws),
+    });
+  });
+
+  app.post('/api/git/push', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      repoKey?: unknown;
+      commitMessage?: unknown;
+      files?: unknown;
+    };
+    const repoKey = typeof body.repoKey === 'string' ? body.repoKey.trim() : '';
+    const sid = extractSessionId(req);
+    const ws = getWorkspaceFromSession(sid, repoKey);
+    if (!ws) {
+      res.status(404).json({ ok: false, code: 'REPO_NOT_CLONED', message: 'Cloned repository not found. Clone it first.' });
+      return;
+    }
+    const auth = resolveGitProviderAuth(sid, ws.provider);
+    if (!auth) {
+      res.status(401).json({
+        ok: false,
+        code: 'NOT_CONNECTED',
+        message: `Connect your ${ws.provider} account before pushing commits.`,
+      });
+      return;
+    }
+
+    let filesOverride: Array<{ path: string; content: string; action?: 'upsert' | 'delete' }> | undefined;
+    if (Array.isArray(body.files) && body.files.length > 0) {
+      filesOverride = [];
+      for (const item of body.files) {
+        if (typeof item !== 'object' || item === null) continue;
+        const entry = item as { path?: unknown; content?: unknown; action?: unknown };
+        const safePath = sanitizeGitFilePath(entry.path);
+        if (!safePath) {
+          res.status(400).json({ ok: false, code: 'INVALID_PATH', message: 'Unsafe file path rejected.' });
+          return;
+        }
+        if (entry.action === 'delete') {
+          filesOverride.push({ path: safePath, content: '', action: 'delete' });
+        } else if (typeof entry.content === 'string') {
+          filesOverride.push({ path: safePath, content: entry.content, action: 'upsert' });
+        }
+      }
+    }
+
+    const commitMessage =
+      typeof body.commitMessage === 'string' && body.commitMessage.trim().length > 0
+        ? body.commitMessage.trim()
+        : 'Update files from APK Inspector Studio (REA)';
+
+    try {
+      const result = await pushWorkspaceChanges({
+        workspace: ws,
+        token: auth.token,
+        commitMessage,
+        filesOverride,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        code: 'GIT_PUSH_ERROR',
+        message: redactGitError(err, 'Failed to push changes to remote.'),
+      });
+    }
+  });
+
+  app.post('/api/git/remove', (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { repoKey?: unknown };
+    const repoKey = typeof body.repoKey === 'string' ? body.repoKey.trim() : '';
+    const sid = extractSessionId(req);
+    const removed = removeWorkspaceFromSession(sid, repoKey);
+    res.json({ ok: true, removed });
   });
 
   // Catch-all for unknown /api routes so they return JSON instead of HTML

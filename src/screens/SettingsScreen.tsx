@@ -45,6 +45,7 @@ import {
 } from '../components/WorkstationUI';
 import { AdvancedAndroidAccessSection } from '../components/localExecution';
 import { GitHubAccountCard } from '../components/github/GitHubAccountCard';
+import { GitRepositoryManagerCard } from '../components/git/GitRepositoryManagerCard';
 
 const THEME_OPTIONS: {
   value: ThemeMode;
@@ -509,6 +510,12 @@ export function SettingsScreen() {
         <SectionHeader title="GitHub Integration" icon={<GitBranch className="h-4.5 w-4.5" />} />
         <div className="rounded-xl border border-outline-variant bg-surface-low p-4">
           <GitHubAccountCard onMessage={showSnackbar} />
+        </div>
+
+        {/* Multi-Provider Git Repositories */}
+        <SectionHeader title="Git Repositories" icon={<GitBranch className="h-4.5 w-4.5" />} />
+        <div className="rounded-xl border border-outline-variant bg-surface-low p-4">
+          <GitRepositoryManagerCard onMessage={showSnackbar} />
         </div>
 
         {/* Local Storage Usage */}

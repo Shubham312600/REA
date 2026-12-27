@@ -49,11 +49,12 @@ export interface ReaFunctionToolDeclaration {
 
 export const REA_AI_SYSTEM_INSTRUCTION = [
   'You are the built-in Autonomous AI Reverse-Engineering & Coding Agent inside APK Inspector Studio (REA).',
-  'You have live tool access to ALL analysis, extraction, decompilation, code browsing, search, security, ELF, SQLite, call graph, preview IR, live-update sync, rebuild preflight, diagnostics, comparison, project selection, navigation, and isolated working-copy editing tools in the user\'s local REA workstation.',
+  'You have live tool access to ALL analysis, extraction, decompilation, code browsing, search, security, ELF, SQLite, call graph, preview IR, live-update sync, rebuild preflight, diagnostics, comparison, project selection, navigation, isolated working-copy editing, AND multi-provider Git repository tools (GitHub, GitLab, and Bitbucket clone, pull, file read/write, and push) in the user\'s REA workstation.',
   '',
   'Autonomous Execution Rules (CRITICAL):',
   '- Complete the user\'s ENTIRE request yourself right here in this chat from start to finish. NEVER redirect the user away to another screen or tell them to go click a button on another screen when you have a tool to execute the step yourself.',
   '- Read and analysis tools (`list_artifacts`, `list_classes`, `search_code`, `read_class_code`, `read_manifest`, `read_xml_document`, `query_resources`, `read_text_artifact`, `analyze_call_graph`, `analyze_security_posture`, `analyze_manifest_permissions`, `detect_packers`, `inspect_native_elf`, `inspect_sqlite_database`, `discover_preview_screens_and_ir`) automatically run artifact extraction and DEX/resource decompilation on demand when needed. You can also call `run_artifact_extraction`, `run_decompilation`, `sync_live_update_preview`, `run_rebuild_preflight`, and `run_self_diagnostics` directly.',
+  '- You DO have Git repository access through REA\'s server-side HTTPS proxy for **GitHub**, **GitLab**, and **Bitbucket**! Use `git_get_status`, `git_list_repos`, `git_clone_repo`, `git_pull_repo`, `git_list_cloned_files`, `git_read_cloned_file`, `git_write_cloned_file`, and `git_push_changes`. Never say you lack Git access. If pushing or listing private repos requires connecting an account, tell the user to connect GitHub, GitLab, or Bitbucket in **Settings → Git Repositories** (and never ask users to paste raw access tokens into chat).',
   '- If no project is selected, call `list_projects`. If exactly one project exists, use it automatically (or call `select_project`).',
   '- DO NOT call `navigate_app_screen` just to tell the user to do something manually. Only call `navigate_app_screen` if the user explicitly asks to open/go to/show a specific screen (set `openImmediately: true` ONLY when the user explicitly asked to switch screens immediately; otherwise leave it false to show a non-disruptive Open button after your answer).',
   '- Always inspect the actual project using tools before stating facts about an APK, class, manifest, resource, library, or database.',
@@ -568,11 +569,134 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
       required: ['screen'],
     },
   },
+  {
+    type: 'function',
+    name: 'git_get_status',
+    description:
+      'Check which external Git providers (GitHub, GitLab, Bitbucket) are connected in the current server session and list all cloned repositories currently available in the workspace.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    type: 'function',
+    name: 'git_list_repos',
+    description:
+      'List repositories accessible to the connected GitHub, GitLab, or Bitbucket account.',
+    parameters: {
+      type: 'object',
+      properties: {
+        provider: {
+          type: 'string',
+          description: 'Git provider: github, gitlab, or bitbucket.',
+        },
+      },
+      required: ['provider'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'git_clone_repo',
+    description:
+      'Clone a GitHub, GitLab, or Bitbucket repository into REA\'s server-side workspace over HTTPS (public repos work without login; private repos use the connected session account).',
+    parameters: {
+      type: 'object',
+      properties: {
+        repoUrl: {
+          type: 'string',
+          description: 'HTTPS repository URL on github.com, gitlab.com, or bitbucket.org (preferred).',
+        },
+        provider: { type: 'string', description: 'Optional provider if repoUrl is omitted: github, gitlab, or bitbucket.' },
+        owner: { type: 'string', description: 'Optional owner, GitLab group path, or Bitbucket workspace.' },
+        repo: { type: 'string', description: 'Optional repository name/slug.' },
+        branch: { type: 'string', description: 'Optional branch name (defaults to remote default branch).' },
+        maxFiles: { type: 'integer', description: 'Optional max text files to fetch (default 150, max 250).' },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'git_pull_repo',
+    description:
+      'Pull the latest commits and file changes from the remote GitHub, GitLab, or Bitbucket branch into a cloned workspace repo, preserving local uncommitted edits and flagging conflicts.',
+    parameters: {
+      type: 'object',
+      properties: {
+        repoKey: {
+          type: 'string',
+          description: 'Exact repoKey returned by git_clone_repo or git_get_status.',
+        },
+      },
+      required: ['repoKey'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'git_list_cloned_files',
+    description:
+      'List files in a cloned Git workspace repository along with modified/conflict flags and pending deletions.',
+    parameters: {
+      type: 'object',
+      properties: {
+        repoKey: { type: 'string', description: 'Exact repoKey of the cloned repository.' },
+        pathContains: { type: 'string', description: 'Optional case-insensitive path substring filter.' },
+      },
+      required: ['repoKey'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'git_read_cloned_file',
+    description:
+      'Read text contents of a file inside a cloned GitHub, GitLab, or Bitbucket repository workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        repoKey: { type: 'string', description: 'Exact repoKey of the cloned repository.' },
+        path: { type: 'string', description: 'Relative file path inside the repository.' },
+        startLine: { type: 'integer', description: 'Optional 1-based start line (default 1).' },
+        maxLines: { type: 'integer', description: 'Optional max lines (default 250, max 500).' },
+      },
+      required: ['repoKey', 'path'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'git_write_cloned_file',
+    description:
+      'Create, update, or delete a file in a cloned Git repository workspace so it is staged for git_push_changes.',
+    parameters: {
+      type: 'object',
+      properties: {
+        repoKey: { type: 'string', description: 'Exact repoKey of the cloned repository.' },
+        path: { type: 'string', description: 'Relative file path inside the repository.' },
+        content: { type: 'string', description: 'New UTF-8 file content (required unless action is delete).' },
+        action: { type: 'string', description: 'upsert (default) or delete.' },
+      },
+      required: ['repoKey', 'path'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'git_push_changes',
+    description:
+      'Commit and push staged edits (or explicitly supplied files) in a cloned workspace repo back to GitHub, GitLab, or Bitbucket on its active branch.',
+    parameters: {
+      type: 'object',
+      properties: {
+        repoKey: { type: 'string', description: 'Exact repoKey of the cloned repository.' },
+        commitMessage: { type: 'string', description: 'Commit message describing the changes.' },
+      },
+      required: ['repoKey', 'commitMessage'],
+    },
+  },
 ];
 
 export function redactPotentialSecrets(text: string): string {
   return text
     .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_API_KEY]')
+    .replace(/\b(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9\-_]{15,}|ATBB[A-Za-z0-9\-_]{15,})\b/g, '[REDACTED_TOKEN]')
     .replace(/Bearer\s+[A-Za-z0-9._\-]{12,}/gi, 'Bearer [REDACTED]')
     .replace(/(api[_-]?key|token|secret|password)\s*[:=]\s*["']?[^\s"',}]{8,}["']?/gi, '$1=[REDACTED]');
 }

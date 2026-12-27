@@ -86,7 +86,7 @@ export function isTrustedOAuthOrigin(origin: string): boolean {
   return origin === window.location.origin || origin === getGitHubApiOrigin();
 }
 
-function getStoredNativeSessionToken(): string | null {
+export function getStoredNativeSessionToken(): string | null {
   if (typeof window === 'undefined' || !isCapacitorLocalOrigin()) return null;
   try {
     const raw = window.localStorage.getItem(NATIVE_SESSION_TOKEN_KEY);

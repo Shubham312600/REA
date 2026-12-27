@@ -1,18 +1,24 @@
-# REA v2.0.19 — Native Android GitHub OAuth Deep-Link Return
+# REA v2.0.20 — Multi-Provider Git (GitHub, GitLab & Bitbucket) Clone, Pull & Push
 
-Completes the GitHub OAuth loop inside the installed Android APK by returning from Chrome straight back into the app via a PKCE-verified deep link (`apkinspector://oauth/callback`) and an opaque Bearer session token.
+Adds server-side HTTPS Git integration for **GitHub**, **GitLab**, and **Bitbucket** so both users and the built-in AI agent can clone repositories, pull remote updates, read/edit files in an isolated session workspace, and push commits back without external CLI access or storing tokens in the browser.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.19`
-- **Version code:** `121`
-- **Release tag:** `v2.0.19`
+- **App version:** `2.0.20`
+- **Version code:** `122`
+- **Release tag:** `v2.0.20`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.19
+## What's New in v2.0.20
+
+- **Multi-Provider Git Backend (`server/gitService.ts`, `server.ts`):** Adds pure-HTTPS REST API routes (`/api/git/status`, `/connect`, `/disconnect`, `/repos`, `/clone`, `/pull`, `/files`, `/file/read`, `/file/write`, `/push`, `/remove`) for **GitHub**, **GitLab** (including nested groups), and **Bitbucket** with strict host allowlisting, no shell spawning, path traversal and `.git` write blocking, origin checks on mutations, secret redaction, and conflict-preserving pulls.
+- **Built-in AI Agent Git Tools (`src/features/ai/reaAgentTools.ts`, `src/features/ai/reaToolExecutor.ts`, `src/features/git/gitClient.ts`):** Registers 8 new live tools (`git_get_status`, `git_list_repos`, `git_clone_repo`, `git_pull_repo`, `git_list_cloned_files`, `git_read_cloned_file`, `git_write_cloned_file`, `git_push_changes`) so the AI agent can clone, pull, edit, and push code directly from chat.
+- **Git Repositories Workspace Card (`src/components/git/GitRepositoryManagerCard.tsx`, `src/screens/SettingsScreen.tsx`):** Adds **Settings → Git Repositories** to connect GitHub, GitLab, or Bitbucket in server memory (or automatically reuse your GitHub OAuth session), clone public or private repos by HTTPS URL, pull updates, edit/stage files, and push commits with a custom message.
+
+### Previous (v2.0.19)
 
 - **Android Deep-Link OAuth Return (`server/oauthHelpers.ts`, `server.ts`, `scripts/inject-android-plugins.mjs`):** Adds PKCE-bound (`S256`) Android OAuth states, short-lived single-use handoff codes (2-min TTL), a deep-link callback page redirecting to `apkinspector://oauth/callback` (with an **Open APK Inspector Studio** button fallback), an `<intent-filter>` and `MainActivity` handler in the Android injector, and Bearer opaque session token auth (`Authorization: Bearer ...`) so Android WebView does not depend on third-party cookies.
 - **Seamless App Resume (`githubClient.ts`, `App.tsx`, `GitHubAccountCard.tsx`):** Exchanges the one-time handoff code even on cold start, verifies the saved PKCE verifier, guards against duplicate exchanges, refreshes GitHub status automatically on return, and keeps web browser popup OAuth completely unchanged.
