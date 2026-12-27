@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag matching v<package.json version> (e.g., v2.0.11)'
+        description: 'Release tag matching v<package.json version> (e.g., v2.0.12)'
         type: string
         required: true
       confirm_public_release:
@@ -49,6 +49,23 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+
+      - name: Setup Gradle cache and Maven Central mirror
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          add-job-summary: false
+
+      - name: Configure Gradle mirror and HTTP retries
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cp scripts/gradle-maven-mirror.init.gradle "$HOME/.gradle/init.d/maven-central-mirror.gradle"
+          cat >> "$HOME/.gradle/gradle.properties" <<'EOF'
+          org.gradle.internal.http.connectionTimeout=60000
+          org.gradle.internal.http.socketTimeout=60000
+          org.gradle.internal.http.retry.maxRetries=5
+          org.gradle.internal.http.retry.backoffMs=2000
+          EOF
 
       - name: Validate release policy and signing-material hygiene
         shell: bash
@@ -101,7 +118,18 @@ jobs:
         shell: bash
         run: |
           chmod +x ./gradlew
-          DEPS_OUT="$(./gradlew --no-daemon :app:dependencies --configuration debugRuntimeClasspath)"
+          DEPS_OUT=""
+          for attempt in 1 2 3; do
+            if DEPS_OUT="$(./gradlew --no-daemon :app:dependencies --configuration debugRuntimeClasspath)"; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              echo "ERROR: Gradle dependency resolution failed after 3 attempts."
+              exit 1
+            fi
+            echo "Transient Gradle failure on attempt $attempt — retrying in $((attempt * 15))s..."
+            sleep $((attempt * 15))
+          done
           printf '%s\n' "$DEPS_OUT" | grep -E "dev\.rikka\.shizuku:api"
           printf '%s\n' "$DEPS_OUT" | grep -E "dev\.rikka\.shizuku:provider"
 
@@ -109,7 +137,17 @@ jobs:
         working-directory: android
         shell: bash
         run: |
-          ./gradlew --no-daemon assembleDebug
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon assembleDebug; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              echo "ERROR: assembleDebug failed after 3 attempts."
+              exit 1
+            fi
+            echo "Transient Gradle failure on attempt $attempt — retrying in $((attempt * 15))s..."
+            sleep $((attempt * 15))
+          done
           DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$DEBUG_APK"
           mkdir -p ../debug-assets
@@ -159,6 +197,23 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Setup Gradle cache and Maven Central mirror
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          add-job-summary: false
+
+      - name: Configure Gradle mirror and HTTP retries
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cp scripts/gradle-maven-mirror.init.gradle "$HOME/.gradle/init.d/maven-central-mirror.gradle"
+          cat >> "$HOME/.gradle/gradle.properties" <<'EOF'
+          org.gradle.internal.http.connectionTimeout=60000
+          org.gradle.internal.http.socketTimeout=60000
+          org.gradle.internal.http.retry.maxRetries=5
+          org.gradle.internal.http.retry.backoffMs=2000
+          EOF
+
       - name: Validate release tag, version parity, and signing-material hygiene
         id: policy
         shell: bash
@@ -205,7 +260,18 @@ jobs:
         shell: bash
         run: |
           chmod +x ./gradlew
-          DEPS_OUT="$(./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath)"
+          DEPS_OUT=""
+          for attempt in 1 2 3; do
+            if DEPS_OUT="$(./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath)"; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              echo "ERROR: Gradle release dependency resolution failed after 3 attempts."
+              exit 1
+            fi
+            echo "Transient Gradle failure on attempt $attempt — retrying in $((attempt * 15))s..."
+            sleep $((attempt * 15))
+          done
           printf '%s\n' "$DEPS_OUT" | grep -E "dev\.rikka\.shizuku:api"
           printf '%s\n' "$DEPS_OUT" | grep -E "dev\.rikka\.shizuku:provider"
 
@@ -238,7 +304,17 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon assembleRelease
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon assembleRelease; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              echo "ERROR: assembleRelease failed after 3 attempts."
+              exit 1
+            fi
+            echo "Transient Gradle failure on attempt $attempt — retrying in $((attempt * 15))s..."
+            sleep $((attempt * 15))
+          done
 
       - name: Verify signed APK, certificate fingerprint, and generate checksum + manifest
         shell: bash

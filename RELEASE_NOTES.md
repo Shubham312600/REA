@@ -1,18 +1,23 @@
-# REA v2.0.11 — Batch 5 Diagnostics & Navigation Route Fixes
+# REA v2.0.12 — Fix Android CI Maven Central HTTP 429 Build Failures
 
-Hardens `get_diagnostics_and_logs` and `navigate_app_screen` across all 22 routes: redacts secrets in returned logs/runtime events, rejects invalid explicit `projectId` values, and documents the full 22-route surface.
+Eliminates Maven Central `429 Too Many Requests` failures in GitHub Actions Android builds by routing Maven Central through Google's GCS CDN mirror, enabling Gradle caching, and retrying transient Gradle failures.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.11`
-- **Version code:** `113`
-- **Release tag:** `v2.0.11`
+- **App version:** `2.0.12`
+- **Version code:** `114`
+- **Release tag:** `v2.0.12`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.11
+## What's New in v2.0.12
+
+- **Google Maven Central Mirror (`scripts/gradle-maven-mirror.init.gradle`):** Redirects `repo.maven.apache.org/maven2` and `repo1.maven.org/maven2` in place to Google's official mirror (`maven-central.storage-download.googleapis.com/maven2/`), preserving repository ordering (`google()` first) while avoiding shared-IP HTTP 429 throttling on GitHub Actions.
+- **Gradle Caching & Retries (`.github/workflows/android-apk.yml`, `android-candidate.yml`, `ci.yml`):** Adds `gradle/actions/setup-gradle@v4` caching across jobs, configures Gradle HTTP timeouts/retries, and wraps `./gradlew` dependency checks and APK builds with 3-attempt retry/backoff.
+
+### Previous (v2.0.11)
 
 - **Diagnostic Log & Event Secret Redaction (`reaToolExecutor.ts`):** `get_diagnostics_and_logs` now runs `redactPotentialSecrets` over returned log messages and runtime event string fields before sending data back to the agent.
 - **Explicit Invalid `projectId` Guards (`reaToolExecutor.ts`):** `get_diagnostics_and_logs` and `navigate_app_screen` now return `ok: false` when an explicitly requested `projectId` does not match any project instead of silently falling back to the active project.

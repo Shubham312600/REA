@@ -1,0 +1,29 @@
+// Redirect Maven Central requests to Google's official GCS CDN mirror in CI
+// to prevent HTTP 429 "Too Many Requests" throttling on shared GitHub Actions IPs.
+// Rewrites repository URLs in place so repository ordering (e.g. google() before
+// mavenCentral()) is preserved identically.
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+def GOOGLE_MAVEN_CENTRAL_MIRROR = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+def rewriteMavenCentral = { repo ->
+  if (repo instanceof MavenArtifactRepository) {
+    def current = repo.url.toString().replaceAll('/+$', '')
+    if (
+      current == 'https://repo.maven.apache.org/maven2' ||
+      current == 'https://repo1.maven.org/maven2'
+    ) {
+      repo.url = uri(GOOGLE_MAVEN_CENTRAL_MIRROR)
+    }
+  }
+}
+
+gradle.settingsEvaluated { settings ->
+  settings.pluginManagement.repositories.all(rewriteMavenCentral)
+  settings.dependencyResolutionManagement.repositories.all(rewriteMavenCentral)
+}
+
+gradle.allprojects { proj ->
+  proj.buildscript.repositories.all(rewriteMavenCentral)
+  proj.repositories.all(rewriteMavenCentral)
+}

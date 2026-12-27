@@ -45,6 +45,23 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Setup Gradle cache and Maven Central mirror
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          add-job-summary: false
+
+      - name: Configure Gradle mirror and HTTP retries
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cp scripts/gradle-maven-mirror.init.gradle "$HOME/.gradle/init.d/maven-central-mirror.gradle"
+          cat >> "$HOME/.gradle/gradle.properties" <<'EOF'
+          org.gradle.internal.http.connectionTimeout=60000
+          org.gradle.internal.http.socketTimeout=60000
+          org.gradle.internal.http.retry.maxRetries=5
+          org.gradle.internal.http.retry.backoffMs=2000
+          EOF
+
       - name: Verify version parity and no committed signing material
         run: node scripts/verify-release-policy.mjs --scan-secrets
 
@@ -97,7 +114,17 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon assembleRelease
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon assembleRelease; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              echo "ERROR: assembleRelease failed after 3 attempts."
+              exit 1
+            fi
+            echo "Transient Gradle failure on attempt $attempt — retrying in $((attempt * 15))s..."
+            sleep $((attempt * 15))
+          done
 
       - name: Verify APK signature, fingerprint, and generate checksum + manifest
         shell: bash

@@ -34,8 +34,8 @@ describe('Local Execution Batch 17: Documentation, Security Spec, Device Matrix 
     const security = readFileSync('docs/LOCAL_EXECUTION_SECURITY.md', 'utf8');
     const guide = readFileSync('docs/LOCAL_ANDROID_EXECUTION_GUIDE.md', 'utf8');
 
-    assert.match(arch, /2\.0\.11/);
-    assert.match(arch, /versionCode: 113/);
+    assert.match(arch, /2\.0\.12/);
+    assert.match(arch, /versionCode: 114/);
     assert.match(arch, /ReaShizukuPlugin\.kt/);
     assert.match(arch, /ReaScreenCapturePlugin\.kt/);
 
@@ -58,7 +58,7 @@ describe('Local Execution Batch 17: Documentation, Security Spec, Device Matrix 
   it('hardens android-apk.yml with injector tests, Shizuku Maven check, debug APK job, and protected release signing', () => {
     const wf = readFileSync('.github/workflows/android-apk.yml', 'utf8');
 
-    assert.match(wf, /e\.g\., v2\.0\.11/);
+    assert.match(wf, /e\.g\., v2\.0\.12/);
     assert.match(wf, /verify-debug:/);
     assert.match(wf, /androidInjector\.test\.ts/);
     assert.match(wf, /reaShizukuPlugin\.test\.ts/);
@@ -71,6 +71,20 @@ describe('Local Execution Batch 17: Documentation, Security Spec, Device Matrix 
     assert.match(wf, /environment:\s*production-release/);
     assert.match(wf, /sha256sum -c app-release\.apk\.sha256/);
     assert.match(wf, /rm -f android\/app\/release-key\.jks android\/keystore\.properties/);
+
+    // Maven Central 429 mitigation across all Android Gradle workflows
+    const mirrorScript = readFileSync('scripts/gradle-maven-mirror.init.gradle', 'utf8');
+    assert.match(mirrorScript, /maven-central\.storage-download\.googleapis\.com\/maven2\//);
+    for (const wfPath of [
+      '.github/workflows/android-apk.yml',
+      '.github/workflows/android-candidate.yml',
+      '.github/workflows/ci.yml',
+    ]) {
+      const content = readFileSync(wfPath, 'utf8');
+      assert.match(content, /gradle\/actions\/setup-gradle@v4/, `${wfPath} must cache Gradle dependencies`);
+      assert.match(content, /gradle-maven-mirror\.init\.gradle/, `${wfPath} must install the Google Maven Central mirror init script`);
+      assert.match(content, /for attempt in 1 2 3;/, `${wfPath} must retry transient Gradle failures`);
+    }
 
     // Verify debug job does not reference signing secrets
     const debugSection = wf.split('build-signed:')[0] ?? '';
