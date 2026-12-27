@@ -1,5 +1,9 @@
 import { redactPotentialSecrets, type ReaAiThinkingLevel } from './reaAgentTools';
 import type { AiChatMessage } from './reaAgentClient';
+import {
+  groupStepsIntoAtomicUnits,
+  sanitizeReplayStepsForThoughtSignatures,
+} from './reaAgentMemory';
 
 export const AI_CHAT_SESSIONS_STORAGE_KEY = 'apkinspector.ai_sessions.v1';
 export const AI_CHAT_ACTIVE_ID_STORAGE_KEY = 'apkinspector.ai_active_session.v1';
@@ -51,9 +55,15 @@ export function deriveSessionTitle(firstPrompt: string): string {
   return cleaned.length > 56 ? `${cleaned.slice(0, 56).trim()}…` : cleaned;
 }
 
-function sanitizeStepValue(value: unknown, depth = 0): unknown {
+const SIGNATURE_FIELD_KEYS = new Set(['signature', 'thought_signature', 'thoughtSignature']);
+
+function sanitizeStepValue(value: unknown, depth = 0, keyName?: string): unknown {
   if (depth > 6) return '[nested]';
   if (typeof value === 'string') {
+    // Cryptographic thought signatures must stay byte-for-byte intact for Gemini replay.
+    if (keyName && SIGNATURE_FIELD_KEYS.has(keyName)) {
+      return value;
+    }
     const safe = redactPotentialSecrets(value);
     return safe.length > 6000 ? `${safe.slice(0, 6000)}… [truncated]` : safe;
   }
@@ -63,7 +73,7 @@ function sanitizeStepValue(value: unknown, depth = 0): unknown {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 40)) {
-      out[k] = sanitizeStepValue(v, depth + 1);
+      out[k] = sanitizeStepValue(v, depth + 1, k);
     }
     return out;
   }
@@ -72,19 +82,24 @@ function sanitizeStepValue(value: unknown, depth = 0): unknown {
 
 function trimPriorSteps(steps: unknown[]): unknown[] {
   if (!Array.isArray(steps) || steps.length === 0) return [];
-  const safe = steps
-    .slice(-MAX_PRIOR_STEPS_PER_SESSION)
-    .map((s) => sanitizeStepValue(s));
-  let trimmed = safe;
-  while (trimmed.length > 0) {
-    try {
-      if (JSON.stringify(trimmed).length <= MAX_PRIOR_STEPS_JSON_BYTES) break;
-    } catch {
-      return [];
-    }
-    trimmed = trimmed.slice(2);
+  const safe = steps.map((s) => sanitizeStepValue(s));
+  let units = groupStepsIntoAtomicUnits(safe);
+  let trimmed = units.flat();
+  while (
+    (trimmed.length > MAX_PRIOR_STEPS_PER_SESSION ||
+      (() => {
+        try {
+          return JSON.stringify(trimmed).length > MAX_PRIOR_STEPS_JSON_BYTES;
+        } catch {
+          return true;
+        }
+      })()) &&
+    units.length > 1
+  ) {
+    units = units.slice(1);
+    trimmed = units.flat();
   }
-  return trimmed;
+  return sanitizeReplayStepsForThoughtSignatures(trimmed);
 }
 
 export function compactSessionForStorage(session: AiChatSession): AiChatSession {

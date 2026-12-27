@@ -4,10 +4,14 @@ import {
   buildCheckpointSummary,
   buildCrossChatMemoryContext,
   compactStepsForRateLimit,
+  sanitizeReplayStepsForThoughtSignatures,
   splitLongTextIntoChunks,
 } from '../features/ai/reaAgentMemory';
 import { AiApiError } from '../features/ai/reaAgentClient';
-import type { AiChatSession } from '../features/ai/aiChatHistoryStore';
+import {
+  compactSessionForStorage,
+  type AiChatSession,
+} from '../features/ai/aiChatHistoryStore';
 
 describe('AI cross-chat memory, step compaction & rate-limit pause (v2.0.3)', () => {
   it('splits long prompts cleanly on paragraph boundaries without dropping words', () => {
@@ -34,27 +38,97 @@ describe('AI cross-chat memory, step compaction & rate-limit pause (v2.0.3)', ()
 
     const steps = [
       { type: 'user_input', content: [{ type: 'text', text: 'Inspect MovieBox' }] },
-      { type: 'thought', summary: [{ type: 'text', text: 'Old thought to drop' }] },
+      { type: 'thought', summary: [{ type: 'text', text: 'Old unsigned thought to drop' }] },
+      { type: 'thought', signature: 'sig_turn_1', summary: [{ type: 'text', text: 'Verbose summary 1' }] },
       { type: 'function_call', id: 'c1', name: 'read_text_artifact', arguments: { path: 'assets/a.json' } },
       { type: 'function_result', call_id: 'c1', name: 'read_text_artifact', result: hugePayload },
+      { type: 'thought', signature: 'sig_turn_2', summary: [{ type: 'text', text: 'Verbose summary 2' }] },
       { type: 'function_call', id: 'c2', name: 'read_text_artifact', arguments: { path: 'assets/b.json' } },
       { type: 'function_result', call_id: 'c2', name: 'read_text_artifact', result: hugePayload },
+      { type: 'thought', signature: 'sig_turn_3', summary: [{ type: 'text', text: 'Verbose summary 3' }] },
       { type: 'function_call', id: 'c3', name: 'read_text_artifact', arguments: { path: 'assets/c.json' } },
       { type: 'function_result', call_id: 'c3', name: 'read_text_artifact', result: hugePayload },
+      { type: 'thought', signature: 'sig_turn_4', summary: [{ type: 'text', text: 'Verbose summary 4' }] },
       { type: 'function_call', id: 'c4', name: 'read_text_artifact', arguments: { path: 'assets/d.json' } },
       { type: 'function_result', call_id: 'c4', name: 'read_text_artifact', result: hugePayload },
+      { type: 'thought', signature: 'sig_turn_5', summary: [{ type: 'text', text: 'Latest summary 5' }] },
       { type: 'function_call', id: 'c5', name: 'read_text_artifact', arguments: { path: 'assets/e.json' } },
       { type: 'function_result', call_id: 'c5', name: 'read_text_artifact', result: hugePayload },
     ];
 
-    const compacted = compactStepsForRateLimit(steps, 12_000, 12);
+    const compacted = compactStepsForRateLimit(steps, 12_000, 18);
     const totalLen = JSON.stringify(compacted).length;
     assert.ok(totalLen <= 12_000, `expected compacted size <= 12000, got ${totalLen}`);
     assert.ok(compacted.length > 0);
-    // Old thought should be dropped
-    assert.ok(!compacted.some((s) => (s as { type?: string }).type === 'thought'));
+    // Unsigned old thought is dropped; signed older thoughts keep their signature verbatim while stripping verbose summary
+    assert.ok(
+      !compacted.some(
+        (s) =>
+          (s as { type?: string; summary?: Array<{ text?: string }> }).type === 'thought' &&
+          (s as { summary?: Array<{ text?: string }> }).summary?.[0]?.text === 'Old unsigned thought to drop',
+      ),
+    );
+    const sig1 = compacted.find(
+      (s) => (s as { signature?: string }).signature === 'sig_turn_1',
+    ) as { summary?: unknown } | undefined;
+    if (sig1) {
+      assert.equal(sig1.summary, undefined);
+    }
+    // Every retained function_call must remain paired with a signed thought in the same turn
+    const retainedCalls = compacted.filter((s) => (s as { type?: string }).type === 'function_call');
+    const retainedSigs = compacted.filter(
+      (s) => (s as { type?: string; signature?: string }).type === 'thought' && Boolean((s as { signature?: string }).signature),
+    );
+    assert.ok(retainedCalls.length > 0);
+    assert.ok(retainedSigs.length >= retainedCalls.length);
     // First retained step after dropping units should never be an orphaned function_result
     assert.notEqual((compacted[0] as { type?: string }).type, 'function_result');
+  });
+
+  it('repairs orphaned function_call steps missing thought_signature and preserves signatures in storage', () => {
+    const legacyBroken = [
+      { type: 'user_input', content: [{ type: 'text', text: 'Find update popup' }] },
+      { type: 'function_call', id: 'call_8', name: 'search_code', arguments: { query: 'telegram' } },
+      {
+        type: 'function_result',
+        call_id: 'call_8',
+        name: 'search_code',
+        result: JSON.stringify({ ok: true, summary: 'Found 3 matches in MainActivity' }),
+      },
+      { type: 'user_input', content: [{ type: 'text', text: 'Continue inspecting' }] },
+    ];
+
+    const repaired = sanitizeReplayStepsForThoughtSignatures(legacyBroken);
+    assert.ok(!repaired.some((s) => (s as { type?: string }).type === 'function_call'));
+    assert.ok(!repaired.some((s) => (s as { type?: string }).type === 'function_result'));
+    const recapText = JSON.stringify(repaired);
+    assert.ok(recapText.includes('search_code'));
+    assert.ok(recapText.includes('Found 3 matches in MainActivity'));
+
+    // Long cryptographic signature containing AIza substring must never be redacted or truncated in storage
+    const longSig = `Ev0BC${'A'.repeat(6500)}AIzaSyFakeSubstringInsideSignature1234567890`;
+    const session: AiChatSession = {
+      id: 'sig_session',
+      title: 'Signature Test',
+      projectId: 'p1',
+      projectName: 'MovieBox',
+      thinkingLevel: 'high',
+      messages: [{ id: 'u1', role: 'user', text: 'Hi', timestampEpochMs: 1 }],
+      priorSteps: [
+        { type: 'thought', signature: longSig, summary: [{ type: 'text', text: 'thinking' }] },
+        { type: 'function_call', id: 'c1', name: 'search_code', arguments: { query: 'update' } },
+        { type: 'function_result', call_id: 'c1', name: 'search_code', result: '{"ok":true}' },
+      ],
+      createdAtEpochMs: 1,
+      updatedAtEpochMs: 1,
+    };
+
+    const saved = compactSessionForStorage(session);
+    const savedThought = saved.priorSteps.find(
+      (s) => (s as { type?: string }).type === 'thought',
+    ) as { signature?: string } | undefined;
+    assert.ok(savedThought);
+    assert.equal(savedThought.signature, longSig);
   });
 
   it('builds a clear checkpoint summary preserving completed tools, edits, and remaining chunks', () => {

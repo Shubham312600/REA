@@ -11,6 +11,7 @@ import {
   redactPotentialSecrets,
   type ReaAiThinkingLevel,
 } from './src/features/ai/reaAgentTools.ts';
+import { sanitizeReplayStepsForThoughtSignatures } from './src/features/ai/reaAgentMemory.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -291,10 +292,14 @@ async function startServer() {
       ? `${REA_AI_SYSTEM_INSTRUCTION}\n\nActive workstation context:\n${contextText}`
       : REA_AI_SYSTEM_INSTRUCTION;
 
+    const sanitizedInput = Array.isArray(rawInput)
+      ? sanitizeReplayStepsForThoughtSignatures(rawInput)
+      : rawInput;
+
     try {
       const interaction = await runInteractionWithRetry(ai, {
         model: REA_AI_MODEL,
-        input: rawInput as Parameters<GoogleGenAI['interactions']['create']>[0]['input'],
+        input: sanitizedInput as Parameters<GoogleGenAI['interactions']['create']>[0]['input'],
         system_instruction: systemInstruction,
         tools: REA_AGENT_TOOL_DECLARATIONS as Parameters<
           GoogleGenAI['interactions']['create']

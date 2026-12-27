@@ -96,16 +96,58 @@ function summarizeToolResultString(rawResult: unknown, maxChars: number): string
   return `${safe.slice(0, maxChars)}… [trimmed to stay within rate limit]`;
 }
 
-function groupStepsIntoAtomicUnits(steps: unknown[]): unknown[][] {
+function stepHasThoughtSignature(step: GenericStep | null | undefined): boolean {
+  if (!step || typeof step !== 'object') return false;
+  const sig = step.signature ?? step.thought_signature ?? step.thoughtSignature;
+  return typeof sig === 'string' && sig.trim().length > 0;
+}
+
+/**
+ * Groups steps into replay-safe atomic units so trimming from the front never
+ * separates a `thought` signature from its following `function_call`(s) or
+ * orphans a `function_result`.
+ */
+export function groupStepsIntoAtomicUnits(steps: unknown[]): unknown[][] {
   const units: unknown[][] = [];
   let i = 0;
 
   while (i < steps.length) {
     const step = steps[i] as GenericStep | null;
+    if (step && typeof step === 'object' && step.type === 'thought') {
+      const unit: unknown[] = [step];
+      i += 1;
+      // Attach any immediately following thoughts in the same model turn
+      while (i < steps.length) {
+        const next = steps[i] as GenericStep | null;
+        if (next && typeof next === 'object' && next.type === 'thought') {
+          unit.push(next);
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      // If followed by function_call(s), keep the entire tool turn atomic
+      let hasCall = false;
+      while (i < steps.length) {
+        const next = steps[i] as GenericStep | null;
+        if (next && typeof next === 'object' && next.type === 'function_call') {
+          hasCall = true;
+          unit.push(next);
+          i += 1;
+        } else if (hasCall && next && typeof next === 'object' && next.type === 'function_result') {
+          unit.push(next);
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      units.push(unit);
+      continue;
+    }
+
     if (step && typeof step === 'object' && step.type === 'function_call') {
       const unit: unknown[] = [step];
       i += 1;
-      // Keep immediately following function_result steps with their call(s)
       while (i < steps.length) {
         const next = steps[i] as GenericStep | null;
         if (
@@ -122,11 +164,129 @@ function groupStepsIntoAtomicUnits(steps: unknown[]): unknown[][] {
       units.push(unit);
       continue;
     }
+
     units.push([step]);
     i += 1;
   }
 
   return units;
+}
+
+function formatCompactResultRecap(result: unknown): string {
+  const raw =
+    typeof result === 'string'
+      ? result
+      : (() => {
+          try {
+            return JSON.stringify(result);
+          } catch {
+            return String(result ?? '');
+          }
+        })();
+  const safe = redactPotentialSecrets(raw).replace(/\s+/g, ' ').trim();
+  if (!safe) return 'completed';
+  try {
+    const parsed = JSON.parse(raw) as { summary?: string; ok?: boolean; preview?: string };
+    if (parsed && typeof parsed === 'object') {
+      const summary = typeof parsed.summary === 'string' ? redactPotentialSecrets(parsed.summary).trim() : '';
+      const preview = typeof parsed.preview === 'string' ? redactPotentialSecrets(parsed.preview).trim() : '';
+      const combined = [summary, preview].filter(Boolean).join(' — ');
+      if (combined) return combined.slice(0, 260);
+    }
+  } catch {
+    // Non-JSON string result
+  }
+  return safe.slice(0, 260);
+}
+
+/**
+ * Ensures every replayed `function_call` step either carries its own
+ * `thought_signature` or is preceded by a `thought` step with a `signature`
+ * in the same model turn. Any legacy/corrupted orphaned `function_call` +
+ * `function_result` steps (e.g., saved by older builds) are converted into a
+ * compact plain-text recap `user_input` so Gemini never rejects the turn with
+ * HTTP 400 "missing thought_signature" while still retaining prior findings.
+ */
+export function sanitizeReplayStepsForThoughtSignatures(steps: unknown[]): unknown[] {
+  if (!Array.isArray(steps) || steps.length === 0) return [];
+
+  const units = groupStepsIntoAtomicUnits(steps);
+  const out: unknown[] = [];
+  const pendingRecaps: string[] = [];
+
+  const flushRecaps = () => {
+    if (pendingRecaps.length === 0) return;
+    out.push({
+      type: 'user_input',
+      content: [
+        {
+          type: 'text',
+          text: `Prior completed tool call context (signatures omitted in older session):\n${pendingRecaps.join('\n')}`,
+        },
+      ],
+    });
+    pendingRecaps.length = 0;
+  };
+
+  for (const unit of units) {
+    const typed = unit.filter(
+      (s): s is GenericStep => Boolean(s && typeof s === 'object'),
+    );
+    const hasCall = typed.some((s) => s.type === 'function_call');
+    const hasResult = typed.some((s) => s.type === 'function_result');
+
+    if (!hasCall && !hasResult) {
+      flushRecaps();
+      out.push(...unit);
+      continue;
+    }
+
+    const turnHasThoughtSig = typed.some(
+      (s) => s.type === 'thought' && stepHasThoughtSignature(s),
+    );
+    const allCallsSigned = typed
+      .filter((s) => s.type === 'function_call')
+      .every((s) => turnHasThoughtSig || stepHasThoughtSignature(s));
+
+    if (hasCall && allCallsSigned) {
+      flushRecaps();
+      out.push(...unit);
+      continue;
+    }
+
+    // Legacy orphaned function_call / function_result without thought_signature:
+    // keep the tool name + compact result as plain-text context instead of 400ing.
+    const resultsByCallId = new Map<string, GenericStep>();
+    for (const s of typed) {
+      if (s.type === 'function_result' && typeof s.call_id === 'string') {
+        resultsByCallId.set(s.call_id, s);
+      }
+    }
+
+    let recordedAny = false;
+    for (const s of typed) {
+      if (s.type === 'function_call') {
+        const callId = typeof s.id === 'string' ? s.id : '';
+        const matched = callId ? resultsByCallId.get(callId) : undefined;
+        const name = typeof s.name === 'string' ? s.name : 'tool';
+        const recap = matched ? formatCompactResultRecap(matched.result) : 'called';
+        pendingRecaps.push(`- ${name}: ${recap}`);
+        recordedAny = true;
+      }
+    }
+
+    if (!recordedAny) {
+      for (const s of typed) {
+        if (s.type === 'function_result') {
+          const name = typeof s.name === 'string' ? s.name : 'tool';
+          pendingRecaps.push(`- ${name}: ${formatCompactResultRecap(s.result)}`);
+        }
+      }
+    }
+  }
+
+  flushRecaps();
+  return out;
 }
 
 function estimateJsonSize(value: unknown): number {
@@ -140,7 +300,7 @@ function estimateJsonSize(value: unknown): number {
 /**
  * Compacts interaction steps before sending to `/api/ai/step` so multi-round
  * agent conversations stay comfortably under Gemini RPM/TPM limits while
- * keeping tool call/result pairs valid and preserving the latest data intact.
+ * keeping thought signatures and tool call/result pairs strictly valid.
  */
 export function compactStepsForRateLimit(
   steps: unknown[],
@@ -149,7 +309,9 @@ export function compactStepsForRateLimit(
 ): unknown[] {
   if (!Array.isArray(steps) || steps.length === 0) return [];
 
-  // Pass 1: redact & shrink older function_result payloads (keep the newest 4 results rich)
+  // Pass 1: redact & shrink older function_result payloads (keep the newest 4 results rich).
+  // For `thought` steps, NEVER drop a step that carries a cryptographic `signature` —
+  // only strip its verbose human-readable `summary` on older turns to save tokens.
   const resultIndices: number[] = [];
   steps.forEach((s, idx) => {
     if (s && typeof s === 'object' && (s as GenericStep).type === 'function_result') {
@@ -169,14 +331,18 @@ export function compactStepsForRateLimit(
         result: summarizeToolResultString(step.result, isRecent ? 4500 : 420),
       };
     }
-    if (step.type === 'thought') {
-      // Thoughts do not need full replay; dropping older thoughts saves significant tokens
-      if (idx < steps.length - 6) return null;
+    if (step.type === 'thought' && idx < steps.length - 6) {
+      if (stepHasThoughtSignature(step)) {
+        const { summary: _omitSummary, ...signatureOnly } = step;
+        return signatureOnly;
+      }
+      return null;
     }
     return step;
   }).filter((item): item is unknown => item !== null);
 
-  // Pass 2: if still over size/count budget, drop oldest atomic units from the front
+  // Pass 2: if still over size/count budget, drop oldest atomic turns from the front
+  // (keeping thought signatures attached to their function_call/function_result block).
   let units = groupStepsIntoAtomicUnits(compacted);
   let flat = units.flat();
 
@@ -200,7 +366,9 @@ export function compactStepsForRateLimit(
     });
   }
 
-  return flat;
+  // Final replay guard: repair any orphaned function_call missing a thought_signature
+  // (e.g. from older saved chats) so Gemini never throws HTTP 400.
+  return sanitizeReplayStepsForThoughtSignatures(flat);
 }
 
 /**

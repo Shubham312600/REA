@@ -1,19 +1,24 @@
-# REA v2.0.4 — Valid Dalvik Smali Descriptors & Clean Editor Validation
+# REA v2.0.5 — Thought-Signature Preservation & Safe Multi-Turn Tool Replay
 
-Fixes false-positive `Invalid return type descriptor ":void"` errors in the Smali Code Editor by emitting valid Dalvik descriptors from the DEX disassembler and auto-normalizing legacy cached Smali files on open.
+Fixes HTTP `400 Function call is missing a thought_signature in functionCall parts` errors during multi-step Gemini tool calls by preserving cryptographic thought signatures intact through compaction and local history storage, and repairing legacy saved chats cleanly on both client and server.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.4`
-- **Version code:** `106`
-- **Release tag:** `v2.0.4`
+- **App version:** `2.0.5`
+- **Version code:** `107`
+- **Release tag:** `v2.0.5`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.4
+## What's New in v2.0.5
 
+- **Thought-Signature Preservation (`reaAgentMemory.ts`):** Compaction no longer drops older `thought` steps that carry a cryptographic `signature` — it keeps the signature intact while stripping only verbose summary text, and keeps `thought + function_call + function_result` blocks grouped as single atomic turns when trimming.
+- **Verbatim Signature Storage (`aiChatHistoryStore.ts`):** Skips secret redaction and length truncation on `signature` / `thought_signature` fields and trims saved `priorSteps` by whole model turns instead of slicing mid-turn.
+- **Legacy Orphaned Tool-Call Repair (`reaAgentMemory.ts`, `server.ts`):** Both the client and `/api/ai/step` now automatically convert any older saved `function_call` / `function_result` missing its `thought_signature` into a compact plain-text context recap, preventing HTTP 400 errors even in existing conversations or older installed APKs.
+
+### Previous (v2.0.4)
 - **Valid Dalvik Smali Descriptors (`decompilerEngine.ts`):** Preserves raw Dalvik type descriptors alongside human-readable FQN names so newly disassembled `.field` and `.method` directives (and method metadata descriptors) emit standard Smali syntax (e.g., `.method public <init>()V`, `.field public static final COUNT:Ljava/lang/String;`) while keeping Java-like reconstruction readable.
 - **Legacy Smali Auto-Normalization (`editorEngine.ts`, `CodeEditorScreen.tsx`, `DecompilerScreen.tsx`):** Automatically upgrades previously cached `.field` / `.method` lines using older `:void` / `:java.lang.String` notation to Dalvik descriptors on open so already-imported APKs show zero false-positive errors.
 - **Refined Smali Return-Type Validator (`editorEngine.ts`):** Keeps strict `ERROR` checks on genuinely malformed descriptors while reporting raw legacy `:void`-style signatures as a helpful `WARN` (`SMALI_LEGACY_RETURN_TYPE`).
