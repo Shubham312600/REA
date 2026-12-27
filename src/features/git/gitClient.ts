@@ -349,3 +349,254 @@ export async function removeClonedGitRepo(repoKey: string): Promise<boolean> {
   }
   return Boolean(data.removed);
 }
+
+export interface GitBulkPushFile {
+  path: string;
+  content: string;
+  encoding?: 'utf8' | 'base64';
+}
+
+export interface GitBulkPushChunkResponse {
+  ok?: boolean;
+  provider: GitProvider;
+  owner: string;
+  repo: string;
+  branch: string;
+  repoKey: string;
+  treeSha?: string;
+  parentCommitSha: string;
+  commitSha?: string;
+  commitUrl?: string;
+  commitNow: boolean;
+  committedPerChunk: boolean;
+  pushedCount: number;
+  pushedFiles: string[];
+}
+
+export interface GitBulkPushProgress {
+  chunkIndex: number;
+  totalChunks: number;
+  pushedSoFar: number;
+  totalFiles: number;
+  commitSha?: string;
+}
+
+export interface GitBulkPushResult {
+  provider: GitProvider;
+  owner: string;
+  repo: string;
+  branch: string;
+  repoKey: string;
+  commitSha: string;
+  commitUrl: string;
+  commitShas: string[];
+  totalChunks: number;
+  pushedFiles: string[];
+  skippedOversized: Array<{ path: string; reason: string }>;
+  committedPerChunk: boolean;
+}
+
+export const DEFAULT_BULK_FILES_PER_CHUNK = 80;
+export const DEFAULT_BULK_CHUNK_BYTES = 2_400_000;
+export const DEFAULT_BULK_MAX_FILE_BYTES = 1_500_000;
+
+function estimateBulkFileBytes(file: GitBulkPushFile): number {
+  if (file.encoding === 'base64') {
+    const clean = file.content.replace(/\s+/g, '');
+    const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+    return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+  }
+  return new TextEncoder().encode(file.content).byteLength;
+}
+
+/**
+ * Splits an arbitrarily large file list into bounded chunks safe for
+ * GitHub, GitLab, and Bitbucket bulk uploads while skipping oversized individual files.
+ */
+export function splitFilesIntoBulkChunks(
+  files: GitBulkPushFile[],
+  options?: {
+    maxFilesPerChunk?: number;
+    maxChunkBytes?: number;
+    maxFileBytes?: number;
+  },
+): {
+  chunks: GitBulkPushFile[][];
+  skippedOversized: Array<{ path: string; reason: string }>;
+} {
+  const maxFilesPerChunk = Math.max(1, Math.min(options?.maxFilesPerChunk ?? DEFAULT_BULK_FILES_PER_CHUNK, 100));
+  const maxChunkBytes = Math.max(16_384, Math.min(options?.maxChunkBytes ?? DEFAULT_BULK_CHUNK_BYTES, 2_800_000));
+  const maxFileBytes = Math.max(1024, Math.min(options?.maxFileBytes ?? DEFAULT_BULK_MAX_FILE_BYTES, 1_500_000));
+
+  const chunks: GitBulkPushFile[][] = [];
+  const skippedOversized: Array<{ path: string; reason: string }> = [];
+  const seen = new Set<string>();
+
+  let currentChunk: GitBulkPushFile[] = [];
+  let currentBytes = 0;
+
+  for (const file of files) {
+    const normalizedPath = file.path.replace(/\\/g, '/').trim().replace(/^\/+/, '');
+    if (!normalizedPath || seen.has(normalizedPath)) continue;
+    seen.add(normalizedPath);
+
+    const bytes = estimateBulkFileBytes(file);
+    if (bytes > maxFileBytes) {
+      skippedOversized.push({
+        path: normalizedPath,
+        reason: `Exceeds ${(maxFileBytes / 1_000_000).toFixed(1)} MB per-file upload limit (${(bytes / 1_000_000).toFixed(2)} MB).`,
+      });
+      continue;
+    }
+
+    if (
+      currentChunk.length > 0 &&
+      (currentChunk.length >= maxFilesPerChunk || currentBytes + bytes > maxChunkBytes)
+    ) {
+      chunks.push(currentChunk);
+      currentChunk = [];
+      currentBytes = 0;
+    }
+
+    currentChunk.push({
+      path: normalizedPath,
+      content: file.content,
+      encoding: file.encoding === 'base64' ? 'base64' : 'utf8',
+    });
+    currentBytes += bytes;
+  }
+
+  if (currentChunk.length > 0) {
+    chunks.push(currentChunk);
+  }
+
+  return { chunks, skippedOversized };
+}
+
+/**
+ * Uploads any number of UTF-8 or base64 files across chunks to GitHub, GitLab, or Bitbucket.
+ * GitHub produces a single atomic commit across all chunks; GitLab and Bitbucket commit per chunk.
+ */
+export async function pushBulkFilesInChunks(params: {
+  repoKey?: string;
+  repoUrl?: string;
+  provider?: GitProvider;
+  owner?: string;
+  repo?: string;
+  branch?: string;
+  commitMessage: string;
+  files: GitBulkPushFile[];
+  expectedHeadSha?: string;
+  maxFilesPerChunk?: number;
+  maxChunkBytes?: number;
+  maxFileBytes?: number;
+  onProgress?: (progress: GitBulkPushProgress) => void;
+}): Promise<GitBulkPushResult> {
+  const { chunks, skippedOversized } = splitFilesIntoBulkChunks(params.files, {
+    maxFilesPerChunk: params.maxFilesPerChunk,
+    maxChunkBytes: params.maxChunkBytes,
+    maxFileBytes: params.maxFileBytes,
+  });
+
+  if (chunks.length === 0) {
+    throw new Error(
+      skippedOversized.length > 0
+        ? `No files fit within the upload limits (${skippedOversized.length} oversized file(s) skipped).`
+        : 'No files provided for bulk push.',
+    );
+  }
+
+  const endpoint = resolveAiApiUrl('/api/git/bulk-push');
+  const totalFiles = chunks.reduce((sum, c) => sum + c.length, 0);
+  const pushedFiles: string[] = [];
+  const commitShas: string[] = [];
+
+  let baseTreeSha: string | undefined;
+  let parentCommitSha: string | undefined;
+  let lastResult: GitBulkPushChunkResponse | null = null;
+
+  const inferredProvider: GitProvider | undefined =
+    params.provider ??
+    (params.repoKey?.startsWith('github:')
+      ? 'github'
+      : params.repoKey?.startsWith('gitlab:')
+        ? 'gitlab'
+        : params.repoKey?.startsWith('bitbucket:')
+          ? 'bitbucket'
+          : params.repoUrl?.includes('github.com')
+            ? 'github'
+            : params.repoUrl?.includes('gitlab.com')
+              ? 'gitlab'
+              : params.repoUrl?.includes('bitbucket.org')
+                ? 'bitbucket'
+                : undefined);
+
+  for (let i = 0; i < chunks.length; i += 1) {
+    const chunk = chunks[i];
+    const isLast = i === chunks.length - 1;
+    const chunkMessage =
+      chunks.length > 1 && inferredProvider !== 'github'
+        ? `${params.commitMessage} (part ${i + 1}/${chunks.length})`
+        : params.commitMessage;
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildGitHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        repoKey: params.repoKey,
+        repoUrl: params.repoUrl,
+        provider: params.provider,
+        owner: params.owner,
+        repo: params.repo,
+        branch: params.branch,
+        commitMessage: chunkMessage,
+        files: chunk,
+        baseTreeSha,
+        parentCommitSha,
+        expectedHeadSha: i === 0 ? params.expectedHeadSha : undefined,
+        commitNow: isLast,
+      }),
+    });
+
+    const data = await readGitJson<GitBulkPushChunkResponse>(res, endpoint);
+    if (!res.ok || !data.provider) {
+      throw new Error(
+        data.message ||
+          `Bulk push failed on chunk ${i + 1}/${chunks.length} (${pushedFiles.length}/${totalFiles} pushed).`,
+      );
+    }
+
+    lastResult = data;
+    baseTreeSha = data.treeSha;
+    parentCommitSha = data.parentCommitSha;
+    pushedFiles.push(...(Array.isArray(data.pushedFiles) ? data.pushedFiles : chunk.map((f) => f.path)));
+    if (data.commitSha) {
+      commitShas.push(data.commitSha);
+    }
+
+    params.onProgress?.({
+      chunkIndex: i + 1,
+      totalChunks: chunks.length,
+      pushedSoFar: pushedFiles.length,
+      totalFiles,
+      commitSha: data.commitSha,
+    });
+  }
+
+  return {
+    provider: lastResult!.provider,
+    owner: lastResult!.owner,
+    repo: lastResult!.repo,
+    branch: lastResult!.branch,
+    repoKey: lastResult!.repoKey,
+    commitSha: commitShas[commitShas.length - 1] || '',
+    commitUrl: lastResult!.commitUrl || '',
+    commitShas,
+    totalChunks: chunks.length,
+    pushedFiles,
+    skippedOversized,
+    committedPerChunk: Boolean(lastResult!.committedPerChunk),
+  };
+}
+

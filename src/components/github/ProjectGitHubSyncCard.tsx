@@ -28,9 +28,11 @@ import {
   chunkFilesForUpload,
   getProjectGitHubLink,
   saveProjectGitHubLink,
+  type GitHubExportExtras,
   type GitHubExportOptions,
   type ProjectGitHubLink,
 } from '../../features/github/githubExportBuilder';
+import { collectGitHubExportExtras } from '../../features/github/githubExportExtras';
 import { FilterChip, SectionHeader, StatusChip } from '../WorkstationUI';
 import { GitHubAccountCard } from './GitHubAccountCard';
 
@@ -55,6 +57,7 @@ export function ProjectGitHubSyncCard({
   const [loadingRepos, setLoadingRepos] = useState(false);
   const [decompiled, setDecompiled] = useState<DecompilerProjectData | null>(null);
   const [revisions, setRevisions] = useState<WorkingCopyRevision[]>([]);
+  const [extras, setExtras] = useState<GitHubExportExtras | undefined>(undefined);
   const [loadingSource, setLoadingSource] = useState(true);
 
   const [savedLink, setSavedLink] = useState<ProjectGitHubLink | null>(() =>
@@ -83,16 +86,19 @@ export function ProjectGitHubSyncCard({
   const loadLocalArtifacts = useCallback(async () => {
     setLoadingSource(true);
     try {
-      const [dec, revs] = await Promise.all([
+      const [ext, dec, revs] = await Promise.all([
+        localStore.getExtractionReport(project.id),
         localStore.getDecompilerData(project.id),
         editorStorage.getRevisions(project.id),
       ]);
+      const collected = await collectGitHubExportExtras(project, ext ?? null, dec ?? null);
       setDecompiled(dec ?? null);
       setRevisions(revs ?? []);
+      setExtras(collected);
     } finally {
       setLoadingSource(false);
     }
-  }, [project.id]);
+  }, [project]);
 
   useEffect(() => {
     void loadLocalArtifacts();
@@ -136,8 +142,8 @@ export function ProjectGitHubSyncCard({
   );
 
   const bundle = useMemo(
-    () => buildGitHubExportBundle(project, decompiled, revisions, options),
-    [project, decompiled, revisions, options],
+    () => buildGitHubExportBundle(project, decompiled, revisions, options, extras),
+    [project, decompiled, revisions, options, extras],
   );
 
   const toggleOption = (key: keyof GitHubExportOptions) => {
@@ -240,7 +246,7 @@ export function ProjectGitHubSyncCard({
       />
 
       <p className="text-xs text-ink-secondary leading-snug">
-        Export decompiled Java-like, Smali, XML, resources, and all saved user/AI working-copy edits to a GitHub repository in a single atomic commit.
+        Export decompiled Java-like views, Smali, decoded XML/res/, resources, redacted text assets, native ELF &amp; SQLite reports, verification CI checks, and all saved user/AI working-copy edits to a GitHub repository.
       </p>
 
       <GitHubAccountCard compact onStatusChange={handleStatusChange} onMessage={onMessage} />
@@ -279,9 +285,41 @@ export function ProjectGitHubSyncCard({
             <FilterChip label="Java-like" selected={options.includeJavaLike} onClick={() => toggleOption('includeJavaLike')} />
             <FilterChip label="Smali" selected={options.includeSmali} onClick={() => toggleOption('includeSmali')} />
             <FilterChip label="Decoded XML" selected={options.includeXml} onClick={() => toggleOption('includeXml')} />
+            <FilterChip label="res/ Mirror" selected={Boolean(options.includeAndroidResLayout)} onClick={() => toggleOption('includeAndroidResLayout')} />
             <FilterChip label="Resources JSON" selected={options.includeResources} onClick={() => toggleOption('includeResources')} />
+            <FilterChip label="Assets & Configs" selected={Boolean(options.includeAssetsAndConfigs)} onClick={() => toggleOption('includeAssetsAndConfigs')} />
+            <FilterChip label="Native ELF Reports" selected={Boolean(options.includeNativeReports)} onClick={() => toggleOption('includeNativeReports')} />
+            <FilterChip label="DB Reports" selected={Boolean(options.includeDatabaseReports)} onClick={() => toggleOption('includeDatabaseReports')} />
+            <FilterChip label="Checks & CI" selected={Boolean(options.includeCiAndChecks)} onClick={() => toggleOption('includeCiAndChecks')} />
             <FilterChip label="AI & Manual Edits" selected={options.includeEdits} onClick={() => toggleOption('includeEdits')} />
           </div>
+
+          {bundle.checklist.length > 0 && (
+            <details className="rounded-lg border border-outline-variant/70 bg-surface-container px-3 py-2 text-[11px]">
+              <summary className="cursor-pointer select-none font-medium text-ink-primary">
+                Export Checklist ({bundle.checklist.filter((c) => c.status === 'present').length} present ·{' '}
+                {bundle.checklist.filter((c) => c.status === 'summary_only').length} report-only ·{' '}
+                {bundle.checklist.filter((c) => c.status === 'missing').length} missing)
+              </summary>
+              <ul className="mt-2 flex flex-col gap-1 text-ink-secondary">
+                {bundle.checklist.map((item) => (
+                  <li key={item.label} className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-ink-primary font-medium">{item.label}</span>
+                    <span className="font-mono-code text-[10px]">
+                      {item.status === 'present'
+                        ? 'Present'
+                        : item.status === 'summary_only'
+                          ? 'Report only'
+                          : item.status === 'missing'
+                            ? 'Missing'
+                            : 'N/A'}{' '}
+                      — {item.detail}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
 
           {/* Repository picker & New repo toggle */}
           <div className="flex flex-col gap-2">

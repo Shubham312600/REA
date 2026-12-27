@@ -19,7 +19,7 @@ This repository includes a ready-to-deploy Render Blueprint (`render.yaml`) and 
    - `REA_AI_RATE_LIMIT_PER_MIN`: *(Optional, defaults to `30`)* Per-IP requests/min limit for `/api/ai/step`.
 5. Deploy and verify `https://<your-service>.onrender.com/api/ai/health` returns:
    ```json
-   { "ok": true, "configured": true, "model": "gemini-3.5-flash-lite", "toolCount": 39 }
+   { "ok": true, "configured": true, "model": "gemini-3.5-flash-lite", "toolCount": 40 }
    ```
 
 ## 2. Connect the Standalone Android APK
@@ -31,7 +31,7 @@ The GitHub Actions workflow (`.github/workflows/android-apk.yml`) automatically 
    ```text
    https://apk-inspector-rea-backend.onrender.com
    ```
-3. Push a new version tag (e.g., `v2.0.20`) or run the **Public Android Release** workflow.
+3. Push a new version tag (e.g., `v2.0.23`) or run the **Public Android Release** workflow.
 
 ### Security Guarantees
 - `GEMINI_API_KEY` is read strictly on the Render server from `process.env`.

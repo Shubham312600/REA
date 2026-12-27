@@ -57,11 +57,19 @@ import {
   fetchProviderRepos,
   listClonedGitFiles,
   pullGitRepository,
+  pushBulkFilesInChunks,
   pushClonedGitChanges,
   readClonedGitFile,
   writeClonedGitFile,
   type GitProvider,
 } from '../git/gitClient';
+import {
+  DEFAULT_GITHUB_EXPORT_OPTIONS,
+  buildGitHubExportBundle,
+  formatExportChecklistMarkdown,
+  type GitHubExportOptions,
+} from '../github/githubExportBuilder';
+import { collectGitHubExportExtras } from '../github/githubExportExtras';
 import { REA_EDITABLE_FORMATS, redactPotentialSecrets, truncateToolText } from './reaAgentTools';
 
 export interface ReaToolExecutionContext {
@@ -2017,6 +2025,160 @@ export async function executeReaTool(
           ok: true,
           summary: `Pushed ${res.pushedFiles.length} updated and ${res.deletedFiles.length} deleted file(s) to ${res.summary.fullName}@${res.summary.branch} (${res.commitSha.slice(0, 7) || 'committed'}).`,
           data: res,
+        };
+      }
+
+      case 'git_export_project_to_repo': {
+        const project = resolveProject(ctx, args.projectId);
+        if (!project) {
+          return {
+            ok: false,
+            summary: 'No project selected.',
+            data: { error: 'Import or select an APK project before exporting to Git.' },
+          };
+        }
+
+        const repoKey = asString(args.repoKey).trim();
+        const repoUrl = asString(args.repoUrl).trim();
+        const branch = asString(args.branch).trim() || undefined;
+        const dryRun = Boolean(args.dryRun);
+
+        if (!dryRun && !repoKey && !repoUrl) {
+          return {
+            ok: false,
+            summary: 'Missing target repository URL or repoKey.',
+            data: { error: 'Provide either repoUrl (HTTPS GitHub/GitLab/Bitbucket URL) or repoKey of a cloned workspace, or set dryRun: true.' },
+          };
+        }
+
+        const decRes = await ensureDecompilation(ctx, project, false);
+        if (!decRes.ok) {
+          return { ok: false, summary: 'Failed to prepare project for export.', data: { error: decRes.error } };
+        }
+
+        ctx.onToolProgress?.(`Collecting assets, native ELF & DB reports for ${project.name}…`);
+        const revisions = await editorStorage.getRevisions(project.id);
+        const extras = await collectGitHubExportExtras(project, decRes.extraction, decRes.data);
+
+        const optBool = (key: keyof GitHubExportOptions): boolean =>
+          typeof args[key] === 'boolean' ? Boolean(args[key]) : Boolean(DEFAULT_GITHUB_EXPORT_OPTIONS[key]);
+
+        const options: GitHubExportOptions = {
+          includeJavaLike: optBool('includeJavaLike'),
+          includeSmali: optBool('includeSmali'),
+          includeXml: optBool('includeXml'),
+          includeResources: optBool('includeResources'),
+          includeEdits: optBool('includeEdits'),
+          includeAssetsAndConfigs: optBool('includeAssetsAndConfigs'),
+          includeDatabaseReports: optBool('includeDatabaseReports'),
+          includeNativeReports: optBool('includeNativeReports'),
+          includeAndroidResLayout: optBool('includeAndroidResLayout'),
+          includeCiAndChecks: optBool('includeCiAndChecks'),
+        };
+
+        const bundle = buildGitHubExportBundle(project, decRes.data, revisions, options, extras);
+        const combinedSkipped: Array<{ path: string; reason: string }> = [];
+        const seenSkipped = new Set<string>();
+        const pushSkip = (path: string, reason: string) => {
+          if (seenSkipped.has(path)) return;
+          seenSkipped.add(path);
+          combinedSkipped.push({ path, reason });
+        };
+        for (const p of bundle.skippedOversized) {
+          pushSkip(p, 'Oversized (>1.4 MB per-file export limit)');
+        }
+        for (const item of bundle.skippedAssets) {
+          pushSkip(item.path, item.reason);
+        }
+
+        if (dryRun) {
+          const checklistMarkdown = formatExportChecklistMarkdown({
+            checklist: bundle.checklist,
+            exportedFileCount: bundle.files.length,
+            skippedFiles: combinedSkipped,
+            targetLabel: repoUrl || repoKey || project.name,
+            dryRun: true,
+          });
+          return {
+            ok: true,
+            summary: `Dry-run export prepared: ${bundle.files.length} files, ${combinedSkipped.length} skipped item(s).`,
+            data: {
+              dryRun: true,
+              projectId: project.id,
+              projectName: project.name,
+              autoExtracted: decRes.autoExtracted,
+              autoDecompiled: decRes.autoRan,
+              exportedFileCount: bundle.files.length,
+              totalBytes: bundle.totalBytes,
+              counts: bundle.counts,
+              checklist: bundle.checklist,
+              skippedFiles: combinedSkipped.slice(0, 100),
+              totalSkippedCount: combinedSkipped.length,
+              samplePaths: bundle.files.slice(0, 40).map((f) => f.path),
+              checklistMarkdown,
+            },
+          };
+        }
+
+        const commitMessage =
+          asString(args.commitMessage).trim() ||
+          `Export full REA analysis & working-copy edits for ${project.name}`;
+
+        ctx.onToolProgress?.(`Uploading ${bundle.files.length} file(s) in bounded chunks…`);
+        const pushResult = await pushBulkFilesInChunks({
+          repoKey: repoKey || undefined,
+          repoUrl: repoUrl || undefined,
+          branch,
+          commitMessage,
+          files: bundle.files.map((f) => ({ path: f.path, content: f.content, encoding: 'utf8' as const })),
+          onProgress: (p) => {
+            ctx.onToolProgress?.(
+              `Uploading chunk ${p.chunkIndex}/${p.totalChunks} (${p.pushedSoFar}/${p.totalFiles} files)…`,
+            );
+          },
+        });
+
+        for (const sk of pushResult.skippedOversized) {
+          pushSkip(sk.path, sk.reason);
+        }
+
+        const targetLabel = `${pushResult.provider}:${pushResult.owner}/${pushResult.repo}@${pushResult.branch}`;
+        const checklistMarkdown = formatExportChecklistMarkdown({
+          checklist: bundle.checklist,
+          exportedFileCount: pushResult.pushedFiles.length,
+          skippedFiles: combinedSkipped,
+          targetLabel,
+          commitSha: pushResult.commitSha,
+          commitUrl: pushResult.commitUrl,
+          totalChunks: pushResult.totalChunks,
+        });
+
+        ctx.recordActivity(
+          'AI Exported Project to Git',
+          `${pushResult.pushedFiles.length} files pushed to ${targetLabel} (${pushResult.commitSha.slice(0, 7) || 'committed'}).`,
+        );
+
+        return {
+          ok: true,
+          summary: `Exported ${pushResult.pushedFiles.length} file(s) across ${pushResult.totalChunks} chunk(s) to ${targetLabel} (${pushResult.commitSha.slice(0, 7) || 'committed'}). ${combinedSkipped.length} skipped item(s).`,
+          data: {
+            provider: pushResult.provider,
+            owner: pushResult.owner,
+            repo: pushResult.repo,
+            branch: pushResult.branch,
+            repoKey: pushResult.repoKey,
+            commitSha: pushResult.commitSha,
+            commitUrl: pushResult.commitUrl,
+            commitShas: pushResult.commitShas,
+            totalChunks: pushResult.totalChunks,
+            committedPerChunk: pushResult.committedPerChunk,
+            exportedFileCount: pushResult.pushedFiles.length,
+            counts: bundle.counts,
+            checklist: bundle.checklist,
+            skippedFiles: combinedSkipped.slice(0, 100),
+            totalSkippedCount: combinedSkipped.length,
+            checklistMarkdown,
+          },
         };
       }
 

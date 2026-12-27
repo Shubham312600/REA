@@ -55,8 +55,10 @@ import {
   isValidGitRepo,
   listProviderRepos,
   listWorkspacesInSession,
+  makeRepoKey,
   parseGitRepoUrl,
   pullRepository,
+  pushBulkChunkToProvider,
   pushWorkspaceChanges,
   redactGitError,
   removeWorkspaceFromSession,
@@ -1223,6 +1225,152 @@ async function startServer() {
         ok: false,
         code: 'GIT_PUSH_ERROR',
         message: redactGitError(err, 'Failed to push changes to remote.'),
+      });
+    }
+  });
+
+  app.post('/api/git/bulk-push', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      repoKey?: unknown;
+      repoUrl?: unknown;
+      provider?: unknown;
+      owner?: unknown;
+      repo?: unknown;
+      branch?: unknown;
+      commitMessage?: unknown;
+      files?: unknown;
+      baseTreeSha?: unknown;
+      parentCommitSha?: unknown;
+      expectedHeadSha?: unknown;
+      commitNow?: unknown;
+    };
+
+    const sid = extractSessionId(req);
+    const repoKey = typeof body.repoKey === 'string' ? body.repoKey.trim() : '';
+    const existingWs = repoKey ? getWorkspaceFromSession(sid, repoKey) : null;
+
+    let provider = existingWs?.provider;
+    let owner = existingWs?.owner;
+    let repo = existingWs?.repo;
+    let branch = existingWs?.branch;
+
+    if (!provider || !owner || !repo || !branch) {
+      if (typeof body.repoUrl === 'string' && body.repoUrl.trim()) {
+        const parsed = parseGitRepoUrl(body.repoUrl);
+        if (!parsed) {
+          res.status(400).json({
+            ok: false,
+            code: 'INVALID_REPO_TARGET',
+            message: 'Provide a valid HTTPS GitHub, GitLab, or Bitbucket repository URL.',
+          });
+          return;
+        }
+        provider = parsed.provider;
+        owner = parsed.owner;
+        repo = parsed.repo;
+        branch =
+          typeof body.branch === 'string' && body.branch.trim()
+            ? body.branch.trim()
+            : parsed.branch || 'main';
+      } else if (
+        isValidGitProvider(body.provider) &&
+        typeof body.owner === 'string' &&
+        typeof body.repo === 'string'
+      ) {
+        provider = body.provider;
+        owner = body.owner.trim();
+        repo = body.repo.trim();
+        branch =
+          typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : 'main';
+      }
+    }
+
+    if (
+      !provider ||
+      !owner ||
+      !repo ||
+      !branch ||
+      !isValidGitOwnerPath(provider, owner) ||
+      !isValidGitRepo(repo) ||
+      !isValidGitBranch(branch)
+    ) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_REPO_TARGET',
+        message: 'Invalid Git provider, owner, repository name, or branch name.',
+      });
+      return;
+    }
+
+    const auth = resolveGitProviderAuth(sid, provider);
+    if (!auth) {
+      res.status(401).json({
+        ok: false,
+        code: 'NOT_CONNECTED',
+        message: `Connect your ${provider} account before pushing.`,
+      });
+      return;
+    }
+
+    const shaRe = /^[a-f0-9]{7,64}$/i;
+    const baseTreeSha =
+      typeof body.baseTreeSha === 'string' && shaRe.test(body.baseTreeSha)
+        ? body.baseTreeSha
+        : undefined;
+    const parentCommitSha =
+      typeof body.parentCommitSha === 'string' && shaRe.test(body.parentCommitSha)
+        ? body.parentCommitSha
+        : undefined;
+    const expectedHeadSha =
+      typeof body.expectedHeadSha === 'string' && shaRe.test(body.expectedHeadSha)
+        ? body.expectedHeadSha
+        : undefined;
+    const commitNow = body.commitNow !== false;
+    const commitMessage =
+      typeof body.commitMessage === 'string' && body.commitMessage.trim().length > 0
+        ? body.commitMessage.trim()
+        : 'Export project from APK Inspector Studio (REA)';
+
+    try {
+      const result = await pushBulkChunkToProvider({
+        provider,
+        owner,
+        repo,
+        branch,
+        token: auth.token,
+        commitMessage,
+        files: body.files as Array<{ path: string; content: string; encoding?: 'utf8' | 'base64' }>,
+        baseTreeSha,
+        parentCommitSha,
+        expectedHeadSha,
+        commitNow,
+      });
+
+      // Keep cloned workspace HEAD in sync when a bulk export commits to the same branch
+      const matchedWs =
+        existingWs ?? getWorkspaceFromSession(sid, makeRepoKey(provider, owner, repo, branch));
+      if (matchedWs && result.commitSha) {
+        matchedWs.headCommitSha = result.commitSha;
+        matchedWs.lastPulledAt = new Date().toISOString();
+      }
+
+      res.json({
+        ok: true,
+        ...result,
+        owner,
+        repo,
+        branch,
+        repoKey: makeRepoKey(provider, owner, repo, branch),
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        code: 'GIT_BULK_PUSH_ERROR',
+        message: redactGitError(err, 'Failed to push bulk export chunk to remote.'),
       });
     }
   });

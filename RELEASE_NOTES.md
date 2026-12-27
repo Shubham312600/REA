@@ -1,18 +1,33 @@
-# REA v2.0.20 — Multi-Provider Git (GitHub, GitLab & Bitbucket) Clone, Pull & Push
+# REA v2.0.23 — One-Command AI Git Export & Checklist (Batch 3)
 
-Adds server-side HTTPS Git integration for **GitHub**, **GitLab**, and **Bitbucket** so both users and the built-in AI agent can clone repositories, pull remote updates, read/edit files in an isolated session workspace, and push commits back without external CLI access or storing tokens in the browser.
+Connects REA's expanded export bundle and multi-provider chunked bulk push directly to the built-in AI agent so one chat command extracts, decompiles, uploads across chunks to **GitHub**, **GitLab**, or **Bitbucket**, and outputs an exact exported-vs-skipped checklist.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.20`
-- **Version code:** `122`
-- **Release tag:** `v2.0.20`
+- **App version:** `2.0.23`
+- **Version code:** `125`
+- **Release tag:** `v2.0.23`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.20
+## What's New in v2.0.23
+
+- **One-Command AI Bulk Export (`git_export_project_to_repo`, 40th AI tool):** Automatically runs extraction and decompilation on demand, collects `res/` XML layouts, redacted text assets/configs, native `.so` ELF reports, SQLite schema/preview reports, APK analysis summaries, saved edits, and verification CI checks, uploads everything across bounded chunks via **GitHub**, **GitLab**, or **Bitbucket**, and returns an honest exported-vs-skipped checklist (also supports `dryRun: true`).
+- **Shared Checklist Report (`githubExportBuilder.ts`, `ProjectGitHubSyncCard.tsx`):** Adds a shared Markdown checklist formatter for the AI agent and a matching collapsible **Export Checklist** preview inside the GitHub Sync card.
+
+### Previous (v2.0.22)
+
+- **Multi-Provider Chunked Bulk Push (`server/gitService.ts`, `server.ts`):** Adds `POST /api/git/bulk-push` and `pushBulkChunkToProvider(...)` supporting **GitHub** (single atomic commit across chunks via Git Trees + base64 blobs, with empty-repository bootstrapping), **GitLab** (create/update detection, `start_branch`, and base64 actions), and **Bitbucket** (`multipart/form-data` text and binary blobs) with strict per-file/chunk bounds, duplicate/traversal blocking, remote HEAD conflict checks, and error redaction.
+- **Client Chunk Orchestrator (`src/features/git/gitClient.ts`):** Adds `splitFilesIntoBulkChunks(...)` and `pushBulkFilesInChunks(...)` to upload large export bundles with progress reporting while tracking any oversized skipped files cleanly.
+
+### Previous (v2.0.21)
+
+- **Expanded Export Bundle (`githubExportBuilder.ts`, `githubExportExtras.ts`, `ProjectGitHubSyncCard.tsx`):** Adds optional toggles and automatic collection for redacted text `assets/` and config files, static native `.so` ELF reports (`reports/native-libs/`), SQLite schema and bounded redacted row previews (`reports/databases/`), APK analysis summaries (`reports/apk-analysis-summary.json`), `res/` XML layout mirroring with edits overlaid, and an executable verification check (`scripts/verify-export.mjs` + `.github/workflows/verify-export.yml`).
+- **Truthful Export Checklist (`README.md`, `rea-export-manifest.json`):** Every export now records what is present, metadata/summary-only, skipped, or missing — explicitly noting that reconstructed Java-like views are not original Kotlin/Java source.
+
+### Previous (v2.0.20)
 
 - **Multi-Provider Git Backend (`server/gitService.ts`, `server.ts`):** Adds pure-HTTPS REST API routes (`/api/git/status`, `/connect`, `/disconnect`, `/repos`, `/clone`, `/pull`, `/files`, `/file/read`, `/file/write`, `/push`, `/remove`) for **GitHub**, **GitLab** (including nested groups), and **Bitbucket** with strict host allowlisting, no shell spawning, path traversal and `.git` write blocking, origin checks on mutations, secret redaction, and conflict-preserving pulls.
 - **Built-in AI Agent Git Tools (`src/features/ai/reaAgentTools.ts`, `src/features/ai/reaToolExecutor.ts`, `src/features/git/gitClient.ts`):** Registers 8 new live tools (`git_get_status`, `git_list_repos`, `git_clone_repo`, `git_pull_repo`, `git_list_cloned_files`, `git_read_cloned_file`, `git_write_cloned_file`, `git_push_changes`) so the AI agent can clone, pull, edit, and push code directly from chat.

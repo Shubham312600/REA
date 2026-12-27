@@ -33,12 +33,17 @@ const MAX_CLONE_FILES_HARD_CAP = 250;
 const MAX_TEXT_FILE_BYTES = 512_000;
 const MAX_REPO_SNAPSHOT_BYTES = 8_000_000;
 const MAX_PUSH_FILES = 150;
+export const MAX_BULK_FILES_PER_CHUNK = 100;
+export const MAX_BULK_FILE_BYTES = 1_500_000;
+export const MAX_BULK_CHUNK_BYTES = 2_800_000;
+const MAX_GITLAB_TREE_PAGES = 20;
 const FETCH_TIMEOUT_MS = 25_000;
 const FETCH_CONCURRENCY = 6;
 
 const GITLAB_SEGMENT_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const BITBUCKET_WORKSPACE_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const SHA_RE = /^[a-f0-9]{7,64}$/i;
+const BASE64_CONTENT_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
 const BINARY_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'tiff', 'psd',
@@ -1459,3 +1464,481 @@ export async function pushWorkspaceChanges(params: {
     summary: summarizeWorkspace(workspace),
   };
 }
+
+export interface GitBulkPushFileInput {
+  path: string;
+  content: string;
+  encoding?: 'utf8' | 'base64';
+}
+
+export interface NormalizedGitBulkFile {
+  path: string;
+  content: string;
+  encoding: 'utf8' | 'base64';
+  byteSize: number;
+}
+
+export interface GitBulkPushChunkParams {
+  provider: GitProvider;
+  owner: string;
+  repo: string;
+  branch: string;
+  token: string;
+  commitMessage: string;
+  files: GitBulkPushFileInput[];
+  baseTreeSha?: string;
+  parentCommitSha?: string;
+  expectedHeadSha?: string;
+  commitNow: boolean;
+}
+
+export interface GitBulkPushChunkResult {
+  provider: GitProvider;
+  treeSha?: string;
+  parentCommitSha: string;
+  commitSha?: string;
+  commitUrl?: string;
+  commitNow: boolean;
+  committedPerChunk: boolean;
+  pushedCount: number;
+  pushedFiles: string[];
+}
+
+export function normalizeAndValidateBulkFiles(rawFiles: unknown): {
+  files: NormalizedGitBulkFile[];
+  totalBytes: number;
+} {
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+    throw new Error(`Each bulk push chunk must include 1 to ${MAX_BULK_FILES_PER_CHUNK} files.`);
+  }
+  if (rawFiles.length > MAX_BULK_FILES_PER_CHUNK) {
+    throw new Error(`Bulk push chunk exceeds the maximum of ${MAX_BULK_FILES_PER_CHUNK} files.`);
+  }
+
+  const seenPaths = new Set<string>();
+  const normalized: NormalizedGitBulkFile[] = [];
+  let totalBytes = 0;
+
+  for (const entry of rawFiles) {
+    if (typeof entry !== 'object' || entry === null) {
+      throw new Error('Malformed file entry in bulk push chunk.');
+    }
+    const obj = entry as { path?: unknown; content?: unknown; encoding?: unknown };
+    const safePath = sanitizeGitFilePath(obj.path);
+    if (!safePath) {
+      throw new Error('Unsafe or invalid file path rejected in bulk push chunk.');
+    }
+    if (seenPaths.has(safePath)) {
+      throw new Error(`Duplicate file path "${safePath}" in bulk push chunk.`);
+    }
+    seenPaths.add(safePath);
+
+    if (typeof obj.content !== 'string') {
+      throw new Error(`File "${safePath}" is missing string content.`);
+    }
+
+    const encoding: 'utf8' | 'base64' = obj.encoding === 'base64' ? 'base64' : 'utf8';
+    let cleanContent = obj.content;
+    let byteSize = 0;
+
+    if (encoding === 'base64') {
+      cleanContent = obj.content.replace(/\s+/g, '');
+      if (cleanContent.length % 4 !== 0 || !BASE64_CONTENT_RE.test(cleanContent)) {
+        throw new Error(`File "${safePath}" contains invalid base64 content.`);
+      }
+      byteSize = Buffer.from(cleanContent, 'base64').byteLength;
+    } else {
+      byteSize = Buffer.byteLength(cleanContent, 'utf8');
+    }
+
+    if (byteSize > MAX_BULK_FILE_BYTES) {
+      throw new Error(
+        `File "${safePath}" exceeds the ${(MAX_BULK_FILE_BYTES / 1_000_000).toFixed(1)} MB per-file limit.`,
+      );
+    }
+    totalBytes += byteSize;
+    if (totalBytes > MAX_BULK_CHUNK_BYTES) {
+      throw new Error(
+        `Bulk push chunk exceeds the ${(MAX_BULK_CHUNK_BYTES / 1_000_000).toFixed(1)} MB size limit.`,
+      );
+    }
+
+    normalized.push({ path: safePath, content: cleanContent, encoding, byteSize });
+  }
+
+  return { files: normalized, totalBytes };
+}
+
+async function fetchGitLabExistingPaths(
+  projectBase: string,
+  ref: string,
+  token: string,
+): Promise<{ paths: Set<string>; truncated: boolean }> {
+  const paths = new Set<string>();
+  let truncated = false;
+  for (let page = 1; page <= MAX_GITLAB_TREE_PAGES; page += 1) {
+    const treeRes = await providerFetch(
+      'gitlab',
+      `${projectBase}/repository/tree?ref=${encodeURIComponent(ref)}&recursive=true&per_page=100&page=${page}`,
+      token,
+    );
+    if (!treeRes.ok) {
+      if (treeRes.status === 404) return { paths, truncated: false };
+      throw new Error(treeRes.message);
+    }
+    const rows = Array.isArray(treeRes.data) ? treeRes.data : [];
+    for (const r of rows) {
+      const entry = r as { type?: string; path?: string };
+      if (entry.type === 'blob' && entry.path) {
+        const safe = sanitizeGitFilePath(entry.path);
+        if (safe) paths.add(safe);
+      }
+    }
+    const nextPage = treeRes.headers.get('x-next-page');
+    if (!nextPage || rows.length < 100) {
+      return { paths, truncated: false };
+    }
+    if (page === MAX_GITLAB_TREE_PAGES) truncated = true;
+  }
+  return { paths, truncated };
+}
+
+/**
+ * Pushes a single bounded chunk of UTF-8 or base64 files to GitHub, GitLab, or Bitbucket
+ * without relying on the single-workspace clone cap.
+ *
+ * - GitHub supports multi-chunk atomic commits via `baseTreeSha` + `parentCommitSha` + `commitNow`.
+ * - GitLab and Bitbucket commit each chunk sequentially onto the target branch.
+ */
+export async function pushBulkChunkToProvider(
+  params: GitBulkPushChunkParams,
+): Promise<GitBulkPushChunkResult> {
+  const { provider, owner, repo, branch, token } = params;
+  if (!isValidGitOwnerPath(provider, owner) || !isValidGitRepo(repo) || !isValidGitBranch(branch)) {
+    throw new Error('Invalid repository owner, name, or branch.');
+  }
+  if (!token || token.trim().length < 6) {
+    throw new Error(`Connect your ${provider} account before pushing.`);
+  }
+
+  const { files } = normalizeAndValidateBulkFiles(params.files);
+  const safeMessage = redactGitError(
+    params.commitMessage.trim() || 'Export project from APK Inspector Studio (REA)',
+    'Export project from REA',
+  ).slice(0, 500);
+
+  if (params.expectedHeadSha && !SHA_RE.test(params.expectedHeadSha)) {
+    throw new Error('Invalid expected commit SHA.');
+  }
+
+  if (provider === 'github') {
+    const repoBase = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+    let baseTreeSha =
+      params.baseTreeSha && SHA_RE.test(params.baseTreeSha) ? params.baseTreeSha : undefined;
+    let parentCommitSha =
+      params.parentCommitSha && SHA_RE.test(params.parentCommitSha)
+        ? params.parentCommitSha
+        : undefined;
+
+    if (!baseTreeSha || !parentCommitSha) {
+      const refRes = await providerFetch(
+        'github',
+        `${repoBase}/git/ref/heads/${encodeURIComponent(branch)}`,
+        token,
+      );
+
+      if (refRes.ok) {
+        const sha = (refRes.data as { object?: { sha?: string } })?.object?.sha || '';
+        if (!sha) throw new Error('GitHub branch reference is missing a commit SHA.');
+        if (params.expectedHeadSha && sha !== params.expectedHeadSha) {
+          throw new Error(
+            'Remote branch has newer commits. Pull the latest changes first before pushing.',
+          );
+        }
+        parentCommitSha = sha;
+        const commitRes = await providerFetch('github', `${repoBase}/git/commits/${sha}`, token);
+        if (!commitRes.ok) throw new Error(commitRes.message);
+        baseTreeSha = (commitRes.data as { tree?: { sha?: string } })?.tree?.sha || '';
+        if (!baseTreeSha) throw new Error('Unable to read base commit tree from GitHub.');
+      } else if (refRes.status === 404 || refRes.status === 409) {
+        const repoRes = await providerFetch('github', repoBase, token);
+        const defaultBranch =
+          repoRes.ok && typeof (repoRes.data as { default_branch?: unknown })?.default_branch === 'string'
+            ? (repoRes.data as { default_branch: string }).default_branch
+            : 'main';
+        const defaultRef = await providerFetch(
+          'github',
+          `${repoBase}/git/ref/heads/${encodeURIComponent(defaultBranch)}`,
+          token,
+        );
+        if (defaultRef.ok && (defaultRef.data as { object?: { sha?: string } })?.object?.sha) {
+          parentCommitSha = (defaultRef.data as { object: { sha: string } }).object.sha;
+          const commitRes = await providerFetch(
+            'github',
+            `${repoBase}/git/commits/${parentCommitSha}`,
+            token,
+          );
+          if (!commitRes.ok) throw new Error(commitRes.message);
+          baseTreeSha = (commitRes.data as { tree?: { sha?: string } })?.tree?.sha || '';
+          if (!baseTreeSha) throw new Error('Unable to read default branch tree from GitHub.');
+          if (branch !== defaultBranch) {
+            const createRefRes = await providerFetch('github', `${repoBase}/git/refs`, token, {
+              method: 'POST',
+              body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: parentCommitSha }),
+            });
+            if (!createRefRes.ok) throw new Error(createRefRes.message);
+          }
+        } else {
+          // Empty repository bootstrap so Git Data API has a root commit & tree
+          const seedContent = Buffer.from(
+            `# ${repo}\n\nInitialized by APK Inspector Studio (REA).\n`,
+            'utf8',
+          ).toString('base64');
+          const seedRes = await providerFetch('github', `${repoBase}/contents/README.md`, token, {
+            method: 'PUT',
+            body: JSON.stringify({
+              message: 'Initial commit (REA workspace)',
+              content: seedContent,
+              branch,
+            }),
+          });
+          if (!seedRes.ok) throw new Error(seedRes.message);
+          parentCommitSha = (seedRes.data as { commit?: { sha?: string } })?.commit?.sha || '';
+          if (!parentCommitSha) throw new Error('Failed to bootstrap empty GitHub repository.');
+          const commitRes = await providerFetch(
+            'github',
+            `${repoBase}/git/commits/${parentCommitSha}`,
+            token,
+          );
+          if (!commitRes.ok) throw new Error(commitRes.message);
+          baseTreeSha = (commitRes.data as { tree?: { sha?: string } })?.tree?.sha || '';
+          if (!baseTreeSha) throw new Error('Unable to read bootstrapped GitHub tree.');
+        }
+      } else {
+        throw new Error(refRes.message);
+      }
+    }
+
+    const treeEntries = await mapWithConcurrency(files, FETCH_CONCURRENCY, async (file) => {
+      if (file.encoding === 'base64') {
+        const blobRes = await providerFetch('github', `${repoBase}/git/blobs`, token, {
+          method: 'POST',
+          body: JSON.stringify({ content: file.content, encoding: 'base64' }),
+        });
+        if (!blobRes.ok) throw new Error(blobRes.message);
+        const blobSha = (blobRes.data as { sha?: string })?.sha;
+        if (!blobSha) throw new Error(`GitHub did not return a blob SHA for "${file.path}".`);
+        return { path: file.path, mode: '100644' as const, type: 'blob' as const, sha: blobSha };
+      }
+      return {
+        path: file.path,
+        mode: '100644' as const,
+        type: 'blob' as const,
+        content: file.content,
+      };
+    });
+
+    const treeRes = await providerFetch('github', `${repoBase}/git/trees`, token, {
+      method: 'POST',
+      body: JSON.stringify({ base_tree: baseTreeSha, tree: treeEntries }),
+    });
+    if (!treeRes.ok) throw new Error(treeRes.message);
+    const newTreeSha = (treeRes.data as { sha?: string })?.sha;
+    if (!newTreeSha) throw new Error('GitHub did not return a tree SHA.');
+
+    if (!params.commitNow) {
+      return {
+        provider,
+        treeSha: newTreeSha,
+        parentCommitSha,
+        commitNow: false,
+        committedPerChunk: false,
+        pushedCount: files.length,
+        pushedFiles: files.map((f) => f.path),
+      };
+    }
+
+    const commitRes = await providerFetch('github', `${repoBase}/git/commits`, token, {
+      method: 'POST',
+      body: JSON.stringify({
+        message: safeMessage,
+        tree: newTreeSha,
+        parents: [parentCommitSha],
+      }),
+    });
+    if (!commitRes.ok) throw new Error(commitRes.message);
+    const commitSha = (commitRes.data as { sha?: string })?.sha || '';
+    if (!commitSha) throw new Error('GitHub did not return a commit SHA.');
+    const commitUrl =
+      (commitRes.data as { html_url?: string })?.html_url ||
+      `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commit/${commitSha}`;
+
+    const refUpdate = await providerFetch(
+      'github',
+      `${repoBase}/git/refs/heads/${encodeURIComponent(branch)}`,
+      token,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ sha: commitSha, force: false }),
+      },
+    );
+    if (!refUpdate.ok) throw new Error(refUpdate.message);
+
+    return {
+      provider,
+      treeSha: newTreeSha,
+      parentCommitSha: commitSha,
+      commitSha,
+      commitUrl,
+      commitNow: true,
+      committedPerChunk: false,
+      pushedCount: files.length,
+      pushedFiles: files.map((f) => f.path),
+    };
+  }
+
+  if (provider === 'gitlab') {
+    const projectId = encodeURIComponent(`${owner}/${repo}`);
+    const projectBase = `/api/v4/projects/${projectId}`;
+    const branchRes = await providerFetch(
+      'gitlab',
+      `${projectBase}/repository/branches/${encodeURIComponent(branch)}`,
+      token,
+    );
+
+    let startBranch: string | undefined;
+    let existingPaths = new Set<string>();
+
+    if (branchRes.ok) {
+      const headSha = (branchRes.data as { commit?: { id?: string } })?.commit?.id || '';
+      if (params.expectedHeadSha && headSha && headSha !== params.expectedHeadSha) {
+        throw new Error(
+          'Remote branch has newer commits. Pull the latest changes first before pushing.',
+        );
+      }
+      const tree = await fetchGitLabExistingPaths(projectBase, branch, token);
+      existingPaths = tree.paths;
+      if (tree.truncated) {
+        // Check remaining target paths explicitly via HEAD so create vs update never collides
+        await mapWithConcurrency(
+          files.filter((f) => !existingPaths.has(f.path)),
+          FETCH_CONCURRENCY,
+          async (file) => {
+            const existsRes = await providerFetch(
+              'gitlab',
+              `${projectBase}/repository/files/${encodeURIComponent(file.path)}?ref=${encodeURIComponent(branch)}`,
+              token,
+              { method: 'HEAD' },
+            );
+            if (existsRes.ok) existingPaths.add(file.path);
+          },
+        );
+      }
+    } else if (branchRes.status === 404) {
+      const infoRes = await providerFetch('gitlab', projectBase, token);
+      const defaultBranch =
+        infoRes.ok && typeof (infoRes.data as { default_branch?: unknown })?.default_branch === 'string'
+          ? (infoRes.data as { default_branch: string }).default_branch
+          : '';
+      if (defaultBranch && defaultBranch !== branch) {
+        const defaultBranchRes = await providerFetch(
+          'gitlab',
+          `${projectBase}/repository/branches/${encodeURIComponent(defaultBranch)}`,
+          token,
+        );
+        if (defaultBranchRes.ok) {
+          startBranch = defaultBranch;
+          const tree = await fetchGitLabExistingPaths(projectBase, defaultBranch, token);
+          existingPaths = tree.paths;
+        }
+      }
+    } else {
+      throw new Error(branchRes.message);
+    }
+
+    const actions = files.map((file) => ({
+      action: existingPaths.has(file.path) ? ('update' as const) : ('create' as const),
+      file_path: file.path,
+      content: file.content,
+      encoding: file.encoding === 'base64' ? ('base64' as const) : ('text' as const),
+    }));
+
+    const commitPayload: Record<string, unknown> = {
+      branch,
+      commit_message: safeMessage,
+      actions,
+    };
+    if (startBranch) commitPayload.start_branch = startBranch;
+
+    const commitRes = await providerFetch('gitlab', `${projectBase}/repository/commits`, token, {
+      method: 'POST',
+      body: JSON.stringify(commitPayload),
+    });
+    if (!commitRes.ok) throw new Error(commitRes.message);
+
+    const data = commitRes.data as { id?: string; web_url?: string };
+    const commitSha = data.id || '';
+    const commitUrl =
+      data.web_url || `https://gitlab.com/${owner}/${repo}/-/commit/${commitSha}`;
+
+    return {
+      provider,
+      parentCommitSha: commitSha,
+      commitSha,
+      commitUrl,
+      commitNow: true,
+      committedPerChunk: true,
+      pushedCount: files.length,
+      pushedFiles: files.map((f) => f.path),
+    };
+  }
+
+  // Bitbucket Cloud API 2.0: multipart/form-data commit supporting both text and binary blobs
+  const remoteHeadSha = await fetchBranchHeadSha('bitbucket', owner, repo, branch, token);
+  if (params.expectedHeadSha && remoteHeadSha && remoteHeadSha !== params.expectedHeadSha) {
+    throw new Error(
+      'Remote branch has newer commits. Pull the latest changes first before pushing.',
+    );
+  }
+
+  const form = new FormData();
+  form.append('branch', branch);
+  form.append('message', safeMessage);
+  for (const file of files) {
+    const filename = file.path.split('/').pop() || 'file';
+    if (file.encoding === 'base64') {
+      const bytes = new Uint8Array(Buffer.from(file.content, 'base64'));
+      form.append(file.path, new Blob([bytes], { type: 'application/octet-stream' }), filename);
+    } else {
+      form.append(file.path, new Blob([file.content], { type: 'text/plain;charset=utf-8' }), filename);
+    }
+  }
+
+  const srcRes = await providerFetch(
+    'bitbucket',
+    `/2.0/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/src`,
+    token,
+    {
+      method: 'POST',
+      body: form,
+    },
+  );
+  if (!srcRes.ok) throw new Error(srcRes.message);
+
+  const commitSha = await fetchBranchHeadSha('bitbucket', owner, repo, branch, token);
+  const commitUrl = commitSha
+    ? `https://bitbucket.org/${owner}/${repo}/commits/${commitSha}`
+    : `https://bitbucket.org/${owner}/${repo}/src/${encodeURIComponent(branch)}`;
+
+  return {
+    provider,
+    parentCommitSha: commitSha,
+    commitSha,
+    commitUrl,
+    commitNow: true,
+    committedPerChunk: true,
+    pushedCount: files.length,
+    pushedFiles: files.map((f) => f.path),
+  };
+}
+

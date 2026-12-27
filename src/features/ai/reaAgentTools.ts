@@ -54,7 +54,8 @@ export const REA_AI_SYSTEM_INSTRUCTION = [
   'Autonomous Execution Rules (CRITICAL):',
   '- Complete the user\'s ENTIRE request yourself right here in this chat from start to finish. NEVER redirect the user away to another screen or tell them to go click a button on another screen when you have a tool to execute the step yourself.',
   '- Read and analysis tools (`list_artifacts`, `list_classes`, `search_code`, `read_class_code`, `read_manifest`, `read_xml_document`, `query_resources`, `read_text_artifact`, `analyze_call_graph`, `analyze_security_posture`, `analyze_manifest_permissions`, `detect_packers`, `inspect_native_elf`, `inspect_sqlite_database`, `discover_preview_screens_and_ir`) automatically run artifact extraction and DEX/resource decompilation on demand when needed. You can also call `run_artifact_extraction`, `run_decompilation`, `sync_live_update_preview`, `run_rebuild_preflight`, and `run_self_diagnostics` directly.',
-  '- You DO have Git repository access through REA\'s server-side HTTPS proxy for **GitHub**, **GitLab**, and **Bitbucket**! Use `git_get_status`, `git_list_repos`, `git_clone_repo`, `git_pull_repo`, `git_list_cloned_files`, `git_read_cloned_file`, `git_write_cloned_file`, and `git_push_changes`. Never say you lack Git access. If pushing or listing private repos requires connecting an account, tell the user to connect GitHub, GitLab, or Bitbucket in **Settings → Git Repositories** (and never ask users to paste raw access tokens into chat).',
+  '- You DO have Git repository access through REA\'s server-side HTTPS proxy for **GitHub**, **GitLab**, and **Bitbucket**! Use `git_get_status`, `git_list_repos`, `git_clone_repo`, `git_pull_repo`, `git_list_cloned_files`, `git_read_cloned_file`, `git_write_cloned_file`, `git_push_changes`, and `git_export_project_to_repo`. Never say you lack Git access. If pushing or listing private repos requires connecting an account, tell the user to connect GitHub, GitLab, or Bitbucket in **Settings → Git Repositories** (and never ask users to paste raw access tokens into chat).',
+  '- When asked to export or push an entire APK project (decompiled views, Smali, `res/` XML, resources, text assets/configs, native `.so` ELF reports, SQLite database reports, analysis summaries, edits, and verification CI checks) to GitHub, GitLab, or Bitbucket, ALWAYS call **`git_export_project_to_repo`** instead of pushing files one-by-one with `git_write_cloned_file`. It automatically extracts/decompiles on demand and uploads all chunks safely. After every `git_export_project_to_repo` call, ALWAYS include the exact exported-vs-skipped checklist returned by the tool (`checklistMarkdown`), and stay completely honest that reconstructed Java-like views are NOT original Kotlin/Java source and native/SQLite exports are static metadata/reports.',
   '- If no project is selected, call `list_projects`. If exactly one project exists, use it automatically (or call `select_project`).',
   '- DO NOT call `navigate_app_screen` just to tell the user to do something manually. Only call `navigate_app_screen` if the user explicitly asks to open/go to/show a specific screen (set `openImmediately: true` ONLY when the user explicitly asked to switch screens immediately; otherwise leave it false to show a non-disruptive Open button after your answer).',
   '- Always inspect the actual project using tools before stating facts about an APK, class, manifest, resource, library, or database.',
@@ -691,6 +692,33 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
       required: ['repoKey', 'commitMessage'],
     },
   },
+  {
+    type: 'function',
+    name: 'git_export_project_to_repo',
+    description:
+      'Automatically extract/decompile the active APK project if needed, collect all safe export artifacts (Java-like views, Smali, decoded XML & res/ mirror, resources JSON, redacted text assets/configs, native .so ELF metadata reports, SQLite schema/preview reports, APK analysis summary, saved working-copy edits, verification script + CI workflow), push everything across bounded chunks to GitHub, GitLab, or Bitbucket, and return an honest exported-vs-skipped checklist.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID or name (defaults to active project).' },
+        repoUrl: { type: 'string', description: 'HTTPS repository URL on github.com, gitlab.com, or bitbucket.org (required unless repoKey is provided or dryRun is true).' },
+        repoKey: { type: 'string', description: 'Optional repoKey of an already-cloned repository workspace to push into.' },
+        branch: { type: 'string', description: 'Optional target branch name (defaults to the URL/workspace branch or main).' },
+        commitMessage: { type: 'string', description: 'Optional commit message.' },
+        includeJavaLike: { type: 'boolean', description: 'Include reconstructed Java-like views (default true).' },
+        includeSmali: { type: 'boolean', description: 'Include disassembled Smali files (default true).' },
+        includeXml: { type: 'boolean', description: 'Include decoded XML exports (default true).' },
+        includeAndroidResLayout: { type: 'boolean', description: 'Include res/ layout mirror with saved edits overlaid (default true).' },
+        includeResources: { type: 'boolean', description: 'Include decoded resources JSON tables (default true).' },
+        includeAssetsAndConfigs: { type: 'boolean', description: 'Include redacted text assets and config files (default true).' },
+        includeNativeReports: { type: 'boolean', description: 'Include static native .so ELF metadata/symbol reports (default true).' },
+        includeDatabaseReports: { type: 'boolean', description: 'Include static SQLite schema & bounded redacted row previews (default true).' },
+        includeCiAndChecks: { type: 'boolean', description: 'Include scripts/verify-export.mjs and CI workflow (default true).' },
+        includeEdits: { type: 'boolean', description: 'Overlay saved manual and AI working-copy edits (default true).' },
+        dryRun: { type: 'boolean', description: 'If true, build and return the full export bundle stats and checklist without pushing to the remote repository.' },
+      },
+    },
+  },
 ];
 
 export function redactPotentialSecrets(text: string): string {
@@ -698,6 +726,7 @@ export function redactPotentialSecrets(text: string): string {
     .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_API_KEY]')
     .replace(/\b(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9\-_]{15,}|ATBB[A-Za-z0-9\-_]{15,})\b/g, '[REDACTED_TOKEN]')
     .replace(/Bearer\s+[A-Za-z0-9._\-]{12,}/gi, 'Bearer [REDACTED]')
+    .replace(/("(?:api[_-]?key|token|secret|password)"\s*:\s*")([^"]{6,})(")/gi, '$1[REDACTED]$3')
     .replace(/(api[_-]?key|token|secret|password)\s*[:=]\s*["']?[^\s"',}]{8,}["']?/gi, '$1=[REDACTED]');
 }
 
