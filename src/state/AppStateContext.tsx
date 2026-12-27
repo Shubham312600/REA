@@ -30,6 +30,7 @@ import { installSessionStore } from '../core/installSessionStore';
 import { nativeStagingStore } from '../core/nativeStagingStore';
 import { APP_BUILD_INFO, createSecurityLimitsFromPreset } from '../core/security';
 import { localStore } from '../core/storage';
+import { clampAutoContinueMaxBatches } from '../features/ai/reaAutoContinue';
 
 export type AppRoute =
   | { name: 'home' }
@@ -92,6 +93,8 @@ interface AppStateContextValue {
   updateSecurityPreset: (preset: SecurityLimitPreset) => void;
   updateLoggingEnabled: (enabled: boolean) => void;
   updateMinLogLevel: (level: LogLevel) => void;
+  updateAiAutoContinue: (enabled: boolean) => void;
+  updateAiAutoContinueMaxBatches: (maxBatches: number) => void;
   projects: InspectorProject[];
   selectedProjectId: string | null;
   selectedProject: InspectorProject | null;
@@ -442,6 +445,30 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     [updateSettings],
   );
 
+  const updateAiAutoContinue = useCallback(
+    (enabled: boolean) =>
+      updateSettings(
+        { aiAutoContinue: enabled },
+        'AI Auto-Continue Toggled',
+        enabled
+          ? 'AI will automatically resume batch checkpoints and rate-limit cooldowns.'
+          : 'AI will pause and ask before continuing.',
+      ),
+    [updateSettings],
+  );
+
+  const updateAiAutoContinueMaxBatches = useCallback(
+    (maxBatches: number) => {
+      const clamped = clampAutoContinueMaxBatches(maxBatches);
+      updateSettings(
+        { aiAutoContinueMaxBatches: clamped },
+        'AI Auto-Continue Cap Changed',
+        `Max automatic batches set to ${clamped}.`,
+      );
+    },
+    [updateSettings],
+  );
+
   const selectProject = useCallback((projectId: string | null) => {
     setSelectedProjectId(projectId);
     localStore.saveSelectedProjectId(projectId);
@@ -617,6 +644,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       updateSecurityPreset,
       updateLoggingEnabled,
       updateMinLogLevel,
+      updateAiAutoContinue,
+      updateAiAutoContinueMaxBatches,
       projects,
       selectedProjectId,
       selectedProject,
@@ -663,6 +692,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       updateSecurityPreset,
       updateLoggingEnabled,
       updateMinLogLevel,
+      updateAiAutoContinue,
+      updateAiAutoContinueMaxBatches,
       projects,
       selectedProjectId,
       selectedProject,

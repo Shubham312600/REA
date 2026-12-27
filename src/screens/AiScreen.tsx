@@ -38,6 +38,7 @@ import {
   REA_AI_THINKING_LEVELS,
   type ReaAiThinkingLevel,
 } from '../features/ai/reaAgentTools';
+import { decideAutoContinue } from '../features/ai/reaAutoContinue';
 import {
   checkReaAiHealth,
   getEffectiveAiBackendUrl,
@@ -274,8 +275,34 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   const [backendUrlError, setBackendUrlError] = useState<string | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [nowEpochMs, setNowEpochMs] = useState(() => Date.now());
+  const [autoResume, setAutoResume] = useState<{
+    msgId: string;
+    resumeAtEpochMs: number;
+    batchNumber: number;
+    maxBatches: number;
+  } | null>(null);
 
   const priorStepsRef = useRef<unknown[]>(initialSession?.priorSteps ?? []);
+  const autoBatchesUsedRef = useRef(0);
+  const autoResumeTimerRef = useRef<number | null>(null);
+  const continueCheckpointRef = useRef<
+    ((msg: AiChatMessage, fromAuto?: boolean) => Promise<void>) | null
+  >(null);
+
+  const cancelAutoResume = () => {
+    if (autoResumeTimerRef.current !== null) {
+      window.clearTimeout(autoResumeTimerRef.current);
+      autoResumeTimerRef.current = null;
+    }
+    setAutoResume(null);
+  };
+
+  useEffect(() => () => {
+    if (autoResumeTimerRef.current !== null) {
+      window.clearTimeout(autoResumeTimerRef.current);
+      autoResumeTimerRef.current = null;
+    }
+  }, []);
   const buildSessionSaveKey = (
     id: string,
     level: ReaAiThinkingLevel,
@@ -302,7 +329,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     [sessions, historyQuery],
   );
 
-  // Tick a 1s countdown only while a paused message is in its retry cooldown window
+  // Tick a 1s countdown while a paused message is in its retry cooldown or auto-resume window
   useEffect(() => {
     const activePause = messages.find(
       (m) =>
@@ -311,10 +338,11 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
         m.retryAfterSeconds &&
         m.pausedAtEpochMs + m.retryAfterSeconds * 1000 > Date.now(),
     );
-    if (!activePause) return;
+    const activeAuto = autoResume && autoResume.resumeAtEpochMs > Date.now();
+    if (!activePause && !activeAuto) return;
     const timer = window.setInterval(() => setNowEpochMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [messages]);
+  }, [messages, autoResume]);
 
   // If navigated directly to a specific saved session (e.g. from HistoryScreen), load it cleanly
   useEffect(() => {
@@ -332,6 +360,8 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     );
     abortRef.current?.abort();
     setPendingApproval(null);
+    cancelAutoResume();
+    autoBatchesUsedRef.current = 0;
     setIsRunning(false);
     setActiveSessionId(target.id);
     setActiveSessionCreatedAt(target.createdAtEpochMs);
@@ -483,6 +513,8 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   }, [projects.length, selectedProject, crossChatMemory.contextText]);
 
   const handleResetChat = () => {
+    cancelAutoResume();
+    autoBatchesUsedRef.current = 0;
     abortRef.current?.abort();
     setPendingApproval(null);
     priorStepsRef.current = [];
@@ -500,6 +532,8 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   };
 
   const handleOpenSession = (session: AiChatSession) => {
+    cancelAutoResume();
+    autoBatchesUsedRef.current = 0;
     const targetProject = { id: session.projectId, name: session.projectName };
     lastSavedKeyRef.current = buildSessionSaveKey(
       session.id,
@@ -557,6 +591,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   };
 
   const handleStop = () => {
+    cancelAutoResume();
     abortRef.current?.abort();
     if (pendingApproval) {
       pendingApproval.resolve(false);
@@ -681,6 +716,52 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
         const nextRoute = result.deferredRoute;
         setTimeout(() => navigate(nextRoute), 50);
       }
+
+      if (finalCanContinue) {
+        const autoDecision = decideAutoContinue({
+          enabled: settings.aiAutoContinue,
+          pauseReason: finalPauseReason,
+          aborted: result.aborted,
+          errorBanner: result.errorBanner,
+          retryAfterSeconds: result.retryAfterSeconds,
+          autoBatchesUsed: autoBatchesUsedRef.current,
+          maxBatches: settings.aiAutoContinueMaxBatches,
+        });
+        if (autoDecision.shouldAutoContinue) {
+          const nextBatchNumber = autoBatchesUsedRef.current + 1;
+          autoBatchesUsedRef.current = nextBatchNumber;
+          const maxBatches = settings.aiAutoContinueMaxBatches;
+          const resumeSnapshot: AiChatMessage = {
+            id: opts.assistantId,
+            role: 'assistant',
+            text: finalText,
+            errorBanner: result.errorBanner,
+            thoughts: result.thoughts,
+            toolCalls: result.toolCalls,
+            canContinue: true,
+            pauseReason: finalPauseReason,
+            retryAfterSeconds: result.retryAfterSeconds,
+            pausedAtEpochMs: pausedAt,
+            remainingChunks: remaining,
+            timestampEpochMs: pausedAt,
+          };
+          const delayMs = autoDecision.delaySeconds * 1000;
+          setAutoResume({
+            msgId: opts.assistantId,
+            resumeAtEpochMs: pausedAt + delayMs,
+            batchNumber: nextBatchNumber,
+            maxBatches,
+          });
+          if (autoResumeTimerRef.current !== null) {
+            window.clearTimeout(autoResumeTimerRef.current);
+          }
+          autoResumeTimerRef.current = window.setTimeout(() => {
+            autoResumeTimerRef.current = null;
+            setAutoResume(null);
+            void continueCheckpointRef.current?.(resumeSnapshot, true);
+          }, delayMs);
+        }
+      }
     } catch (err) {
       const msg =
         err instanceof Error && err.name === 'AbortError'
@@ -716,6 +797,8 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   const sendMessage = async (promptOverride?: string) => {
     const prompt = (promptOverride ?? input).trim();
     if (!prompt || isRunning) return;
+    cancelAutoResume();
+    autoBatchesUsedRef.current = 0;
 
     const currentAttachment = attachedFile;
     if (!promptOverride) setInput('');
@@ -761,8 +844,13 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     });
   };
 
-  const handleContinueCheckpoint = async (msg: AiChatMessage) => {
-    if (isRunning || !msg.canContinue) return;
+  const handleContinueCheckpoint = async (msg: AiChatMessage, fromAuto = false) => {
+    if (!msg.canContinue) return;
+    if (!fromAuto && isRunning) return;
+    cancelAutoResume();
+    if (!fromAuto) {
+      autoBatchesUsedRef.current = 0;
+    }
     const remaining = msg.remainingChunks ?? [];
     const isRateOrErrorResume = msg.pauseReason === 'RATE_LIMITED' || msg.pauseReason === 'ERROR';
     const nextChunk = isRateOrErrorResume ? '' : remaining[0] ?? '';
@@ -793,8 +881,11 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
       remainingChunks: nextQueue,
     });
   };
+  continueCheckpointRef.current = handleContinueCheckpoint;
 
   const handleDismissCheckpoint = (msgId: string) => {
+    cancelAutoResume();
+    autoBatchesUsedRef.current = 0;
     setMessages((prev) =>
       prev.map((m) =>
         m.id === msgId
@@ -1196,24 +1287,34 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                       : 0;
                     const isRatePause = msg.pauseReason === 'RATE_LIMITED';
                     const isErrorPause = msg.pauseReason === 'ERROR';
+                    const isAutoPending = autoResume?.msgId === msg.id;
+                    const autoSecondsLeft = isAutoPending
+                      ? Math.max(0, Math.ceil((autoResume.resumeAtEpochMs - nowEpochMs) / 1000))
+                      : 0;
                     return (
                       <div className="w-full rounded-xl border border-caution/60 bg-surface-container px-3.5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs">
                         <div className="flex items-start gap-2.5 min-w-0 sm:flex-1">
                           <PauseCircle className="h-4 w-4 text-caution shrink-0 mt-0.5" />
                           <div className="min-w-0 flex-1">
                             <div className="font-semibold text-ink-primary leading-snug">
-                              {isRatePause
-                                ? 'Rate limit reached — progress saved'
-                                : isErrorPause
-                                  ? 'Paused after warning — progress saved'
-                                  : 'Batch checkpoint — ready to continue'}
+                              {isAutoPending
+                                ? isRatePause
+                                  ? `Rate limit cooldown — auto-resuming (${autoResume.batchNumber}/${autoResume.maxBatches})`
+                                  : `Auto-continuing (${autoResume.batchNumber}/${autoResume.maxBatches})…`
+                                : isRatePause
+                                  ? 'Rate limit reached — progress saved'
+                                  : isErrorPause
+                                    ? 'Paused after warning — progress saved'
+                                    : 'Batch checkpoint — ready to continue'}
                             </div>
                             <div className="text-[11px] text-ink-secondary leading-snug mt-0.5">
-                              {secondsLeft > 0
-                                ? `Suggested wait: ~${secondsLeft}s before continuing.`
-                                : isErrorPause
-                                  ? 'Your completed tool calls are saved above. Retry resumes safely.'
-                                  : 'Continue picks up right from your last completed step.'}
+                              {isAutoPending
+                                ? `Resuming automatically in ${autoSecondsLeft}s. Tap Stop here to cancel.`
+                                : secondsLeft > 0
+                                  ? `Suggested wait: ~${secondsLeft}s before continuing.`
+                                  : isErrorPause
+                                    ? 'Your completed tool calls are saved above. Retry resumes safely.'
+                                    : 'Continue picks up right from your last completed step.'}
                             </div>
                           </div>
                         </div>
@@ -1231,11 +1332,13 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                             className="inline-flex items-center gap-1 rounded-lg bg-primary text-on-primary px-3 py-1.5 text-[11px] font-semibold hover:opacity-90"
                           >
                             <Play className="h-3.5 w-3.5 fill-current" />
-                            {secondsLeft > 0
-                              ? `Continue (${secondsLeft}s)`
-                              : isErrorPause
-                                ? 'Retry from checkpoint'
-                                : 'Continue'}
+                            {isAutoPending
+                              ? 'Continue now'
+                              : secondsLeft > 0
+                                ? `Continue (${secondsLeft}s)`
+                                : isErrorPause
+                                  ? 'Retry from checkpoint'
+                                  : 'Continue'}
                           </button>
                         </div>
                       </div>

@@ -16,6 +16,10 @@ import type {
   WorkspaceStorageSummary,
 } from './models';
 import { createSecurityLimitsFromPreset } from './security';
+import {
+  DEFAULT_AI_AUTO_CONTINUE_MAX_BATCHES,
+  clampAutoContinueMaxBatches,
+} from '../features/ai/reaAutoContinue';
 import { clearAllEditorData, deleteProjectEditorData } from './editorStorage';
 import { clearAllLiveUpdateData, deleteProjectLiveUpdateData } from './liveUpdateStorage';
 import { advancedStorage, clearAllAdvancedData } from './advancedStorage';
@@ -205,6 +209,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   minimumLogLevel: 'INFO',
   securityLimitPreset: 'STANDARD',
   securityLimits: createSecurityLimitsFromPreset('STANDARD'),
+  aiAutoContinue: false,
+  aiAutoContinueMaxBatches: DEFAULT_AI_AUTO_CONTINUE_MAX_BATCHES,
 };
 
 function lsRead<T>(key: string, fallback: T): T {
@@ -234,6 +240,8 @@ export const localStore = {
       ...stored,
       securityLimitPreset: preset,
       securityLimits: createSecurityLimitsFromPreset(preset),
+      aiAutoContinue: Boolean(stored.aiAutoContinue),
+      aiAutoContinueMaxBatches: clampAutoContinueMaxBatches(stored.aiAutoContinueMaxBatches),
     };
   },
   saveSettings(settings: AppSettings): void {

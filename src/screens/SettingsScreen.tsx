@@ -13,6 +13,7 @@ import {
   Shield,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Sun,
   Terminal,
   Trash2,
@@ -21,6 +22,7 @@ import type { LogLevel, SecurityLimitPreset, ThemeMode, WorkspaceLayoutMode } fr
 import { inspectPermissionAudit } from '../core/capabilities';
 import { formatByteSize } from '../core/format';
 import { APP_BUILD_INFO, formatMegabytes } from '../core/security';
+import { AI_AUTO_CONTINUE_MAX_BATCH_OPTIONS } from '../features/ai/reaAutoContinue';
 import { useAppState } from '../state/AppStateContext';
 import {
   ConfirmDialog,
@@ -64,6 +66,8 @@ export function SettingsScreen() {
     updateSecurityPreset,
     updateLoggingEnabled,
     updateMinLogLevel,
+    updateAiAutoContinue,
+    updateAiAutoContinueMaxBatches,
     storageSummary,
     logs,
     navigate,
@@ -151,6 +155,50 @@ export function SettingsScreen() {
               />
             ))}
           </div>
+        </div>
+
+        {/* AI Agent */}
+        <SectionHeader title="AI Agent" icon={<Sparkles className="h-4.5 w-4.5" />} />
+        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-ink-primary">Auto-Continue Checkpoints</div>
+              <div className="text-xs text-ink-secondary leading-snug">
+                Automatically resume after batch checkpoints and rate-limit cooldowns without tapping Continue. Always stops on hard errors or when you tap Stop.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="Toggle AI auto-continue"
+              aria-checked={settings.aiAutoContinue}
+              onClick={() => updateAiAutoContinue(!settings.aiAutoContinue)}
+              className={`h-6 w-11 rounded-full transition-colors p-0.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                settings.aiAutoContinue ? 'bg-primary' : 'bg-surface-container border border-outline-variant'
+              }`}
+            >
+              <span
+                className={`block h-5 w-5 rounded-full bg-white transition-transform ${
+                  settings.aiAutoContinue ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+          {settings.aiAutoContinue && (
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-outline-variant/60">
+              <span className="text-[11px] font-mono-code text-ink-secondary mr-1">
+                MAX AUTO BATCHES
+              </span>
+              {AI_AUTO_CONTINUE_MAX_BATCH_OPTIONS.map((count) => (
+                <FilterChip
+                  key={count}
+                  label={`${count} batches`}
+                  selected={settings.aiAutoContinueMaxBatches === count}
+                  onClick={() => updateAiAutoContinueMaxBatches(count)}
+                />
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Local Storage Usage */}

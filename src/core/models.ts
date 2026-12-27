@@ -64,6 +64,8 @@ export interface AppSettings {
   minimumLogLevel: LogLevel;
   securityLimitPreset: SecurityLimitPreset;
   securityLimits: SecurityLimits;
+  aiAutoContinue: boolean;
+  aiAutoContinueMaxBatches: number;
 }
 
 export interface ImportedFileMetadata {
