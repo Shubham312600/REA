@@ -1,18 +1,22 @@
-# REA v2.0.14 — Custom Auto-Continue Batches & Time Limit
+# REA v2.0.15 — Custom Auto-Continue Interval Timer
 
-Adds custom batch limits (`1–100`) and a configurable duration limit (`0–240 min`) under **Settings → AI Agent → Auto-Continue Checkpoints**.
+Adds a configurable **Auto-Continue Interval** (`1–120 sec`) under **Settings → AI Agent → Auto-Continue Checkpoints** so you can control the exact pause between each automatic batch continuation.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.14`
-- **Version code:** `116`
-- **Release tag:** `v2.0.14`
+- **App version:** `2.0.15`
+- **Version code:** `117`
+- **Release tag:** `v2.0.15`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.14
+## What's New in v2.0.15
+
+- **Auto-Continue Interval Timer (`SettingsScreen.tsx`, `AppStateContext.tsx`, `storage.ts`, `reaAutoContinue.ts`, `AiScreen.tsx`):** Adds preset chips (`1s`, `3s`, `5s`, `10s`, `30s`) plus a **Custom** numeric input (`1–120` seconds) controlling how long the AI waits before each automatic batch resumes. Rate-limit pauses wait whichever is longer: the server cooldown or your custom interval.
+
+### Previous (v2.0.14)
 
 - **Custom Auto-Continue Batches (`SettingsScreen.tsx`, `reaAutoContinue.ts`):** Adds a **Custom** chip and numeric input (`1–100` batches) alongside the `3 / 5 / 10 / 20` presets, persisted in local storage.
 - **Custom Auto-Continue Duration (`SettingsScreen.tsx`, `AppStateContext.tsx`, `storage.ts`, `reaAutoContinue.ts`, `AiScreen.tsx`):** Adds **Max Continue Time** presets (`No limit`, `5 min`, `15 min`, `30 min`, `60 min`) plus a **Custom** minutes input (`0–240` min; `0` = batch cap only). The AI checkpoint banner shows the live remaining time budget and stops cleanly before starting another batch or wait that would exceed it.

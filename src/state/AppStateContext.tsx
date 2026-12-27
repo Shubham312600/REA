@@ -31,6 +31,7 @@ import { nativeStagingStore } from '../core/nativeStagingStore';
 import { APP_BUILD_INFO, createSecurityLimitsFromPreset } from '../core/security';
 import { localStore } from '../core/storage';
 import {
+  clampAutoContinueIntervalSeconds,
   clampAutoContinueMaxBatches,
   clampAutoContinueMaxMinutes,
 } from '../features/ai/reaAutoContinue';
@@ -99,6 +100,7 @@ interface AppStateContextValue {
   updateAiAutoContinue: (enabled: boolean) => void;
   updateAiAutoContinueMaxBatches: (maxBatches: number) => void;
   updateAiAutoContinueMaxMinutes: (maxMinutes: number) => void;
+  updateAiAutoContinueIntervalSeconds: (intervalSeconds: number) => void;
   projects: InspectorProject[];
   selectedProjectId: string | null;
   selectedProject: InspectorProject | null;
@@ -487,6 +489,18 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     [updateSettings],
   );
 
+  const updateAiAutoContinueIntervalSeconds = useCallback(
+    (intervalSeconds: number) => {
+      const clamped = clampAutoContinueIntervalSeconds(intervalSeconds);
+      updateSettings(
+        { aiAutoContinueIntervalSeconds: clamped },
+        'AI Auto-Continue Interval Changed',
+        `Auto-continue interval set to ${clamped} second${clamped === 1 ? '' : 's'}.`,
+      );
+    },
+    [updateSettings],
+  );
+
   const selectProject = useCallback((projectId: string | null) => {
     setSelectedProjectId(projectId);
     localStore.saveSelectedProjectId(projectId);
@@ -665,6 +679,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       updateAiAutoContinue,
       updateAiAutoContinueMaxBatches,
       updateAiAutoContinueMaxMinutes,
+      updateAiAutoContinueIntervalSeconds,
       projects,
       selectedProjectId,
       selectedProject,
@@ -714,6 +729,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       updateAiAutoContinue,
       updateAiAutoContinueMaxBatches,
       updateAiAutoContinueMaxMinutes,
+      updateAiAutoContinueIntervalSeconds,
       projects,
       selectedProjectId,
       selectedProject,

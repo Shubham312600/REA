@@ -742,6 +742,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
           autoBatchesUsed: autoBatchesUsedRef.current,
           maxBatches: settings.aiAutoContinueMaxBatches,
           maxMinutes: settings.aiAutoContinueMaxMinutes,
+          intervalSeconds: settings.aiAutoContinueIntervalSeconds,
           autoStartedAtEpochMs: autoStartedAtEpochMsRef.current,
           nowEpochMs: pausedAt,
         });

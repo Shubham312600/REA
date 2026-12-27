@@ -8,6 +8,11 @@ export const MAX_AI_AUTO_CONTINUE_MINUTES = 240;
 export const DEFAULT_AI_AUTO_CONTINUE_MAX_MINUTES = 0;
 export const AI_AUTO_CONTINUE_MAX_MINUTES_OPTIONS = [0, 5, 15, 30, 60] as const;
 
+export const MIN_AI_AUTO_CONTINUE_INTERVAL_SECONDS = 1;
+export const MAX_AI_AUTO_CONTINUE_INTERVAL_SECONDS = 120;
+export const DEFAULT_AI_AUTO_CONTINUE_INTERVAL_SECONDS = 1;
+export const AI_AUTO_CONTINUE_INTERVAL_OPTIONS = [1, 3, 5, 10, 30] as const;
+
 export type AiAutoContinueSkipReason =
   | 'ENABLED'
   | 'DISABLED'
@@ -50,6 +55,18 @@ export function clampAutoContinueMaxMinutes(raw: unknown): number {
 }
 
 /**
+ * Clamps the user-configured interval (in seconds) between automatic batches.
+ */
+export function clampAutoContinueIntervalSeconds(raw: unknown): number {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num)) return DEFAULT_AI_AUTO_CONTINUE_INTERVAL_SECONDS;
+  return Math.max(
+    MIN_AI_AUTO_CONTINUE_INTERVAL_SECONDS,
+    Math.min(MAX_AI_AUTO_CONTINUE_INTERVAL_SECONDS, Math.round(num)),
+  );
+}
+
+/**
  * Formats a remaining auto-continue time budget cleanly for compact badges.
  */
 export function formatAutoContinueTimeLeft(ms: number): string {
@@ -81,6 +98,7 @@ export function decideAutoContinue(input: {
   autoBatchesUsed: number;
   maxBatches: number;
   maxMinutes?: number;
+  intervalSeconds?: number;
   autoStartedAtEpochMs?: number | null;
   nowEpochMs?: number;
 }): AiAutoContinueDecision {
@@ -102,15 +120,18 @@ export function decideAutoContinue(input: {
     return { shouldAutoContinue: false, delaySeconds: 0, reason: 'CAP_REACHED' };
   }
 
+  const safeInterval = clampAutoContinueIntervalSeconds(
+    input.intervalSeconds ?? DEFAULT_AI_AUTO_CONTINUE_INTERVAL_SECONDS,
+  );
   let delaySeconds = 0;
   if (input.pauseReason === 'ROUND_LIMIT') {
-    delaySeconds = 1;
+    delaySeconds = safeInterval;
   } else if (input.pauseReason === 'RATE_LIMITED') {
     const rawWait =
       typeof input.retryAfterSeconds === 'number' && Number.isFinite(input.retryAfterSeconds)
         ? Math.ceil(input.retryAfterSeconds)
         : 30;
-    delaySeconds = Math.max(5, Math.min(120, rawWait));
+    delaySeconds = Math.max(5, Math.min(120, Math.max(rawWait, safeInterval)));
   } else {
     return { shouldAutoContinue: false, delaySeconds: 0, reason: 'UNSUPPORTED_REASON' };
   }

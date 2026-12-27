@@ -67,6 +67,7 @@ export interface AppSettings {
   aiAutoContinue: boolean;
   aiAutoContinueMaxBatches: number;
   aiAutoContinueMaxMinutes: number;
+  aiAutoContinueIntervalSeconds: number;
 }
 
 export interface ImportedFileMetadata {

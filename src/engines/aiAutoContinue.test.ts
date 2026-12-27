@@ -1,10 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_AI_AUTO_CONTINUE_INTERVAL_SECONDS,
   DEFAULT_AI_AUTO_CONTINUE_MAX_BATCHES,
   DEFAULT_AI_AUTO_CONTINUE_MAX_MINUTES,
   MAX_AI_AUTO_CONTINUE_BATCHES,
+  MAX_AI_AUTO_CONTINUE_INTERVAL_SECONDS,
   MAX_AI_AUTO_CONTINUE_MINUTES,
+  clampAutoContinueIntervalSeconds,
   clampAutoContinueMaxBatches,
   clampAutoContinueMaxMinutes,
   decideAutoContinue,
@@ -34,6 +37,18 @@ describe('AI Auto-Continue policy', () => {
     assert.equal(clampAutoContinueMaxMinutes(12.4), 12);
     assert.equal(clampAutoContinueMaxMinutes(240), 240);
     assert.equal(clampAutoContinueMaxMinutes(999), 240);
+  });
+
+  it('clamps custom interval safely to [1, 120] seconds with default 1', () => {
+    assert.equal(DEFAULT_AI_AUTO_CONTINUE_INTERVAL_SECONDS, 1);
+    assert.equal(MAX_AI_AUTO_CONTINUE_INTERVAL_SECONDS, 120);
+    assert.equal(clampAutoContinueIntervalSeconds(undefined), 1);
+    assert.equal(clampAutoContinueIntervalSeconds('bad'), 1);
+    assert.equal(clampAutoContinueIntervalSeconds(0), 1);
+    assert.equal(clampAutoContinueIntervalSeconds(-10), 1);
+    assert.equal(clampAutoContinueIntervalSeconds(7.4), 7);
+    assert.equal(clampAutoContinueIntervalSeconds(120), 120);
+    assert.equal(clampAutoContinueIntervalSeconds(999), 120);
   });
 
   it('formats remaining auto-continue duration compactly', () => {
@@ -100,7 +115,7 @@ describe('AI Auto-Continue policy', () => {
     );
   });
 
-  it('auto-continues batch checkpoints quickly and respects bounded rate-limit cooldowns', () => {
+  it('honors custom intervalSeconds on batch checkpoints and as a floor on rate limits', () => {
     assert.deepEqual(
       decideAutoContinue({
         enabled: true,
@@ -114,13 +129,39 @@ describe('AI Auto-Continue policy', () => {
     assert.deepEqual(
       decideAutoContinue({
         enabled: true,
+        pauseReason: 'ROUND_LIMIT',
+        autoBatchesUsed: 2,
+        maxBatches: 5,
+        intervalSeconds: 8,
+      }),
+      { shouldAutoContinue: true, delaySeconds: 8, reason: 'ENABLED', remainingMs: null },
+    );
+
+    // Rate limit respects whichever is longer: server retryAfterSeconds or user intervalSeconds
+    assert.deepEqual(
+      decideAutoContinue({
+        enabled: true,
         pauseReason: 'RATE_LIMITED',
         errorBanner: '429 rate limited',
         retryAfterSeconds: 28,
         autoBatchesUsed: 0,
         maxBatches: 5,
+        intervalSeconds: 10,
       }),
       { shouldAutoContinue: true, delaySeconds: 28, reason: 'ENABLED', remainingMs: null },
+    );
+
+    assert.deepEqual(
+      decideAutoContinue({
+        enabled: true,
+        pauseReason: 'RATE_LIMITED',
+        errorBanner: '429 rate limited',
+        retryAfterSeconds: 12,
+        autoBatchesUsed: 0,
+        maxBatches: 5,
+        intervalSeconds: 45,
+      }),
+      { shouldAutoContinue: true, delaySeconds: 45, reason: 'ENABLED', remainingMs: null },
     );
 
     // Defaults to 30s if retryAfterSeconds missing, clamps low to 5s and high to 120s
@@ -157,24 +198,23 @@ describe('AI Auto-Continue policy', () => {
 
   it('enforces custom maxMinutes duration budget and stops before exceeding it', () => {
     const start = 1_000_000;
-    // Within 10-minute budget
     const allowed = decideAutoContinue({
       enabled: true,
       pauseReason: 'ROUND_LIMIT',
       autoBatchesUsed: 1,
       maxBatches: 50,
       maxMinutes: 10,
+      intervalSeconds: 5,
       autoStartedAtEpochMs: start,
       nowEpochMs: start + 4 * 60_000,
     });
     assert.deepEqual(allowed, {
       shouldAutoContinue: true,
-      delaySeconds: 1,
+      delaySeconds: 5,
       reason: 'ENABLED',
       remainingMs: 6 * 60_000,
     });
 
-    // Elapsed time reached the 10-minute limit
     const expired = decideAutoContinue({
       enabled: true,
       pauseReason: 'ROUND_LIMIT',
@@ -191,14 +231,13 @@ describe('AI Auto-Continue policy', () => {
       remainingMs: 0,
     });
 
-    // Rate-limit wait (30s) exceeds remaining budget (15s) -> stops cleanly
     const delayOverrun = decideAutoContinue({
       enabled: true,
-      pauseReason: 'RATE_LIMITED',
-      retryAfterSeconds: 30,
+      pauseReason: 'ROUND_LIMIT',
       autoBatchesUsed: 1,
       maxBatches: 50,
       maxMinutes: 10,
+      intervalSeconds: 30,
       autoStartedAtEpochMs: start,
       nowEpochMs: start + 10 * 60_000 - 15_000,
     });

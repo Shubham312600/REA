@@ -23,11 +23,15 @@ import { inspectPermissionAudit } from '../core/capabilities';
 import { formatByteSize } from '../core/format';
 import { APP_BUILD_INFO, formatMegabytes } from '../core/security';
 import {
+  AI_AUTO_CONTINUE_INTERVAL_OPTIONS,
   AI_AUTO_CONTINUE_MAX_BATCH_OPTIONS,
   AI_AUTO_CONTINUE_MAX_MINUTES_OPTIONS,
   MAX_AI_AUTO_CONTINUE_BATCHES,
+  MAX_AI_AUTO_CONTINUE_INTERVAL_SECONDS,
   MAX_AI_AUTO_CONTINUE_MINUTES,
   MIN_AI_AUTO_CONTINUE_BATCHES,
+  MIN_AI_AUTO_CONTINUE_INTERVAL_SECONDS,
+  clampAutoContinueIntervalSeconds,
   clampAutoContinueMaxBatches,
   clampAutoContinueMaxMinutes,
 } from '../features/ai/reaAutoContinue';
@@ -77,6 +81,7 @@ export function SettingsScreen() {
     updateAiAutoContinue,
     updateAiAutoContinueMaxBatches,
     updateAiAutoContinueMaxMinutes,
+    updateAiAutoContinueIntervalSeconds,
     storageSummary,
     logs,
     navigate,
@@ -91,13 +96,20 @@ export function SettingsScreen() {
   const isPresetMinutes = (AI_AUTO_CONTINUE_MAX_MINUTES_OPTIONS as readonly number[]).includes(
     settings.aiAutoContinueMaxMinutes,
   );
+  const isPresetInterval = (AI_AUTO_CONTINUE_INTERVAL_OPTIONS as readonly number[]).includes(
+    settings.aiAutoContinueIntervalSeconds,
+  );
   const [showCustomBatches, setShowCustomBatches] = useState(!isPresetBatches);
   const [showCustomMinutes, setShowCustomMinutes] = useState(!isPresetMinutes);
+  const [showCustomInterval, setShowCustomInterval] = useState(!isPresetInterval);
   const [customBatchesInput, setCustomBatchesInput] = useState(
     String(settings.aiAutoContinueMaxBatches),
   );
   const [customMinutesInput, setCustomMinutesInput] = useState(
     settings.aiAutoContinueMaxMinutes > 0 ? String(settings.aiAutoContinueMaxMinutes) : '',
+  );
+  const [customIntervalInput, setCustomIntervalInput] = useState(
+    String(settings.aiAutoContinueIntervalSeconds),
   );
   const permissionAudit = inspectPermissionAudit();
 
@@ -143,6 +155,25 @@ export function SettingsScreen() {
         ? `Auto-continue time limit set to ${clamped} minute${clamped === 1 ? '' : 's'}.`
         : 'Auto-continue time limit removed (batch cap only).',
     );
+  };
+
+  const applyCustomInterval = () => {
+    const raw = customIntervalInput.trim();
+    const parsed = Number(raw);
+    if (!raw || !Number.isFinite(parsed)) {
+      setCustomIntervalInput(String(settings.aiAutoContinueIntervalSeconds));
+      showSnackbar(
+        `Enter an interval between ${MIN_AI_AUTO_CONTINUE_INTERVAL_SECONDS} and ${MAX_AI_AUTO_CONTINUE_INTERVAL_SECONDS} seconds.`,
+      );
+      return;
+    }
+    const clamped = clampAutoContinueIntervalSeconds(parsed);
+    updateAiAutoContinueIntervalSeconds(clamped);
+    setCustomIntervalInput(String(clamped));
+    setShowCustomInterval(
+      !(AI_AUTO_CONTINUE_INTERVAL_OPTIONS as readonly number[]).includes(clamped),
+    );
+    showSnackbar(`Auto-continue interval set to ${clamped} second${clamped === 1 ? '' : 's'}.`);
   };
 
   return (
@@ -394,6 +425,78 @@ export function SettingsScreen() {
                 )}
                 <p className="text-[11px] text-ink-secondary leading-snug">
                   Stops starting new automatic batches once either the batch cap or time limit is reached.
+                </p>
+              </div>
+
+              {/* Auto-continue interval (seconds) */}
+              <div className="flex flex-col gap-2 pt-2 border-t border-outline-variant/50">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono-code text-ink-secondary">
+                    AUTO-CONTINUE INTERVAL
+                  </span>
+                  <span className="text-[11px] font-mono-code text-primary">
+                    {settings.aiAutoContinueIntervalSeconds} sec
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {AI_AUTO_CONTINUE_INTERVAL_OPTIONS.map((secs) => (
+                    <FilterChip
+                      key={secs}
+                      label={`${secs}s`}
+                      selected={
+                        settings.aiAutoContinueIntervalSeconds === secs && !showCustomInterval
+                      }
+                      onClick={() => {
+                        updateAiAutoContinueIntervalSeconds(secs);
+                        setCustomIntervalInput(String(secs));
+                        setShowCustomInterval(false);
+                      }}
+                    />
+                  ))}
+                  <FilterChip
+                    label={
+                      !isPresetInterval
+                        ? `Custom (${settings.aiAutoContinueIntervalSeconds}s)`
+                        : 'Custom'
+                    }
+                    selected={showCustomInterval || !isPresetInterval}
+                    onClick={() => {
+                      setCustomIntervalInput(String(settings.aiAutoContinueIntervalSeconds));
+                      setShowCustomInterval(true);
+                    }}
+                  />
+                </div>
+                {(showCustomInterval || !isPresetInterval) && (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={MIN_AI_AUTO_CONTINUE_INTERVAL_SECONDS}
+                      max={MAX_AI_AUTO_CONTINUE_INTERVAL_SECONDS}
+                      aria-label="Custom auto-continue interval seconds"
+                      placeholder={`${MIN_AI_AUTO_CONTINUE_INTERVAL_SECONDS}–${MAX_AI_AUTO_CONTINUE_INTERVAL_SECONDS}`}
+                      value={customIntervalInput}
+                      onChange={(e) => setCustomIntervalInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          applyCustomInterval();
+                        }
+                      }}
+                      className="w-28 rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-xs font-mono-code text-ink-primary placeholder:text-ink-secondary focus:outline-none focus:ring-2 focus:ring-primary"
+                    />
+                    <span className="text-xs text-ink-secondary">sec between batches</span>
+                    <button
+                      type="button"
+                      onClick={applyCustomInterval}
+                      className="ml-auto rounded-lg bg-primary text-on-primary px-3 py-1.5 text-xs font-semibold hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                )}
+                <p className="text-[11px] text-ink-secondary leading-snug">
+                  Wait interval before each automatic batch continues. Rate-limit pauses wait at least the server cooldown.
                 </p>
               </div>
             </div>
