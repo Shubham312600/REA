@@ -26,19 +26,19 @@ describe('Batch 6: Performance, Accessibility, Documentation & v1.30.0 Release R
     const archDoc = readFileSync('docs/ARCHITECTURE.md', 'utf8');
     const androidDoc = readFileSync('docs/ANDROID_APK_BUILD_AND_SIGNING.md', 'utf8');
 
-    assert.equal(pkg.version, '2.0.15');
+    assert.equal(pkg.version, '2.0.16');
     assert.equal(APP_BUILD_INFO.versionName, pkg.version);
-    assert.equal(APP_BUILD_INFO.versionCode, 117);
+    assert.equal(APP_BUILD_INFO.versionCode, 118);
     assert.equal(TESTING_LAB_VERSION, pkg.version);
 
-    assert.match(releaseNotes, /# REA v2\.0\.15/);
-    assert.match(releaseNotes, /`2\.0\.15`/);
-    assert.match(releaseNotes, /`117`/);
-    assert.match(releaseNotes, /`v2\.0\.15`/);
-    assert.match(archDoc, /2\.0\.15/);
-    assert.match(archDoc, /versionCode: 117/);
-    assert.match(androidDoc, /2\.0\.15/);
-    assert.match(androidDoc, /versionCode 117/);
+    assert.match(releaseNotes, /# REA v2\.0\.16/);
+    assert.match(releaseNotes, /`2\.0\.16`/);
+    assert.match(releaseNotes, /`118`/);
+    assert.match(releaseNotes, /`v2\.0\.16`/);
+    assert.match(archDoc, /2\.0\.16/);
+    assert.match(archDoc, /versionCode: 118/);
+    assert.match(androidDoc, /2\.0\.16/);
+    assert.match(androidDoc, /versionCode 118/);
   });
 
   it('keeps index.html metadata synced with metadata.json and free of external scripts', () => {

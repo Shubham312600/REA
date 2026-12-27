@@ -1,22 +1,23 @@
-# REA v2.0.15 — Custom Auto-Continue Interval Timer
+# REA v2.0.16 — GitHub Repository Integration
 
-Adds a configurable **Auto-Continue Interval** (`1–120 sec`) under **Settings → AI Agent → Auto-Continue Checkpoints** so you can control the exact pause between each automatic batch continuation.
+Integrates GitHub OAuth 2.0 and atomic Git Data API pushes so you can export decompiled APK source (Java-like, Smali, decoded XML, resources) together with all saved manual and AI edits directly into a GitHub repository.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.15`
-- **Version code:** `117`
-- **Release tag:** `v2.0.15`
+- **App version:** `2.0.16`
+- **Version code:** `118`
+- **Release tag:** `v2.0.16`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.15
+## What's New in v2.0.16
 
-- **Auto-Continue Interval Timer (`SettingsScreen.tsx`, `AppStateContext.tsx`, `storage.ts`, `reaAutoContinue.ts`, `AiScreen.tsx`):** Adds preset chips (`1s`, `3s`, `5s`, `10s`, `30s`) plus a **Custom** numeric input (`1–120` seconds) controlling how long the AI waits before each automatic batch resumes. Rate-limit pauses wait whichever is longer: the server cooldown or your custom interval.
+- **GitHub OAuth Integration (`server/oauthHelpers.ts`, `server.ts`, `GitHubAccountCard.tsx`):** Adds popup-based GitHub OAuth with server-side token storage (`HttpOnly; Secure; SameSite=None` session cookie), single-use browser-bound CSRF state verification, exact `Origin` checks on mutations, and a **Settings → GitHub Integration** card.
+- **Decompiled Code & Edit Sync (`server/githubService.ts`, `githubExportBuilder.ts`, `ProjectGitHubSyncCard.tsx`):** Adds a **GitHub Repository Sync** card inside **Project Detail** to pick or create a repository, toggle Java-like / Smali / XML / Resources / AI & manual edits, overlay your latest saved working-copy revisions, and push everything in chunked atomic commits.
 
-### Previous (v2.0.14)
+### Previous (v2.0.15)
 
 - **Custom Auto-Continue Batches (`SettingsScreen.tsx`, `reaAutoContinue.ts`):** Adds a **Custom** chip and numeric input (`1–100` batches) alongside the `3 / 5 / 10 / 20` presets, persisted in local storage.
 - **Custom Auto-Continue Duration (`SettingsScreen.tsx`, `AppStateContext.tsx`, `storage.ts`, `reaAutoContinue.ts`, `AiScreen.tsx`):** Adds **Max Continue Time** presets (`No limit`, `5 min`, `15 min`, `30 min`, `60 min`) plus a **Custom** minutes input (`0–240` min; `0` = batch cap only). The AI checkpoint banner shows the live remaining time budget and stops cleanly before starting another batch or wait that would exceed it.

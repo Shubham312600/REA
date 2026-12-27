@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import express from 'express';
+import cookieParser from 'cookie-parser';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +14,36 @@ import {
   type ReaAiThinkingLevel,
 } from './src/features/ai/reaAgentTools.ts';
 import { sanitizeReplayStepsForThoughtSignatures } from './src/features/ai/reaAgentMemory.ts';
+import {
+  SESSION_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createOAuthState,
+  deleteGitHubSession,
+  getGitHubSession,
+  getRedirectUri,
+  isAllowedRequestOrigin,
+  renderOAuthCallbackHtml,
+  saveGitHubSession,
+} from './server/oauthHelpers.ts';
+import {
+  createGitHubRepo,
+  fetchGitHubUser,
+  isValidGithubBranch,
+  isValidGithubOwner,
+  isValidGithubRepo,
+  listGitHubRepos,
+  pushChunkToGitHub,
+  sanitizeGithubFilePath,
+  type GitHubPushFile,
+} from './server/githubService.ts';
+
+const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
+const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
+const GITHUB_OAUTH_SCOPE = 'repo read:user';
+const MAX_PUSH_FILES_PER_CHUNK = 150;
+const MAX_PUSH_FILE_BYTES = 1_500_000;
+const MAX_PUSH_CHUNK_BYTES = 3_000_000;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -165,8 +197,23 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
+  app.use(cookieParser());
 
-  const allowedOrigins = parseAllowedOrigins(process.env.REA_ALLOWED_ORIGINS);
+  const baseCookieOptions = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/',
+  };
+
+  const stateCookieOptions = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/auth/callback',
+  };
+
+  const allowedOrigins = parseAllowedOrigins(process.env['REA_ALLOWED_ORIGINS']);
   const rawRateLimit = Number(process.env.REA_AI_RATE_LIMIT_PER_MIN || 30);
   const rateLimitPerMin =
     Number.isFinite(rawRateLimit) && rawRateLimit >= 1 && rawRateLimit <= 600
@@ -193,6 +240,7 @@ async function startServer() {
 
       if (isSameOrigin || allowedOrigins.has(origin)) {
         res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
@@ -332,6 +380,278 @@ async function startServer() {
         retryAfterSeconds: info.retryAfterSeconds,
         message: info.message,
       });
+    }
+  });
+
+  // GitHub OAuth 2.0 popup routes (CLIENT_SECRET stays strictly server-side)
+  app.get('/api/auth/url', (_req, res) => {
+    const clientId = process.env['GITHUB_CLIENT_ID']?.trim();
+    const clientSecret = process.env['GITHUB_CLIENT_SECRET']?.trim();
+    if (!clientId || !clientSecret) {
+      res.status(503).json({
+        ok: false,
+        code: 'GITHUB_OAUTH_NOT_CONFIGURED',
+        message: 'Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in AI Studio Settings > Secrets.',
+      });
+      return;
+    }
+
+    const { state, nonce } = createOAuthState();
+    res.cookie(STATE_COOKIE_NAME, nonce, {
+      ...stateCookieOptions,
+      maxAge: 10 * 60 * 1000,
+    });
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: getRedirectUri('/auth/callback'),
+      response_type: 'code',
+      scope: GITHUB_OAUTH_SCOPE,
+      state,
+    });
+    res.json({ ok: true, url: `${GITHUB_AUTHORIZE_URL}?${params.toString()}` });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+    res.clearCookie(STATE_COOKIE_NAME, stateCookieOptions);
+
+    if (error || !code || !consumeOAuthState(state, stateNonce)) {
+      res.status(400).type('html').send(renderOAuthCallbackHtml(false, error || 'Invalid or expired OAuth state.'));
+      return;
+    }
+
+    try {
+      const tokenResp = await fetch(GITHUB_TOKEN_URL, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: process.env['GITHUB_CLIENT_ID'] || '',
+          client_secret: process.env['GITHUB_CLIENT_SECRET'] || '',
+          code,
+          redirect_uri: getRedirectUri('/auth/callback'),
+        }),
+      });
+
+      const tokenData = (await tokenResp.json()) as {
+        access_token?: string;
+        error?: string;
+        error_description?: string;
+      };
+      if (!tokenResp.ok || !tokenData.access_token) {
+        throw new Error(tokenData.error_description || tokenData.error || 'Token exchange failed');
+      }
+
+      const user = await fetchGitHubUser(tokenData.access_token);
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveGitHubSession(sessionId, tokenData.access_token, user);
+
+      res.cookie(SESSION_COOKIE_NAME, sessionId, {
+        ...baseCookieOptions,
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      res.type('html').send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      const safeErr = redactPotentialSecrets(err instanceof Error ? err.message : 'Token exchange failed');
+      console.error('GitHub OAuth callback error:', safeErr);
+      // Avoid 502/503/504 because the reverse proxy replaces them with warmup.html.
+      res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'GitHub token exchange failed.'));
+    }
+  });
+
+  app.get('/api/auth/status', (req, res) => {
+    const configured = Boolean(
+      process.env['GITHUB_CLIENT_ID']?.trim() && process.env['GITHUB_CLIENT_SECRET']?.trim(),
+    );
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getGitHubSession(sid);
+    res.json({
+      ok: true,
+      configured,
+      connected: Boolean(session),
+      user: session ? session.user : null,
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    deleteGitHubSession(sid);
+    res.clearCookie(SESSION_COOKIE_NAME, baseCookieOptions);
+    res.json({ ok: true });
+  });
+
+  // Authenticated GitHub repository & atomic push proxy routes
+  app.get('/api/github/repos', async (req, res) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getGitHubSession(sid);
+    if (!session) {
+      res.status(401).json({ ok: false, code: 'NOT_CONNECTED', message: 'Connect GitHub first.' });
+      return;
+    }
+    try {
+      const repos = await listGitHubRepos(session.accessToken);
+      res.json({ ok: true, repos });
+    } catch (err) {
+      const safeMsg = redactPotentialSecrets(err instanceof Error ? err.message : 'Failed to list repositories.');
+      res.status(500).json({ ok: false, code: 'GITHUB_API_ERROR', message: safeMsg });
+    }
+  });
+
+  app.post('/api/github/repos', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getGitHubSession(sid);
+    if (!session) {
+      res.status(401).json({ ok: false, code: 'NOT_CONNECTED', message: 'Connect GitHub first.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      name?: unknown;
+      description?: unknown;
+      isPrivate?: unknown;
+    };
+    if (!isValidGithubRepo(body.name)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_REPO_NAME',
+        message: 'Repository name may only contain letters, numbers, dots, underscores, and hyphens.',
+      });
+      return;
+    }
+    try {
+      const repo = await createGitHubRepo(session.accessToken, {
+        name: body.name,
+        description: typeof body.description === 'string' ? body.description : undefined,
+        isPrivate: body.isPrivate !== false,
+      });
+      res.status(201).json({ ok: true, repo });
+    } catch (err) {
+      const safeMsg = redactPotentialSecrets(err instanceof Error ? err.message : 'Failed to create repository.');
+      res.status(400).json({ ok: false, code: 'GITHUB_CREATE_REPO_ERROR', message: safeMsg });
+    }
+  });
+
+  app.post('/api/github/push', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getGitHubSession(sid);
+    if (!session) {
+      res.status(401).json({ ok: false, code: 'NOT_CONNECTED', message: 'Connect GitHub first.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      owner?: unknown;
+      repo?: unknown;
+      branch?: unknown;
+      commitMessage?: unknown;
+      files?: unknown;
+      baseTreeSha?: unknown;
+      parentCommitSha?: unknown;
+      commitNow?: unknown;
+    };
+
+    if (!isValidGithubOwner(body.owner) || !isValidGithubRepo(body.repo) || !isValidGithubBranch(body.branch)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_TARGET',
+        message: 'Invalid GitHub owner, repository name, or branch name.',
+      });
+      return;
+    }
+    if (!Array.isArray(body.files) || body.files.length === 0 || body.files.length > MAX_PUSH_FILES_PER_CHUNK) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_FILES',
+        message: `Each upload chunk must include 1 to ${MAX_PUSH_FILES_PER_CHUNK} files.`,
+      });
+      return;
+    }
+
+    const validFiles: GitHubPushFile[] = [];
+    let totalBytes = 0;
+    for (const entry of body.files) {
+      if (typeof entry !== 'object' || entry === null) {
+        res.status(400).json({ ok: false, code: 'INVALID_FILE_ENTRY', message: 'Malformed file entry.' });
+        return;
+      }
+      const safePath = sanitizeGithubFilePath((entry as { path?: unknown }).path);
+      const content = (entry as { content?: unknown }).content;
+      if (!safePath || typeof content !== 'string') {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_FILE_ENTRY',
+          message: 'Every file must have a safe relative path and text content.',
+        });
+        return;
+      }
+      const byteLen = Buffer.byteLength(content, 'utf8');
+      if (byteLen > MAX_PUSH_FILE_BYTES) {
+        res.status(400).json({
+          ok: false,
+          code: 'FILE_TOO_LARGE',
+          message: `File "${safePath}" exceeds the ${(MAX_PUSH_FILE_BYTES / 1_000_000).toFixed(1)} MB limit.`,
+        });
+        return;
+      }
+      totalBytes += byteLen;
+      if (totalBytes > MAX_PUSH_CHUNK_BYTES) {
+        res.status(400).json({
+          ok: false,
+          code: 'CHUNK_TOO_LARGE',
+          message: 'Upload chunk exceeds the 3 MB size limit.',
+        });
+        return;
+      }
+      validFiles.push({ path: safePath, content });
+    }
+
+    const shaRe = /^[a-f0-9]{40}$/i;
+    const baseTreeSha =
+      typeof body.baseTreeSha === 'string' && shaRe.test(body.baseTreeSha)
+        ? body.baseTreeSha
+        : undefined;
+    const parentCommitSha =
+      typeof body.parentCommitSha === 'string' && shaRe.test(body.parentCommitSha)
+        ? body.parentCommitSha
+        : undefined;
+    const commitMessage =
+      typeof body.commitMessage === 'string' && body.commitMessage.trim().length > 0
+        ? redactPotentialSecrets(body.commitMessage.trim()).slice(0, 500)
+        : 'Sync decompiled APK & edits from REA';
+
+    try {
+      const result = await pushChunkToGitHub(session.accessToken, {
+        owner: body.owner,
+        repo: body.repo,
+        branch: body.branch,
+        commitMessage,
+        files: validFiles,
+        baseTreeSha,
+        parentCommitSha,
+        commitNow: body.commitNow !== false,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      const safeMsg = redactPotentialSecrets(err instanceof Error ? err.message : 'GitHub push failed.');
+      res.status(500).json({ ok: false, code: 'GITHUB_PUSH_ERROR', message: safeMsg });
     }
   });
 
