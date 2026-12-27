@@ -1,19 +1,24 @@
-# REA v2.0.5 — Thought-Signature Preservation & Safe Multi-Turn Tool Replay
+# REA v2.0.6 — Preserve Investigation History on Errors & Enforce Valid Gemini Turn Order
 
-Fixes HTTP `400 Function call is missing a thought_signature in functionCall parts` errors during multi-step Gemini tool calls by preserving cryptographic thought signatures intact through compaction and local history storage, and repairing legacy saved chats cleanly on both client and server.
+Ensures completed tool calls, reasoning thoughts, and partial findings are never erased when a warning or error happens mid-investigation, and enforces valid Gemini turn ordering across long multi-batch tool conversations.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.5`
-- **Version code:** `107`
-- **Release tag:** `v2.0.5`
+- **App version:** `2.0.6`
+- **Version code:** `108`
+- **Release tag:** `v2.0.6`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.5
+## What's New in v2.0.6
 
+- **Zero Lost Investigation History on Errors/Warnings (`reaAgentClient.ts`, `AiScreen.tsx`, `aiChatHistoryStore.ts`):** Any API error, HTTP 400/500 warning, or abort now keeps every completed tool call, reasoning thought, partial reply, and working-copy edit visible and saved in chat history with an inline error banner and **Retry from checkpoint** / **Stop here** controls instead of replacing the message with a bare error box.
+- **Strict Gemini Turn-Order Enforcement (`reaAgentMemory.ts`, `server.ts`):** Always anchors a leading `user_input` turn when trimming long conversations, ensures every `function_call` turn immediately follows a `user_input` or `function_result` turn, and converts interrupted/dangling calls into compact plain-text context — fixing HTTP `400 Please ensure that function call turn comes immediately after a user turn or after a function response turn`.
+- **Atomic `priorSteps` Compaction (`AiScreen.tsx`):** Replaced raw `result.nextSteps.slice(-60)` truncation with atomic turn compaction so long resumed sessions stay valid across batches.
+
+### Previous (v2.0.5)
 - **Thought-Signature Preservation (`reaAgentMemory.ts`):** Compaction no longer drops older `thought` steps that carry a cryptographic `signature` — it keeps the signature intact while stripping only verbose summary text, and keeps `thought + function_call + function_result` blocks grouped as single atomic turns when trimming.
 - **Verbatim Signature Storage (`aiChatHistoryStore.ts`):** Skips secret redaction and length truncation on `signature` / `thought_signature` fields and trims saved `priorSteps` by whole model turns instead of slicing mid-turn.
 - **Legacy Orphaned Tool-Call Repair (`reaAgentMemory.ts`, `server.ts`):** Both the client and `/api/ai/step` now automatically convert any older saved `function_call` / `function_result` missing its `thought_signature` into a compact plain-text context recap, preventing HTTP 400 errors even in existing conversations or older installed APKs.

@@ -7,7 +7,7 @@ import {
   sanitizeReplayStepsForThoughtSignatures,
   splitLongTextIntoChunks,
 } from '../features/ai/reaAgentMemory';
-import { AiApiError } from '../features/ai/reaAgentClient';
+import { AiApiError, runReaAgentTurn } from '../features/ai/reaAgentClient';
 import {
   compactSessionForStorage,
   type AiChatSession,
@@ -236,5 +236,131 @@ describe('AI cross-chat memory, step compaction & rate-limit pause (v2.0.3)', ()
 
     const err500 = new AiApiError('Internal server error', { status: 500, code: 'GEMINI_UPSTREAM_ERROR' });
     assert.equal(err500.isRateLimit, false);
+  });
+
+  it('enforces valid Gemini turn ordering (starts with user_input; function_call follows user_input or function_result; no dangling calls)', () => {
+    const startsWithCall = [
+      { type: 'thought', signature: 'sig1', summary: [{ type: 'text', text: 'check' }] },
+      { type: 'function_call', id: 'c1', name: 'search_code', arguments: { query: 'dialog' } },
+      { type: 'function_result', call_id: 'c1', name: 'search_code', result: '{"ok":true,"summary":"Found 2"}' },
+      { type: 'model_output', content: [{ type: 'text', text: 'Intermediate note' }] },
+      { type: 'thought', signature: 'sig2', summary: [{ type: 'text', text: 'next' }] },
+      { type: 'function_call', id: 'c2', name: 'list_classes', arguments: {} },
+      { type: 'function_result', call_id: 'c2', name: 'list_classes', result: '{"ok":true,"summary":"Listed 60"}' },
+      { type: 'thought', signature: 'sig3' },
+      { type: 'function_call', id: 'c3', name: 'read_manifest', arguments: {} },
+      // Missing function_result for c3 (dangling interrupted call)
+    ];
+
+    const repaired = sanitizeReplayStepsForThoughtSignatures(startsWithCall) as Array<{ type?: string; id?: string; call_id?: string }>;
+    assert.equal(repaired[0]?.type, 'user_input');
+
+    // Every function_call turn must follow user_input or function_result
+    for (let i = 0; i < repaired.length; i += 1) {
+      if (repaired[i]?.type === 'function_call') {
+        let j = i - 1;
+        while (j >= 0 && (repaired[j]?.type === 'thought' || repaired[j]?.type === 'function_call')) {
+          j -= 1;
+        }
+        assert.ok(j >= 0, 'function_call turn must not start the conversation');
+        assert.ok(
+          repaired[j]?.type === 'user_input' || repaired[j]?.type === 'function_result',
+          `expected user_input or function_result before function_call turn, got ${repaired[j]?.type}`,
+        );
+      }
+    }
+
+    // Dangling c3 must not be emitted as an unanswered function_call
+    assert.ok(!repaired.some((s) => s.type === 'function_call' && s.id === 'c3'));
+    assert.ok(JSON.stringify(repaired).includes('read_manifest'));
+
+    // Even when compactStepsForRateLimit drops old turns from the front, index 0 stays user_input
+    const manySignedTurns: unknown[] = [
+      { type: 'user_input', content: [{ type: 'text', text: 'Find update popup in MovieBox' }] },
+    ];
+    for (let k = 0; k < 10; k += 1) {
+      manySignedTurns.push(
+        { type: 'thought', signature: `sig_${k}`, summary: [{ type: 'text', text: 'x'.repeat(200) }] },
+        { type: 'function_call', id: `call_${k}`, name: 'search_code', arguments: { query: `q${k}` } },
+        {
+          type: 'function_result',
+          call_id: `call_${k}`,
+          name: 'search_code',
+          result: JSON.stringify({ ok: true, summary: `ok ${k}`, data: 'z'.repeat(1200) }),
+        },
+      );
+    }
+    const compacted = compactStepsForRateLimit(manySignedTurns, 6000, 12) as Array<{ type?: string }>;
+    assert.equal(compacted[0]?.type, 'user_input');
+  });
+
+  it('preserves completed tool calls, thoughts, and steps when a later round hits HTTP 400/500', async () => {
+    const origFetch = globalThis.fetch;
+    let callNum = 0;
+    globalThis.fetch = (async () => {
+      callNum += 1;
+      if (callNum === 1) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            id: 'int_1',
+            status: 'completed',
+            steps: [
+              { type: 'thought', signature: 'sig_ok', summary: [{ type: 'text', text: 'Listing logs' }] },
+              { type: 'function_call', id: 'tc_1', name: 'list_projects', arguments: {} },
+            ],
+            output_text: '',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          code: 'GEMINI_UPSTREAM_ERROR',
+          message: '400 simulated upstream validation warning',
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const result = await runReaAgentTurn({
+        userText: 'Check recent logs',
+        priorSteps: [],
+        thinkingLevel: 'medium',
+        activeProjectContext: '',
+        requireEditApproval: false,
+        signal: new AbortController().signal,
+        toolContext: {
+          projects: [],
+          selectedProjectId: null,
+          logs: [],
+          jobs: [],
+          activity: [],
+          securityLimits: {} as never,
+          navigate: () => {},
+          selectProject: () => {},
+          upsertProject: () => {},
+          recordJob: () => {},
+          recordActivity: () => {},
+          appendLog: () => {},
+          showSnackbar: () => {},
+        },
+        onProgress: () => {},
+        onRequestApproval: () => {},
+      });
+
+      assert.equal(result.toolCalls.length, 1);
+      assert.equal(result.toolCalls[0].name, 'list_projects');
+      assert.equal(result.toolCalls[0].status, 'done');
+      assert.equal(result.thoughts.length, 1);
+      assert.equal(result.canContinue, true);
+      assert.equal(result.pauseReason, 'ERROR');
+      assert.match(result.errorBanner ?? '', /400 simulated upstream validation warning/);
+      assert.equal((result.nextSteps[0] as { type?: string })?.type, 'user_input');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

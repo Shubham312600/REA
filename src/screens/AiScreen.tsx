@@ -66,6 +66,7 @@ import {
 import {
   buildCheckpointSummary,
   buildCrossChatMemoryContext,
+  compactStepsForRateLimit,
   splitLongTextIntoChunks,
 } from '../features/ai/reaAgentMemory';
 import { useAppState } from '../state/AppStateContext';
@@ -281,7 +282,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     project: { id: string | null; name: string | null },
     msgs: AiChatMessage[],
   ) =>
-    `${id}|${level}|${project.id ?? ''}|${project.name ?? ''}|${msgs.length}|${msgs.map((m) => `${m.id}:${m.text.length}:${m.canContinue ? 1 : 0}:${m.remainingChunks?.length ?? 0}:${m.toolCalls?.length ?? 0}:${m.toolCalls?.map((t) => t.status).join(',') ?? ''}`).join(';')}`;
+    `${id}|${level}|${project.id ?? ''}|${project.name ?? ''}|${msgs.length}|${msgs.map((m) => `${m.id}:${m.text.length}:${m.errorBanner?.length ?? 0}:${m.canContinue ? 1 : 0}:${m.remainingChunks?.length ?? 0}:${m.toolCalls?.length ?? 0}:${m.toolCalls?.map((t) => t.status).join(',') ?? ''}`).join(';')}`;
   const lastSavedKeyRef = useRef<string>(
     initialSession
       ? buildSessionSaveKey(
@@ -637,12 +638,13 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
         },
       });
 
-      priorStepsRef.current = result.nextSteps.slice(-60);
+      // Compact atomically (never raw .slice(-60), which breaks thought_signature + turn order)
+      priorStepsRef.current = compactStepsForRateLimit(result.nextSteps, 120_000, 60);
       const pausedAt = Date.now();
       setNowEpochMs(pausedAt);
 
       // If this chunk succeeded normally but there are more queued prompt chunks, pause and ask to continue
-      const hasMoreChunks = !result.aborted && !result.canContinue && remaining.length > 0;
+      const hasMoreChunks = !result.aborted && !result.canContinue && !result.errorBanner && remaining.length > 0;
       const finalCanContinue = Boolean(result.canContinue || hasMoreChunks);
       const finalPauseReason = result.pauseReason ?? (hasMoreChunks ? 'ROUND_LIMIT' : undefined);
       const finalText = result.aborted
@@ -663,6 +665,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                 ...m,
                 role: 'assistant',
                 text: finalText,
+                errorBanner: result.errorBanner,
                 thoughts: result.thoughts,
                 toolCalls: result.toolCalls,
                 canContinue: finalCanContinue,
@@ -674,7 +677,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
             : m,
         ),
       );
-      if (!result.aborted && !finalCanContinue && result.deferredRoute) {
+      if (!result.aborted && !finalCanContinue && !result.errorBanner && result.deferredRoute) {
         const nextRoute = result.deferredRoute;
         setTimeout(() => navigate(nextRoute), 50);
       }
@@ -685,15 +688,20 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
           : err instanceof Error
             ? err.message
             : 'Unable to reach Gemini AI service.';
+      // NEVER replace role='assistant' with role='error' — keep all tool calls, thoughts, and partial progress intact
       setMessages((prev) =>
         prev.map((m) =>
           m.id === opts.assistantId
             ? {
                 ...m,
-                role: 'error',
-                text: msg,
-                canContinue: false,
-                remainingChunks: undefined,
+                role: 'assistant',
+                errorBanner: msg,
+                canContinue: Boolean((m.toolCalls?.length ?? 0) > 0 || (m.thoughts?.length ?? 0) > 0),
+                pauseReason:
+                  (m.toolCalls?.length ?? 0) > 0 || (m.thoughts?.length ?? 0) > 0
+                    ? 'ERROR'
+                    : undefined,
+                pausedAtEpochMs: Date.now(),
               }
             : m,
         ),
@@ -756,8 +764,9 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   const handleContinueCheckpoint = async (msg: AiChatMessage) => {
     if (isRunning || !msg.canContinue) return;
     const remaining = msg.remainingChunks ?? [];
-    const nextChunk = msg.pauseReason === 'RATE_LIMITED' ? '' : remaining[0] ?? '';
-    const nextQueue = msg.pauseReason === 'RATE_LIMITED' ? remaining : remaining.slice(1);
+    const isRateOrErrorResume = msg.pauseReason === 'RATE_LIMITED' || msg.pauseReason === 'ERROR';
+    const nextChunk = isRateOrErrorResume ? '' : remaining[0] ?? '';
+    const nextQueue = isRateOrErrorResume ? remaining : remaining.slice(1);
     const isFreshChunk = Boolean(nextChunk);
 
     setMessages((prev) =>
@@ -766,10 +775,10 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
           ? {
               ...m,
               canContinue: false,
+              errorBanner: undefined,
               pauseReason: undefined,
               retryAfterSeconds: undefined,
               pausedAtEpochMs: undefined,
-              text: '',
             }
           : m,
       ),
@@ -1170,6 +1179,13 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                     </div>
                   ) : null}
 
+                  {msg.errorBanner && (
+                    <div className="w-full rounded-xl border border-error/50 bg-error-container px-3.5 py-2.5 text-xs text-on-error-container flex items-start gap-2">
+                      <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <span className="break-words">{msg.errorBanner}</span>
+                    </div>
+                  )}
+
                   {msg.canContinue && !isRunning && (() => {
                     const cooldownEnd =
                       msg.pausedAtEpochMs && msg.retryAfterSeconds
@@ -1179,6 +1195,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                       ? Math.max(0, Math.ceil((cooldownEnd - nowEpochMs) / 1000))
                       : 0;
                     const isRatePause = msg.pauseReason === 'RATE_LIMITED';
+                    const isErrorPause = msg.pauseReason === 'ERROR';
                     return (
                       <div className="w-full rounded-xl border border-caution/60 bg-surface-container px-3.5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs">
                         <div className="flex items-start gap-2.5 min-w-0 sm:flex-1">
@@ -1187,12 +1204,16 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                             <div className="font-semibold text-ink-primary leading-snug">
                               {isRatePause
                                 ? 'Rate limit reached — progress saved'
-                                : 'Batch checkpoint — ready to continue'}
+                                : isErrorPause
+                                  ? 'Paused after warning — progress saved'
+                                  : 'Batch checkpoint — ready to continue'}
                             </div>
                             <div className="text-[11px] text-ink-secondary leading-snug mt-0.5">
                               {secondsLeft > 0
                                 ? `Suggested wait: ~${secondsLeft}s before continuing.`
-                                : 'Continue picks up right from your last completed step.'}
+                                : isErrorPause
+                                  ? 'Your completed tool calls are saved above. Retry resumes safely.'
+                                  : 'Continue picks up right from your last completed step.'}
                             </div>
                           </div>
                         </div>
@@ -1210,7 +1231,11 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                             className="inline-flex items-center gap-1 rounded-lg bg-primary text-on-primary px-3 py-1.5 text-[11px] font-semibold hover:opacity-90"
                           >
                             <Play className="h-3.5 w-3.5 fill-current" />
-                            {secondsLeft > 0 ? `Continue (${secondsLeft}s)` : 'Continue'}
+                            {secondsLeft > 0
+                              ? `Continue (${secondsLeft}s)`
+                              : isErrorPause
+                                ? 'Retry from checkpoint'
+                                : 'Continue'}
                           </button>
                         </div>
                       </div>

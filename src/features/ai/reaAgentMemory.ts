@@ -286,7 +286,131 @@ export function sanitizeReplayStepsForThoughtSignatures(steps: unknown[]): unkno
   }
 
   flushRecaps();
-  return out;
+
+  // Pass 2 (turn-order enforcement): Gemini requires:
+  //  - the conversation to start with a `user_input` turn (never `thought`/`function_call`/`model_output`)
+  //  - every `function_call` turn to come immediately after `user_input` or `function_result`
+  //  - every `function_call` inside a turn to have a matching `function_result`
+  const ordered: unknown[] = [];
+  const finalUnits = groupStepsIntoAtomicUnits(out);
+
+  for (const unit of finalUnits) {
+    const typed = unit.filter(
+      (s): s is GenericStep => Boolean(s && typeof s === 'object'),
+    );
+    const hasCall = typed.some((s) => s.type === 'function_call');
+    const hasResult = typed.some((s) => s.type === 'function_result');
+
+    if (hasCall) {
+      // Ensure every call has a matching result; otherwise downgrade turn to text recap
+      const resultCallIds = new Set(
+        typed
+          .filter((s) => s.type === 'function_result' && typeof s.call_id === 'string')
+          .map((s) => s.call_id as string),
+      );
+      const allMatched = typed
+        .filter((s) => s.type === 'function_call')
+        .every((s) => typeof s.id === 'string' && resultCallIds.has(s.id));
+
+      if (!allMatched) {
+        const recapLines = typed
+          .filter((s) => s.type === 'function_call')
+          .map((s) => {
+            const name = typeof s.name === 'string' ? s.name : 'tool';
+            const matched = typed.find(
+              (r) => r.type === 'function_result' && r.call_id === s.id,
+            );
+            return `- ${name}: ${matched ? formatCompactResultRecap(matched.result) : 'interrupted before result'}`;
+          });
+        ordered.push({
+          type: 'user_input',
+          content: [
+            {
+              type: 'text',
+              text: `Prior tool activity:\n${recapLines.join('\n')}`,
+            },
+          ],
+        });
+        continue;
+      }
+
+      const prev = ordered[ordered.length - 1] as GenericStep | undefined;
+      if (!prev || (prev.type !== 'user_input' && prev.type !== 'function_result')) {
+        // Drop standalone unsigned thought right before a function_call turn, or bridge with user_input
+        if (prev && prev.type === 'thought' && !stepHasThoughtSignature(prev)) {
+          ordered.pop();
+        }
+        const afterPop = ordered[ordered.length - 1] as GenericStep | undefined;
+        if (!afterPop || (afterPop.type !== 'user_input' && afterPop.type !== 'function_result')) {
+          ordered.push({
+            type: 'user_input',
+            content: [{ type: 'text', text: 'Continue with the active investigation.' }],
+          });
+        }
+      }
+      ordered.push(...unit);
+      continue;
+    }
+
+    if (hasResult) {
+      // Stray function_result without a function_call — convert to recap text
+      const recapLines = typed
+        .filter((s) => s.type === 'function_result')
+        .map((s) => `- ${typeof s.name === 'string' ? s.name : 'tool'}: ${formatCompactResultRecap(s.result)}`);
+      if (recapLines.length > 0) {
+        ordered.push({
+          type: 'user_input',
+          content: [{ type: 'text', text: `Prior tool output:\n${recapLines.join('\n')}` }],
+        });
+      }
+      continue;
+    }
+
+    // Drop standalone unsigned `thought` at the very start of replay
+    if (ordered.length === 0 && typed.every((s) => s.type === 'thought' || s.type === 'model_output')) {
+      continue;
+    }
+    ordered.push(...unit);
+  }
+
+  // Merge consecutive text-only user_input steps to keep payloads compact and turn order crisp
+  const merged: unknown[] = [];
+  for (const item of ordered) {
+    const prev = merged[merged.length - 1] as GenericStep | undefined;
+    const cur = item as GenericStep | undefined;
+    if (
+      prev &&
+      cur &&
+      prev.type === 'user_input' &&
+      cur.type === 'user_input' &&
+      Array.isArray(prev.content) &&
+      Array.isArray(cur.content) &&
+      prev.content.every((b) => (b as { type?: string } | null)?.type === 'text') &&
+      cur.content.every((b) => (b as { type?: string } | null)?.type === 'text')
+    ) {
+      const prevText = prev.content
+        .map((b) => String((b as { text?: string }).text ?? ''))
+        .join('\n');
+      const curText = cur.content
+        .map((b) => String((b as { text?: string }).text ?? ''))
+        .join('\n');
+      merged[merged.length - 1] = {
+        type: 'user_input',
+        content: [{ type: 'text', text: `${prevText}\n\n${curText}`.trim() }],
+      };
+      continue;
+    }
+    merged.push(item);
+  }
+
+  if (merged.length > 0 && (merged[0] as GenericStep | null)?.type !== 'user_input') {
+    merged.unshift({
+      type: 'user_input',
+      content: [{ type: 'text', text: 'Continue the active investigation using the history below.' }],
+    });
+  }
+
+  return merged;
 }
 
 function estimateJsonSize(value: unknown): number {
@@ -300,7 +424,7 @@ function estimateJsonSize(value: unknown): number {
 /**
  * Compacts interaction steps before sending to `/api/ai/step` so multi-round
  * agent conversations stay comfortably under Gemini RPM/TPM limits while
- * keeping thought signatures and tool call/result pairs strictly valid.
+ * keeping thought signatures, user turn anchors, and tool call/result pairs strictly valid.
  */
 export function compactStepsForRateLimit(
   steps: unknown[],
@@ -308,6 +432,25 @@ export function compactStepsForRateLimit(
   maxSteps: number = DEFAULT_MAX_COMPACT_STEPS,
 ): unknown[] {
   if (!Array.isArray(steps) || steps.length === 0) return [];
+
+  // Remember the earliest user_input so Pass 2 trimming never strips the user's goal
+  const firstUserStep = steps.find(
+    (s) => Boolean(s && typeof s === 'object' && (s as GenericStep).type === 'user_input'),
+  ) as GenericStep | undefined;
+  let anchorUserStep: GenericStep | null = null;
+  if (firstUserStep && Array.isArray(firstUserStep.content)) {
+    const rawText = firstUserStep.content
+      .filter((c) => Boolean(c && typeof c === 'object' && (c as { type?: string }).type === 'text'))
+      .map((c) => String((c as { text?: string }).text ?? ''))
+      .join('\n')
+      .trim();
+    if (rawText) {
+      anchorUserStep = {
+        type: 'user_input',
+        content: [{ type: 'text', text: redactPotentialSecrets(rawText).slice(0, 600) }],
+      };
+    }
+  }
 
   // Pass 1: redact & shrink older function_result payloads (keep the newest 4 results rich).
   // For `thought` steps, NEVER drop a step that carries a cryptographic `signature` —
@@ -345,10 +488,16 @@ export function compactStepsForRateLimit(
   // (keeping thought signatures attached to their function_call/function_result block).
   let units = groupStepsIntoAtomicUnits(compacted);
   let flat = units.flat();
+  let droppedFront = false;
 
   while ((flat.length > maxSteps || estimateJsonSize(flat) > maxBytes) && units.length > 1) {
     units = units.slice(1);
     flat = units.flat();
+    droppedFront = true;
+  }
+
+  if (droppedFront && anchorUserStep && (flat[0] as GenericStep | undefined)?.type !== 'user_input') {
+    flat = [anchorUserStep, ...flat];
   }
 
   // Pass 3: if a single remaining unit is still over budget, aggressively shrink its results
@@ -366,8 +515,8 @@ export function compactStepsForRateLimit(
     });
   }
 
-  // Final replay guard: repair any orphaned function_call missing a thought_signature
-  // (e.g. from older saved chats) so Gemini never throws HTTP 400.
+  // Final replay guard: repair any orphaned/dangling function_call and enforce strict
+  // Gemini turn order (starts with user_input; function_call follows user_input/function_result).
   return sanitizeReplayStepsForThoughtSignatures(flat);
 }
 

@@ -13,6 +13,7 @@ import {
 import {
   buildCheckpointSummary,
   compactStepsForRateLimit,
+  sanitizeReplayStepsForThoughtSignatures,
 } from './reaAgentMemory';
 
 export class AiApiError extends Error {
@@ -67,7 +68,8 @@ export interface AiChatMessage {
   thoughts?: string[];
   toolCalls?: AiToolCallTrace[];
   canContinue?: boolean;
-  pauseReason?: 'RATE_LIMITED' | 'ROUND_LIMIT';
+  pauseReason?: 'RATE_LIMITED' | 'ROUND_LIMIT' | 'ERROR';
+  errorBanner?: string;
   retryAfterSeconds?: number;
   pausedAtEpochMs?: number;
   remainingChunks?: string[];
@@ -335,7 +337,8 @@ export interface RunAgentTurnResult {
   aborted?: boolean;
   rateLimited?: boolean;
   canContinue?: boolean;
-  pauseReason?: 'RATE_LIMITED' | 'ROUND_LIMIT';
+  pauseReason?: 'RATE_LIMITED' | 'ROUND_LIMIT' | 'ERROR';
+  errorBanner?: string;
   retryAfterSeconds?: number;
   deferredRoute?: ReaToolExecutionResult['deferredRoute'];
 }
@@ -455,6 +458,20 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
         params.signal,
       );
     } catch (err) {
+      if (params.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        return {
+          finalText:
+            finalText ||
+            (allToolCalls.length > 0
+              ? 'Stopped by user. Completed tool calls and edits above were kept.'
+              : 'Request cancelled.'),
+          thoughts: allThoughts,
+          toolCalls: allToolCalls,
+          nextSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
+          aborted: true,
+          deferredRoute,
+        };
+      }
       if (err instanceof AiApiError && err.isRateLimit) {
         const retryAfterSeconds = err.retryAfterSeconds ?? 30;
         const checkpointText = buildCheckpointSummary({
@@ -468,7 +485,7 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
           finalText: checkpointText,
           thoughts: allThoughts,
           toolCalls: allToolCalls,
-          nextSteps: workingSteps,
+          nextSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
           rateLimited: true,
           canContinue: true,
           pauseReason: 'RATE_LIMITED',
@@ -476,7 +493,24 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
           deferredRoute,
         };
       }
-      throw err;
+      const errMsg = redactPotentialSecrets(
+        err instanceof Error ? err.message : 'Unable to reach Gemini AI service.',
+      );
+      const hasProgress = allToolCalls.length > 0 || allThoughts.length > 0 || Boolean(finalText);
+      return {
+        finalText:
+          finalText ||
+          (allToolCalls.length > 0
+            ? `Paused after an error — all **${allToolCalls.length}** completed tool call${allToolCalls.length === 1 ? '' : 's'} and saved edits above were kept.`
+            : ''),
+        thoughts: allThoughts,
+        toolCalls: allToolCalls,
+        nextSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
+        errorBanner: errMsg,
+        canContinue: hasProgress,
+        pauseReason: hasProgress ? 'ERROR' : undefined,
+        deferredRoute,
+      };
     }
 
     const stepList = Array.isArray(response.steps) ? response.steps : [];

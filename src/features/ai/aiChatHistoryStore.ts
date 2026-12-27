@@ -106,6 +106,7 @@ export function compactSessionForStorage(session: AiChatSession): AiChatSession 
   const safeMessages = session.messages.slice(-MAX_MESSAGES_PER_SESSION).map((m) => ({
     ...m,
     text: redactPotentialSecrets(m.text),
+    errorBanner: m.errorBanner ? redactPotentialSecrets(m.errorBanner) : undefined,
     thoughts: m.thoughts?.map((t) => redactPotentialSecrets(t)),
     remainingChunks: m.remainingChunks?.map((c) => redactPotentialSecrets(c)),
     toolCalls: m.toolCalls?.map((t) => ({
