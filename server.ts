@@ -76,6 +76,9 @@ import {
   createMultiAgentRouter,
   type ResolvedCallerIdentity,
 } from './server/multiAgent/index.ts';
+import { isSqlConfigured } from './src/db/index.ts';
+import { getOrCreateUser } from './src/db/users.ts';
+import { verifyFirebaseBearerToken } from './src/middleware/auth.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -317,6 +320,14 @@ async function startServer() {
   }
 
   function resolveMultiAgentCaller(req: express.Request): ResolvedCallerIdentity | null {
+    if (req.firebaseUser) {
+      return {
+        ownerId: `fb:${req.firebaseUser.uid}`,
+        userId: `human:fb:${req.firebaseUser.uid}`,
+        authSource: 'session_bearer',
+      };
+    }
+
     const authHeader = req.headers.authorization;
     const bearerSid =
       typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
@@ -379,6 +390,33 @@ async function startServer() {
       ...(opts.isNative ? { sessionToken: sid } : {}),
     };
   }
+
+  // Attach verified Firebase Auth user for persistent cross-session run ownership
+  // while preserving 64-hex session cookies and GitHub OAuth tokens.
+  app.use('/api/ai', async (req, _res, next) => {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      if (token && !isValidHex64Token(token)) {
+        const verified = await verifyFirebaseBearerToken(authHeader);
+        if (verified) {
+          req.user = verified.decoded;
+          req.firebaseUser = verified;
+          if (isSqlConfigured()) {
+            try {
+              await getOrCreateUser(verified.uid, verified.email);
+            } catch (err) {
+              console.error(
+                'User sync skipped:',
+                err instanceof Error ? err.message : 'Unknown error',
+              );
+            }
+          }
+        }
+      }
+    }
+    next();
+  });
 
   app.get('/api/ai/health', (req, res) => {
     const multiAgent = buildMultiAgentHealthPayload(multiAgentOrchestrator);

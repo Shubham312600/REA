@@ -66,7 +66,7 @@ function makeTask(runId: string, taskId: string): TaskRecord {
 
 describe('Multi-Agent Batch 5: Persistence Layer & PostgreSQL Schema', () => {
   it('clearly reports non-durable memory mode and redacts secrets before storage', async () => {
-    const store = createMultiAgentStore();
+    const store = createMultiAgentStore({});
     const info = store.getInfo();
     assert.equal(info.mode, 'memory');
     assert.equal(info.durable, false);

@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { describe, it } from 'node:test';
 import express from 'express';
 import {
+  InMemoryMultiAgentStore,
   MultiAgentOrchestrator,
   buildMultiAgentHealthPayload,
   createMultiAgentRouter,
@@ -17,6 +18,7 @@ function startTestServer(opts: {
   rateLimitPerMin?: number;
 }) {
   const orchestrator = new MultiAgentOrchestrator({
+    store: new InMemoryMultiAgentStore(),
     agentInvoker:
       opts.agentInvoker ??
       (async (input) => ({

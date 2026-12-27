@@ -1,18 +1,23 @@
-# REA v2.0.37 — Multi-Agent Hardening, Docs & Final Verification Gate (Batch 14)
+# REA v2.0.38 — Durable Cloud SQL Persistence & Firebase Auth
 
-Completes the 14-batch multi-agent AI rollout with updated architecture and Render deployment docs, final parity and security-boundary gate tests, secret scanning, and full desktop/mobile browser verification.
+Connects a managed PostgreSQL database (Cloud SQL, `asia-southeast1`) with Drizzle ORM and Firebase Auth (Google sign-in) so multi-agent runs, checkpoints, approvals, messages, evidence, and live timing persist durably across server restarts and redeploys.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.37`
-- **Version code:** `139`
-- **Release tag:** `v2.0.37`
+- **App version:** `2.0.38`
+- **Version code:** `140`
+- **Release tag:** `v2.0.38`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.37
+## What's New in v2.0.38
+
+- **Durable Cloud SQL PostgreSQL Store (`src/db/schema.ts`, `src/db/index.ts`, `server/multiAgent/store/postgresStore.ts`):** Provisions all 8 PostgreSQL tables (`users`, `ai_runs`, `ai_tasks`, `ai_messages`, `ai_evidence`, `ai_approvals`, `ai_agent_events`, `ai_checkpoints`) via Drizzle ORM using discrete `SQL_*` environment variables, lazy pooling, secret redaction, and sanitized error handling.
+- **Firebase Auth & Account-Scoped Runs (`src/lib/firebase.ts`, `src/lib/firebase-admin.ts`, `src/middleware/auth.ts`, `MultiAgentControlRoom.tsx`):** Adds optional Google sign-in in the Control Room backed by server-verified Firebase ID tokens and atomic user syncing (`src/db/users.ts`) while keeping cookie-based sessions working smoothly.
+
+### Previous (v2.0.37)
 
 - **Architecture & Render Documentation (`docs/ARCHITECTURE.md`, `docs/RENDER_BACKEND_DEPLOY.md`):** Documents the 5 core agents, 40-tool hybrid server/IndexedDB bridge, optional per-agent keys, unlimited multi-hour resumable runs (`maxRunDurationMs: null`), live per-agent Time Tracker, REST routes, and PostgreSQL migration (`001_multi_agent.sql`).
 - **Final Verification Gate (`src/engines/multiAgentFinalGate.test.ts`):** Locks in the 5-agent invariant (no standalone Security Agent), unlimited default duration, empty `.env.example` role key placeholders, idempotent SQL migration requirements, client secret/storage hygiene, and `NO-GO` checklist status.

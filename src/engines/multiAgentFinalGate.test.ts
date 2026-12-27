@@ -7,6 +7,7 @@ import {
   computeLiveAgentCards,
 } from '../features/ai/multiAgent/index.ts';
 import {
+  InMemoryMultiAgentStore,
   MultiAgentOrchestrator,
   buildMultiAgentHealthPayload,
 } from '../../server/multiAgent/index.ts';
@@ -23,7 +24,10 @@ describe('Multi-Agent Final Verification Gate (Batch 14)', () => {
       false,
     );
 
-    const health = buildMultiAgentHealthPayload(new MultiAgentOrchestrator(), {});
+    const health = buildMultiAgentHealthPayload(
+      new MultiAgentOrchestrator({ store: new InMemoryMultiAgentStore() }),
+      {},
+    );
     assert.equal(health.agentCount, 5);
     assert.deepEqual(health.agentIds, ['lead', 'developer', 'reviewer', 'research', 'testing']);
     assert.equal(health.unlimitedRunDuration, true);

@@ -6,6 +6,8 @@ import {
   FileSearch,
   ListChecks,
   Loader2,
+  LogIn,
+  LogOut,
   MessageSquare,
   Play,
   RotateCcw,
@@ -15,6 +17,7 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { SafeMarkdownView } from '../SafeMarkdownView';
 import {
   AGENT_MODE_OPTIONS,
@@ -39,6 +42,12 @@ import {
   executeReaTool,
   type ReaToolExecutionContext,
 } from '../../features/ai/reaToolExecutor';
+import {
+  getFirebaseIdTokenOrNull,
+  logOut,
+  signInWithGoogle,
+  subscribeAuthState,
+} from '../../lib/firebase';
 
 type DetailTab = 'tasks' | 'messages' | 'evidence' | 'summary';
 
@@ -85,12 +94,16 @@ export function MultiAgentControlRoom({
 }: MultiAgentControlRoomProps) {
   const clientRef = useRef<MultiAgentApiClient | null>(null);
   if (!clientRef.current) {
-    clientRef.current = new MultiAgentApiClient();
+    clientRef.current = new MultiAgentApiClient({
+      getAuthToken: () => getFirebaseIdTokenOrNull(),
+    });
   }
   const pollerRef = useRef<MultiAgentPollerHandle | null>(null);
   const toolContextRef = useRef(toolContext);
   toolContextRef.current = toolContext;
 
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
   const [health, setHealth] = useState<MultiAgentHealthInfo | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [runs, setRuns] = useState<RunRecord[]>([]);
@@ -108,6 +121,12 @@ export function MultiAgentControlRoom({
 
   const activeRun = snapshot?.run ?? null;
   const runActive = Boolean(activeRun && !isTerminalRunStatus(activeRun.status));
+
+  useEffect(() => {
+    return subscribeAuthState((user) => {
+      setAuthUser(user);
+    });
+  }, []);
 
   // Tick every second while a run is active so per-agent durations run live
   useEffect(() => {
@@ -134,12 +153,15 @@ export function MultiAgentControlRoom({
           setHealthError(err instanceof Error ? err.message : 'Unable to load multi-agent health.');
         }
       }
-      if (!serverHasSession && !client.getSessionToken()) return;
+      if (!authUser && !serverHasSession && !client.getSessionToken()) return;
       try {
         const list = await client.listRuns(15);
-        if (!cancelled && list.runs.length > 0) {
+        if (!cancelled) {
           setRuns(list.runs);
-          setActiveRunId((prev) => prev ?? list.runs[0]!.id);
+          setActiveRunId((prev) => {
+            if (prev && list.runs.some((r) => r.id === prev)) return prev;
+            return list.runs[0]?.id ?? null;
+          });
         }
       } catch {
         // Ignore transient run list errors on initial mount
@@ -148,7 +170,7 @@ export function MultiAgentControlRoom({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [authUser]);
 
   // Poll the active run and drain nonce-verified local IndexedDB tool requests
   useEffect(() => {
@@ -337,9 +359,39 @@ export function MultiAgentControlRoom({
     }
   };
 
+  const handleSignIn = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    setErrorBanner(null);
+    try {
+      await signInWithGoogle();
+      onShowSnackbar('Signed in to save your runs.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    try {
+      await logOut();
+      setRuns([]);
+      setActiveRunId(null);
+      setSnapshot(null);
+      onShowSnackbar('Signed out.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Sign-out failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
   return (
     <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-3 flex flex-col gap-3 max-w-[900px] w-full mx-auto">
-      {/* Status & Store Durability Banner */}
+      {/* Status Banner */}
       {(healthError || (health && !health.anyAvailable)) && (
         <div className="rounded-xl border border-caution/50 bg-caution-container px-3 py-2 flex items-start gap-2 text-xs text-ink-primary">
           <AlertTriangle className="h-4 w-4 text-caution shrink-0 mt-0.5" />
@@ -354,8 +406,7 @@ export function MultiAgentControlRoom({
         <div className="rounded-xl border border-outline-variant bg-surface-low px-3 py-2 flex items-start gap-2 text-[11px] text-ink-secondary">
           <Clock className="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" />
           <div className="min-w-0 flex-1">
-            <strong className="text-ink-primary">No hard run time limit.</strong> Runs pause on quota and auto-resume from checkpoints. Store mode:{' '}
-            <span className="font-mono-code text-ink-primary">in-memory (non-durable)</span> — attach PostgreSQL (<span className="font-mono-code">001_multi_agent.sql</span>) for restart-safe multi-hour persistence.
+            <strong className="text-ink-primary">No hard run time limit.</strong> Runs pause on quota and auto-resume from checkpoints while saved in this server session.
           </div>
         </div>
       )}
@@ -383,9 +434,33 @@ export function MultiAgentControlRoom({
               Multi-Agent Control Room
             </h2>
           </div>
-          <span className="text-[11px] text-ink-secondary truncate">
-            {selectedProjectName ? `APK: ${selectedProjectName}` : 'No active APK selected'}
-          </span>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[11px] text-ink-secondary truncate hidden sm:inline">
+              {selectedProjectName ? `APK: ${selectedProjectName}` : 'No active APK selected'}
+            </span>
+            {authUser ? (
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                disabled={authBusy}
+                className="inline-flex items-center gap-1 rounded-lg border border-outline-variant bg-surface px-2 py-1 text-[11px] font-medium text-ink-secondary hover:text-ink-primary disabled:opacity-50 shrink-0"
+                title={authUser.email ?? 'Signed in'}
+              >
+                <LogOut className="h-3 w-3" />
+                Sign out
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSignIn()}
+                disabled={authBusy}
+                className="inline-flex items-center gap-1 rounded-lg border border-outline-variant bg-surface px-2 py-1 text-[11px] font-medium text-ink-primary hover:border-primary/50 disabled:opacity-50 shrink-0"
+              >
+                <LogIn className="h-3 w-3" />
+                Sign in
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

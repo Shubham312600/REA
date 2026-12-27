@@ -9,6 +9,7 @@ import {
   startMultiAgentPoller,
 } from '../features/ai/multiAgent/multiAgentClient.ts';
 import {
+  InMemoryMultiAgentStore,
   MultiAgentOrchestrator,
   buildMultiAgentHealthPayload,
   createMultiAgentRouter,
@@ -18,6 +19,7 @@ import {
 
 function startMockServer(opts: { agentInvoker?: AgentTurnInvoker } = {}) {
   const orchestrator = new MultiAgentOrchestrator({
+    store: new InMemoryMultiAgentStore(),
     agentInvoker:
       opts.agentInvoker ??
       (async (input) => ({

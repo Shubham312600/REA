@@ -115,6 +115,7 @@ export interface MultiAgentClientOptions {
   fetchImpl?: typeof fetch;
   initialSessionToken?: string | null;
   defaultHeaders?: Record<string, string>;
+  getAuthToken?: () => Promise<string | null>;
 }
 
 const XRW_HEADER_VALUE = 'REA-MultiAgent';
@@ -127,6 +128,7 @@ export class MultiAgentApiClient {
   private readonly baseUrl?: string;
   private readonly fetchImpl: typeof fetch;
   private readonly defaultHeaders: Record<string, string>;
+  private readonly getAuthToken?: () => Promise<string | null>;
   private sessionToken: string | null;
 
   constructor(opts: MultiAgentClientOptions = {}) {
@@ -134,6 +136,7 @@ export class MultiAgentApiClient {
     this.fetchImpl =
       opts.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     this.defaultHeaders = { ...(opts.defaultHeaders ?? {}) };
+    this.getAuthToken = opts.getAuthToken;
     this.sessionToken = opts.initialSessionToken ?? null;
   }
 
@@ -149,7 +152,7 @@ export class MultiAgentApiClient {
     return resolveAiApiUrl(path, this.baseUrl);
   }
 
-  private buildHeaders(isMutation: boolean): Record<string, string> {
+  private async buildHeaders(isMutation: boolean): Promise<Record<string, string>> {
     const headers: Record<string, string> = {
       ...this.defaultHeaders,
     };
@@ -157,8 +160,12 @@ export class MultiAgentApiClient {
       headers['Content-Type'] = 'application/json';
       headers['X-Requested-With'] = XRW_HEADER_VALUE;
     }
-    if (this.sessionToken) {
-      headers['Authorization'] = `Bearer ${this.sessionToken}`;
+    const dynamicToken = this.getAuthToken ? await this.getAuthToken() : null;
+    const token = dynamicToken && dynamicToken.trim().length > 0
+      ? dynamicToken.trim()
+      : this.sessionToken;
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
     }
     return headers;
   }
@@ -169,9 +176,10 @@ export class MultiAgentApiClient {
   ): Promise<T> {
     const endpoint = this.url(path);
     const isMutation = init.method !== 'GET';
+    const headers = await this.buildHeaders(isMutation);
     const res = await this.fetchImpl(endpoint, {
       method: init.method,
-      headers: this.buildHeaders(isMutation),
+      headers,
       credentials: 'include',
       cache: 'no-store',
       signal: init.signal,

@@ -1,10 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { MultiAgentOrchestrator } from '../../server/multiAgent/index.ts';
+import {
+  InMemoryMultiAgentStore,
+  MultiAgentOrchestrator,
+} from '../../server/multiAgent/index.ts';
 
 describe('Multi-Agent Batch 10: Orchestrator Core & Review/Testing Loops', () => {
   it('completes a full multi-agent run with real per-agent timing when review approves and tests pass', async () => {
     const orch = new MultiAgentOrchestrator({
+      store: new InMemoryMultiAgentStore(),
       agentInvoker: async ({ agentId }) => {
         const text =
           agentId === 'reviewer'
@@ -64,6 +68,7 @@ describe('Multi-Agent Batch 10: Orchestrator Core & Review/Testing Loops', () =>
   it('marks run PARTIAL truthfully when tests report NOT_RUN or review loop hits maxReviewCycles', async () => {
     let reviewCount = 0;
     const orch = new MultiAgentOrchestrator({
+      store: new InMemoryMultiAgentStore(),
       agentInvoker: async ({ agentId }) => {
         if (agentId === 'reviewer') {
           reviewCount += 1;
@@ -146,6 +151,7 @@ describe('Multi-Agent Batch 10: Orchestrator Core & Review/Testing Loops', () =>
   it('pauses on quota 429, resumes cleanly, enforces owner isolation, and supports cancel', async () => {
     let hitQuotaOnce = false;
     const orch = new MultiAgentOrchestrator({
+      store: new InMemoryMultiAgentStore(),
       agentInvoker: async ({ agentId }) => {
         if (agentId === 'developer' && !hitQuotaOnce) {
           hitQuotaOnce = true;
