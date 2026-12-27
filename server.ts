@@ -17,12 +17,18 @@ import { sanitizeReplayStepsForThoughtSignatures } from './src/features/ai/reaAg
 import {
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
-  consumeOAuthState,
+  consumeNativeOAuthHandoff,
+  consumeOAuthStateRecord,
+  createAndroidOAuthState,
+  createNativeOAuthHandoff,
   createOAuthState,
   deleteGitHubSession,
   getGitHubSession,
   getRedirectUri,
   isAllowedRequestOrigin,
+  isValidHex64Token,
+  isValidPkceChallenge,
+  renderNativeOAuthCallbackHtml,
   renderOAuthCallbackHtml,
   saveGitHubSession,
 } from './server/oauthHelpers.ts';
@@ -243,7 +249,7 @@ async function startServer() {
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
         res.setHeader('Access-Control-Max-Age', '600');
       } else {
         res.status(403).json({
@@ -383,24 +389,51 @@ async function startServer() {
     }
   });
 
-  // GitHub OAuth 2.0 popup routes (CLIENT_SECRET stays strictly server-side)
-  app.get('/api/auth/url', (_req, res) => {
+  function extractSessionId(req: express.Request): string | undefined {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      const candidate = authHeader.slice(7).trim();
+      if (isValidHex64Token(candidate)) return candidate;
+    }
+    const cookieSid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    return typeof cookieSid === 'string' && cookieSid.length > 0 ? cookieSid : undefined;
+  }
+
+  // GitHub OAuth 2.0 routes (CLIENT_SECRET stays strictly server-side)
+  app.get('/api/auth/url', (req, res) => {
     const clientId = process.env['GITHUB_CLIENT_ID']?.trim();
     const clientSecret = process.env['GITHUB_CLIENT_SECRET']?.trim();
     if (!clientId || !clientSecret) {
       res.status(503).json({
         ok: false,
         code: 'GITHUB_OAUTH_NOT_CONFIGURED',
-        message: 'Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in AI Studio Settings > Secrets.',
+        message: 'Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET on your backend server.',
       });
       return;
     }
 
-    const { state, nonce } = createOAuthState();
-    res.cookie(STATE_COOKIE_NAME, nonce, {
-      ...stateCookieOptions,
-      maxAge: 10 * 60 * 1000,
-    });
+    const platform = req.query['platform'];
+    let state: string;
+    if (platform === 'android') {
+      const codeChallenge = req.query['code_challenge'];
+      const codeChallengeMethod = req.query['code_challenge_method'];
+      if (codeChallengeMethod !== 'S256' || !isValidPkceChallenge(codeChallenge)) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_PKCE_CHALLENGE',
+          message: 'Android OAuth requires a valid S256 PKCE code_challenge.',
+        });
+        return;
+      }
+      state = createAndroidOAuthState(codeChallenge).state;
+    } else {
+      const created = createOAuthState();
+      state = created.state;
+      res.cookie(STATE_COOKIE_NAME, created.nonce, {
+        ...stateCookieOptions,
+        maxAge: 10 * 60 * 1000,
+      });
+    }
 
     const params = new URLSearchParams({
       client_id: clientId,
@@ -420,10 +453,13 @@ async function startServer() {
 
     res.clearCookie(STATE_COOKIE_NAME, stateCookieOptions);
 
-    if (error || !code || !consumeOAuthState(state, stateNonce)) {
+    const stateRecord = consumeOAuthStateRecord(state, stateNonce);
+    if (error || !code || !stateRecord) {
       res.status(400).type('html').send(renderOAuthCallbackHtml(false, error || 'Invalid or expired OAuth state.'));
       return;
     }
+
+    const isAndroid = stateRecord.mode === 'android';
 
     try {
       const tokenResp = await fetch(GITHUB_TOKEN_URL, {
@@ -454,6 +490,12 @@ async function startServer() {
       const sessionId = crypto.randomBytes(32).toString('hex');
       saveGitHubSession(sessionId, tokenData.access_token, user);
 
+      if (isAndroid) {
+        const handoff = createNativeOAuthHandoff(sessionId, stateRecord.codeChallenge);
+        res.type('html').send(renderNativeOAuthCallbackHtml(true, handoff));
+        return;
+      }
+
       res.cookie(SESSION_COOKIE_NAME, sessionId, {
         ...baseCookieOptions,
         maxAge: 7 * 24 * 60 * 60 * 1000,
@@ -463,15 +505,47 @@ async function startServer() {
       const safeErr = redactPotentialSecrets(err instanceof Error ? err.message : 'Token exchange failed');
       console.error('GitHub OAuth callback error:', safeErr);
       // Avoid 502/503/504 because the reverse proxy replaces them with warmup.html.
-      res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'GitHub token exchange failed.'));
+      const html = isAndroid
+        ? renderNativeOAuthCallbackHtml(false, 'GitHub token exchange failed.')
+        : renderOAuthCallbackHtml(false, 'GitHub token exchange failed.');
+      res.status(500).type('html').send(html);
     }
+  });
+
+  app.post('/api/auth/native/exchange', (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, allowedOrigins)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { handoff?: unknown; codeVerifier?: unknown };
+    const handoff = typeof body.handoff === 'string' ? body.handoff : undefined;
+    const codeVerifier = typeof body.codeVerifier === 'string' ? body.codeVerifier : undefined;
+    const sessionId = consumeNativeOAuthHandoff(handoff, codeVerifier);
+    if (!sessionId) {
+      res.status(401).json({
+        ok: false,
+        code: 'INVALID_HANDOFF',
+        message: 'Sign-in link expired or invalid. Tap Connect GitHub again.',
+      });
+      return;
+    }
+    const session = getGitHubSession(sessionId);
+    if (!session) {
+      res.status(401).json({
+        ok: false,
+        code: 'SESSION_EXPIRED',
+        message: 'GitHub session expired. Tap Connect GitHub again.',
+      });
+      return;
+    }
+    res.json({ ok: true, sessionToken: sessionId, user: session.user });
   });
 
   app.get('/api/auth/status', (req, res) => {
     const configured = Boolean(
       process.env['GITHUB_CLIENT_ID']?.trim() && process.env['GITHUB_CLIENT_SECRET']?.trim(),
     );
-    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const sid = extractSessionId(req);
     const session = getGitHubSession(sid);
     res.json({
       ok: true,
@@ -487,7 +561,7 @@ async function startServer() {
       res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
       return;
     }
-    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const sid = extractSessionId(req);
     deleteGitHubSession(sid);
     res.clearCookie(SESSION_COOKIE_NAME, baseCookieOptions);
     res.json({ ok: true });
@@ -495,7 +569,7 @@ async function startServer() {
 
   // Authenticated GitHub repository & atomic push proxy routes
   app.get('/api/github/repos', async (req, res) => {
-    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const sid = extractSessionId(req);
     const session = getGitHubSession(sid);
     if (!session) {
       res.status(401).json({ ok: false, code: 'NOT_CONNECTED', message: 'Connect GitHub first.' });
@@ -515,7 +589,7 @@ async function startServer() {
       res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
       return;
     }
-    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const sid = extractSessionId(req);
     const session = getGitHubSession(sid);
     if (!session) {
       res.status(401).json({ ok: false, code: 'NOT_CONNECTED', message: 'Connect GitHub first.' });
@@ -552,7 +626,7 @@ async function startServer() {
       res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
       return;
     }
-    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const sid = extractSessionId(req);
     const session = getGitHubSession(sid);
     if (!session) {
       res.status(401).json({ ok: false, code: 'NOT_CONNECTED', message: 'Connect GitHub first.' });

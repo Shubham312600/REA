@@ -14,6 +14,7 @@ import {
   getGitHubCallbackUrl,
   isCapacitorLocalOrigin,
   isTrustedOAuthOrigin,
+  startNativeGitHubOAuth,
   type GitHubAuthStatus,
 } from '../../features/github/githubClient';
 import { StatusChip } from '../WorkstationUI';
@@ -36,8 +37,9 @@ export function GitHubAccountCard({
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
 
+  const isNativeOrigin = isCapacitorLocalOrigin();
   const backendBaseUrl = getGitHubBackendBaseUrl();
-  const isNativeWithoutBackend = isCapacitorLocalOrigin() && !backendBaseUrl;
+  const isNativeWithoutBackend = isNativeOrigin && !backendBaseUrl;
   const callbackUrl = status?.callbackUrl || getGitHubCallbackUrl();
 
   const stopPolling = () => {
@@ -85,17 +87,60 @@ export function GitHubAccountCard({
         setError(msg);
       }
     };
+    const handleNativeUpdated = () => {
+      stopPolling();
+      popupRef.current = null;
+      setConnecting(false);
+      setError(null);
+      void refreshStatus();
+      onMessage?.('GitHub account connected.');
+    };
+    const handleNativeError = (event: Event) => {
+      stopPolling();
+      popupRef.current = null;
+      setConnecting(false);
+      const msg = (event as CustomEvent<{ message?: string }>).detail?.message || 'GitHub sign-in failed.';
+      setError(msg);
+    };
+    const handleVisibilityChange = () => {
+      if (isNativeOrigin && document.visibilityState === 'visible') {
+        void refreshStatus();
+      }
+    };
+
     window.addEventListener('message', handleMessage);
+    window.addEventListener('rea:github-auth-updated', handleNativeUpdated);
+    window.addEventListener('rea:github-auth-error', handleNativeError);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       window.removeEventListener('message', handleMessage);
+      window.removeEventListener('rea:github-auth-updated', handleNativeUpdated);
+      window.removeEventListener('rea:github-auth-error', handleNativeError);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       stopPolling();
     };
-  }, [refreshStatus, onMessage]);
+  }, [refreshStatus, onMessage, isNativeOrigin]);
 
   const handleConnect = async () => {
     setError(null);
     setConnecting(true);
     try {
+      if (isNativeOrigin) {
+        const authUrl = await startNativeGitHubOAuth();
+        // Open GitHub in the system browser; /auth/callback returns via apkinspector://oauth/callback.
+        const launched = window.open(authUrl, '_blank', 'noopener,noreferrer');
+        if (!launched) {
+          setConnecting(false);
+          window.location.href = authUrl;
+          return;
+        }
+        // Reset spinner after a short delay in case the user cancels in Chrome without returning via deep link.
+        window.setTimeout(() => {
+          setConnecting(false);
+        }, 12000);
+        return;
+      }
+
       const authUrl = await fetchGitHubAuthUrl();
       // Open the OAuth provider URL directly inside the popup (never a container route).
       const popup = window.open(authUrl, 'github_oauth_popup', 'width=600,height=720');

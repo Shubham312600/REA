@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import {
   isValidGithubBranch,
   isValidGithubOwner,
@@ -7,11 +8,16 @@ import {
   sanitizeGithubFilePath,
 } from '../../server/githubService';
 import {
+  consumeNativeOAuthHandoff,
   consumeOAuthState,
+  consumeOAuthStateRecord,
+  createAndroidOAuthState,
+  createNativeOAuthHandoff,
   createOAuthState,
   getAppUrl,
   getRedirectUri,
   isAllowedRequestOrigin,
+  renderNativeOAuthCallbackHtml,
   renderOAuthCallbackHtml,
 } from '../../server/oauthHelpers';
 import {
@@ -104,6 +110,34 @@ describe('GitHub integration helpers & export bundler', () => {
       if (prevRenderUrl === undefined) delete process.env['RENDER_EXTERNAL_URL'];
       else process.env['RENDER_EXTERNAL_URL'] = prevRenderUrl;
     }
+  });
+
+  it('enforces PKCE-bound single-use native Android OAuth handoff and deep-link HTML safety', () => {
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const wrongVerifier = crypto.randomBytes(32).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier, 'utf8').digest('base64url');
+
+    const { state } = createAndroidOAuthState(challenge);
+    const consumed = consumeOAuthStateRecord(state, undefined);
+    assert.deepEqual(consumed, { mode: 'android', codeChallenge: challenge });
+    assert.equal(consumeOAuthStateRecord(state, undefined), null);
+
+    const badHandoff = createNativeOAuthHandoff('session-abc', challenge);
+    assert.equal(consumeNativeOAuthHandoff(badHandoff, wrongVerifier), null);
+    // Single-use: even the right verifier cannot replay a failed attempt
+    assert.equal(consumeNativeOAuthHandoff(badHandoff, verifier), null);
+
+    const goodHandoff = createNativeOAuthHandoff('session-xyz', challenge);
+    assert.equal(consumeNativeOAuthHandoff(goodHandoff, verifier), 'session-xyz');
+    assert.equal(consumeNativeOAuthHandoff(goodHandoff, verifier), null);
+
+    const successHtml = renderNativeOAuthCallbackHtml(true, goodHandoff);
+    assert.equal(successHtml.includes(`apkinspector://oauth/callback?handoff=${goodHandoff}`), true);
+    assert.equal(successHtml.includes('session-xyz'), false);
+
+    const errorHtml = renderNativeOAuthCallbackHtml(false, '<script>alert(1)</script>');
+    assert.equal(errorHtml.includes('apkinspector://oauth/callback?error=auth_failed'), true);
+    assert.equal(errorHtml.includes('<script>alert(1)</script>'), false);
   });
 
   it('bundles decompiled source and overlays latest user/AI edits cleanly', () => {

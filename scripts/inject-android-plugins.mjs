@@ -59,6 +59,8 @@ const SHIZUKU_QUERY_MARKER = '<!-- REA_SHIZUKU_QUERY -->';
 const ACCESSIBILITY_MANIFEST_MARKER = '<!-- REA_ACCESSIBILITY_SERVICE -->';
 const CAPTURE_MANIFEST_MARKER = '<!-- REA_SCREEN_CAPTURE_SERVICE -->';
 const CAPTURE_PERMS_MARKER = '<!-- REA_SCREEN_CAPTURE_PERMISSIONS -->';
+const OAUTH_DEEP_LINK_MARKER = '<!-- REA_OAUTH_DEEP_LINK -->';
+const OAUTH_INTENT_MARKER = '// REA_OAUTH_DEEP_LINK_HANDLER';
 
 export function detectJavaVersion(appGradleText, capacitorBuildGradleText = '') {
   const combined = `${appGradleText}\n${capacitorBuildGradleText}`;
@@ -256,13 +258,66 @@ export function patchMainActivityJava(content, pluginClasses = REA_PLUGIN_CLASSE
   if (/super\.onCreate\s*\(\s*savedInstanceState\s*\)\s*;/.test(updated)) {
     updated = updated.replace(
       /(super\.onCreate\s*\(\s*savedInstanceState\s*\)\s*;)/,
-      `        ${REGISTER_MARKER}\n${registerCalls}\n        $1`,
+      `        ${REGISTER_MARKER}\n${registerCalls}\n        $1\n        handleReaOAuthIntent(getIntent());`,
     );
   } else {
     updated = updated.replace(
       classBodyPattern,
-      `$1\n    @Override\n    public void onCreate(android.os.Bundle savedInstanceState) {\n        ${REGISTER_MARKER}\n${registerCalls}\n        super.onCreate(savedInstanceState);\n    }\n`,
+      `$1\n    @Override\n    public void onCreate(android.os.Bundle savedInstanceState) {\n        ${REGISTER_MARKER}\n${registerCalls}\n        super.onCreate(savedInstanceState);\n        handleReaOAuthIntent(getIntent());\n    }\n`,
     );
+  }
+
+  if (!updated.includes(OAUTH_INTENT_MARKER)) {
+    const javaOAuthHelper = `
+    ${OAUTH_INTENT_MARKER}
+    @Override
+    public void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleReaOAuthIntent(intent);
+    }
+
+    private void handleReaOAuthIntent(android.content.Intent intent) {
+        if (intent == null) return;
+        android.net.Uri data = intent.getData();
+        if (data == null) return;
+        if (!"apkinspector".equals(data.getScheme())
+                || !"oauth".equals(data.getHost())
+                || !"/callback".equals(data.getPath())) {
+            return;
+        }
+        String handoff = data.getQueryParameter("handoff");
+        String error = data.getQueryParameter("error");
+        final String key;
+        final String detailJs;
+        if (handoff != null && handoff.matches("^[a-f0-9]{64}$")) {
+            key = handoff;
+            detailJs = "{handoff:'" + handoff + "'}";
+        } else if (error != null && !error.isEmpty()) {
+            key = "error:auth_failed";
+            detailJs = "{error:'auth_failed'}";
+        } else {
+            return;
+        }
+        final String script = "(function(){if(window.__REA_LAST_OAUTH__==='"
+                + key + "')return;window.__REA_LAST_OAUTH__='"
+                + key + "';window.__REA_PENDING_OAUTH_HANDOFF__="
+                + detailJs + ";window.dispatchEvent(new CustomEvent('rea:oauth-callback',{detail:"
+                + detailJs + "}));})();";
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            final android.webkit.WebView wv = getBridge().getWebView();
+            wv.post(() -> {
+                wv.evaluateJavascript(script, null);
+                wv.postDelayed(() -> wv.evaluateJavascript(script, null), 1200L);
+            });
+        }
+        intent.setData(null);
+    }
+`;
+    const lastBrace = updated.lastIndexOf('}');
+    if (lastBrace !== -1) {
+      updated = `${updated.slice(0, lastBrace)}${javaOAuthHelper}}\n`;
+    }
   }
   return updated;
 }
@@ -289,7 +344,7 @@ export function patchMainActivityKotlin(content, pluginClasses = REA_PLUGIN_CLAS
   if (/super\.onCreate\s*\(\s*savedInstanceState\s*\)/.test(updated)) {
     updated = updated.replace(
       /(super\.onCreate\s*\(\s*savedInstanceState\s*\))/,
-      `        ${REGISTER_MARKER}\n${registerCalls}\n        $1`,
+      `        ${REGISTER_MARKER}\n${registerCalls}\n        $1\n        handleReaOAuthIntent(intent)`,
     );
   } else {
     const classBodyPattern = /(class\s+MainActivity\s*:\s*BridgeActivity\(\)\s*\{)/;
@@ -298,8 +353,52 @@ export function patchMainActivityKotlin(content, pluginClasses = REA_PLUGIN_CLAS
     }
     updated = updated.replace(
       classBodyPattern,
-      `$1\n    override fun onCreate(savedInstanceState: android.os.Bundle?) {\n        ${REGISTER_MARKER}\n${registerCalls}\n        super.onCreate(savedInstanceState)\n    }\n`,
+      `$1\n    override fun onCreate(savedInstanceState: android.os.Bundle?) {\n        ${REGISTER_MARKER}\n${registerCalls}\n        super.onCreate(savedInstanceState)\n        handleReaOAuthIntent(intent)\n    }\n`,
     );
+  }
+
+  if (!updated.includes(OAUTH_INTENT_MARKER)) {
+    const ktOAuthHelper = `
+    ${OAUTH_INTENT_MARKER}
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleReaOAuthIntent(intent)
+    }
+
+    private fun handleReaOAuthIntent(intent: android.content.Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme != "apkinspector" || data.host != "oauth" || data.path != "/callback") {
+            return
+        }
+        val handoff = data.getQueryParameter("handoff")
+        val error = data.getQueryParameter("error")
+        val key: String
+        val detailJs: String
+        if (handoff != null && Regex("^[a-f0-9]{64}$").matches(handoff)) {
+            key = handoff
+            detailJs = "{handoff:'$handoff'}"
+        } else if (!error.isNullOrEmpty()) {
+            key = "error:auth_failed"
+            detailJs = "{error:'auth_failed'}"
+        } else {
+            return
+        }
+        val script = "(function(){if(window.__REA_LAST_OAUTH__==='$key')return;window.__REA_LAST_OAUTH__='$key';window.__REA_PENDING_OAUTH_HANDOFF__=$detailJs;window.dispatchEvent(new CustomEvent('rea:oauth-callback',{detail:$detailJs}));})();"
+        val wv = bridge?.webView
+        if (wv != null) {
+            wv.post {
+                wv.evaluateJavascript(script, null)
+                wv.postDelayed({ wv.evaluateJavascript(script, null) }, 1200L)
+            }
+        }
+        intent.data = null
+    }
+`;
+    const lastBrace = updated.lastIndexOf('}');
+    if (lastBrace !== -1) {
+      updated = `${updated.slice(0, lastBrace)}${ktOAuthHelper}}\n`;
+    }
   }
   return updated;
 }
@@ -427,6 +526,27 @@ export function patchAndroidManifest(content, options = {}) {
       throw new Error('Could not locate </application> closing tag in AndroidManifest.xml.');
     }
     updated = updated.replace(appClosePattern, `${appAdditions.join('\n')}\n    $1`);
+  }
+
+  if (
+    !updated.includes(OAUTH_DEEP_LINK_MARKER) &&
+    !updated.includes('android:scheme="apkinspector"')
+  ) {
+    const mainActivityPattern = /(<activity\b[^>]*android:name="[^"]*\.MainActivity"[\s\S]*?)(<\/activity>)/;
+    if (mainActivityPattern.test(updated)) {
+      const deepLinkFilter = `            ${OAUTH_DEEP_LINK_MARKER}
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="apkinspector"
+                    android:host="oauth"
+                    android:path="/callback" />
+            </intent-filter>
+        `;
+      updated = updated.replace(mainActivityPattern, `$1${deepLinkFilter}$2`);
+    }
   }
 
   return updated;

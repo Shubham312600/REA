@@ -1,9 +1,14 @@
 import crypto from 'node:crypto';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const HANDOFF_TTL_MS = 2 * 60 * 1000; // 2 minutes
 const MAX_PENDING_STATES = 1000;
+const MAX_PENDING_HANDOFFS = 1000;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MAX_SESSIONS = 5000;
+
+export const NATIVE_OAUTH_SCHEME = 'apkinspector';
+export const NATIVE_OAUTH_DEEP_LINK_BASE = `${NATIVE_OAUTH_SCHEME}://oauth/callback`;
 
 export interface GitHubSessionUser {
   login: string;
@@ -11,8 +16,25 @@ export interface GitHubSessionUser {
   avatarUrl: string | null;
 }
 
-interface PendingStateEntry {
-  nonceHash: string;
+type PendingStateEntry =
+  | {
+      mode: 'web';
+      nonceHash: string;
+      expiresAt: number;
+    }
+  | {
+      mode: 'android';
+      codeChallenge: string;
+      expiresAt: number;
+    };
+
+export type ConsumedOAuthState =
+  | { mode: 'web' }
+  | { mode: 'android'; codeChallenge: string };
+
+interface PendingHandoffEntry {
+  sessionId: string;
+  codeChallenge: string;
   expiresAt: number;
 }
 
@@ -24,14 +46,20 @@ interface SessionEntry {
 
 const globalStore = globalThis as typeof globalThis & {
   __reaOauthPendingStates?: Map<string, PendingStateEntry>;
+  __reaOauthPendingHandoffs?: Map<string, PendingHandoffEntry>;
   __reaOauthSessions?: Map<string, SessionEntry>;
 };
 
 const pendingStates = (globalStore.__reaOauthPendingStates ??= new Map());
+const pendingHandoffs = (globalStore.__reaOauthPendingHandoffs ??= new Map());
 const sessions = (globalStore.__reaOauthSessions ??= new Map());
 
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const SESSION_COOKIE_NAME = 'oauth_session';
+
+const HEX64_RE = /^[a-f0-9]{64}$/;
+const PKCE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
+const PKCE_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 
 function normalizeOriginUrl(raw: string | undefined): string | null {
   const trimmed = (raw ?? '').trim();
@@ -74,41 +102,123 @@ function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-export function createOAuthState(): { state: string; nonce: string } {
+function sha256Base64Url(value: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(value, 'utf8')
+    .digest('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+function safeEqualUtf8(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
+function pruneAndCap<T extends { expiresAt: number }>(map: Map<string, T>, maxEntries: number): void {
   const now = Date.now();
-  for (const [key, entry] of pendingStates.entries()) {
-    if (entry.expiresAt <= now) pendingStates.delete(key);
+  for (const [key, entry] of map.entries()) {
+    if (entry.expiresAt <= now) map.delete(key);
   }
-  while (pendingStates.size >= MAX_PENDING_STATES) {
-    const oldestKey = pendingStates.keys().next().value;
+  while (map.size >= maxEntries) {
+    const oldestKey = map.keys().next().value;
     if (!oldestKey) break;
-    pendingStates.delete(oldestKey);
+    map.delete(oldestKey);
   }
+}
+
+export function isValidPkceChallenge(value: unknown): value is string {
+  return typeof value === 'string' && PKCE_CHALLENGE_RE.test(value);
+}
+
+export function isValidPkceVerifier(value: unknown): value is string {
+  return typeof value === 'string' && PKCE_VERIFIER_RE.test(value);
+}
+
+export function isValidHex64Token(value: unknown): value is string {
+  return typeof value === 'string' && HEX64_RE.test(value);
+}
+
+export function createOAuthState(): { state: string; nonce: string } {
+  pruneAndCap(pendingStates, MAX_PENDING_STATES);
   const state = crypto.randomBytes(32).toString('hex');
   const nonce = crypto.randomBytes(32).toString('hex');
   pendingStates.set(state, {
+    mode: 'web',
     nonceHash: sha256Hex(nonce),
-    expiresAt: now + STATE_TTL_MS,
+    expiresAt: Date.now() + STATE_TTL_MS,
   });
   return { state, nonce };
+}
+
+export function createAndroidOAuthState(codeChallenge: string): { state: string } {
+  if (!isValidPkceChallenge(codeChallenge)) {
+    throw new Error('Invalid PKCE code_challenge.');
+  }
+  pruneAndCap(pendingStates, MAX_PENDING_STATES);
+  const state = crypto.randomBytes(32).toString('hex');
+  pendingStates.set(state, {
+    mode: 'android',
+    codeChallenge,
+    expiresAt: Date.now() + STATE_TTL_MS,
+  });
+  return { state };
+}
+
+export function consumeOAuthStateRecord(
+  incomingState: string | undefined,
+  cookieNonce: string | undefined,
+): ConsumedOAuthState | null {
+  if (!incomingState) return null;
+  const entry = pendingStates.get(incomingState);
+  if (!entry) return null;
+  pendingStates.delete(incomingState); // Single-use
+  if (entry.expiresAt <= Date.now()) return null;
+
+  if (entry.mode === 'android') {
+    return { mode: 'android', codeChallenge: entry.codeChallenge };
+  }
+
+  if (!cookieNonce) return null;
+  return safeEqualUtf8(entry.nonceHash, sha256Hex(cookieNonce))
+    ? { mode: 'web' }
+    : null;
 }
 
 export function consumeOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined,
 ): boolean {
-  if (!incomingState || !cookieNonce) return false;
-  const entry = pendingStates.get(incomingState);
-  if (!entry) return false;
-  pendingStates.delete(incomingState); // Single-use
-  if (entry.expiresAt <= Date.now()) return false;
+  const record = consumeOAuthStateRecord(incomingState, cookieNonce);
+  return record !== null && record.mode === 'web';
+}
 
-  const expectedBuf = Buffer.from(entry.nonceHash, 'utf8');
-  const actualBuf = Buffer.from(sha256Hex(cookieNonce), 'utf8');
-  return (
-    expectedBuf.length === actualBuf.length &&
-    crypto.timingSafeEqual(expectedBuf, actualBuf)
-  );
+export function createNativeOAuthHandoff(sessionId: string, codeChallenge: string): string {
+  pruneAndCap(pendingHandoffs, MAX_PENDING_HANDOFFS);
+  const handoff = crypto.randomBytes(32).toString('hex');
+  pendingHandoffs.set(handoff, {
+    sessionId,
+    codeChallenge,
+    expiresAt: Date.now() + HANDOFF_TTL_MS,
+  });
+  return handoff;
+}
+
+export function consumeNativeOAuthHandoff(
+  handoff: string | undefined,
+  codeVerifier: string | undefined,
+): string | null {
+  if (!isValidHex64Token(handoff) || !isValidPkceVerifier(codeVerifier)) return null;
+  const entry = pendingHandoffs.get(handoff);
+  if (!entry) return null;
+  pendingHandoffs.delete(handoff); // Single-use
+  if (entry.expiresAt <= Date.now()) return null;
+
+  const computedChallenge = sha256Base64Url(codeVerifier);
+  return safeEqualUtf8(entry.codeChallenge, computedChallenge) ? entry.sessionId : null;
 }
 
 export function saveGitHubSession(
@@ -116,16 +226,8 @@ export function saveGitHubSession(
   accessToken: string,
   user: GitHubSessionUser,
 ): void {
-  const now = Date.now();
-  for (const [key, entry] of sessions.entries()) {
-    if (entry.expiresAt <= now) sessions.delete(key);
-  }
-  while (sessions.size >= MAX_SESSIONS) {
-    const oldestKey = sessions.keys().next().value;
-    if (!oldestKey) break;
-    sessions.delete(oldestKey);
-  }
-  sessions.set(sessionId, { accessToken, user, expiresAt: now + SESSION_TTL_MS });
+  pruneAndCap(sessions, MAX_SESSIONS);
+  sessions.set(sessionId, { accessToken, user, expiresAt: Date.now() + SESSION_TTL_MS });
 }
 
 export function getGitHubSession(sessionId: string | undefined): SessionEntry | null {
@@ -141,6 +243,15 @@ export function getGitHubSession(sessionId: string | undefined): SessionEntry | 
 
 export function deleteGitHubSession(sessionId: string | undefined): void {
   if (sessionId) sessions.delete(sessionId);
+}
+
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export function renderOAuthCallbackHtml(
@@ -171,6 +282,51 @@ export function renderOAuthCallbackHtml(
       })();
     </script>
     <p>${statusText}</p>
+  </body>
+</html>`;
+}
+
+export function renderNativeOAuthCallbackHtml(
+  success: boolean,
+  handoffOrError?: string,
+): string {
+  const validHandoff = success && isValidHex64Token(handoffOrError) ? handoffOrError : null;
+  const deepLink = validHandoff
+    ? `${NATIVE_OAUTH_DEEP_LINK_BASE}?handoff=${validHandoff}`
+    : `${NATIVE_OAUTH_DEEP_LINK_BASE}?error=auth_failed`;
+  const safeDeepLinkJson = JSON.stringify(deepLink).replace(/</g, '\\u003c');
+  const safeDeepLinkAttr = escapeHtmlText(deepLink);
+  const heading = validHandoff ? 'GitHub Connected' : 'GitHub Sign-In Failed';
+  const description = validHandoff
+    ? 'Returning you to APK Inspector Studio… If the app does not open automatically, tap the button below.'
+    : escapeHtmlText(handoffOrError || 'Authentication failed. Return to APK Inspector Studio and try again.');
+
+  return `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${heading}</title>
+    <style>
+      body { font-family: system-ui, -apple-system, sans-serif; background: #0f111a; color: #f1f5f9; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; box-sizing: border-box; text-align: center; }
+      .card { max-width: 360px; width: 100%; background: #1a1e2e; border: 1px solid #2e344e; border-radius: 16px; padding: 24px; }
+      h1 { font-size: 18px; margin: 0 0 8px; }
+      p { font-size: 14px; line-height: 1.5; color: #94a3b8; margin: 0 0 20px; }
+      a.btn { display: inline-block; background: #7c5cff; color: #fff; text-decoration: none; font-weight: 600; font-size: 14px; padding: 12px 20px; border-radius: 10px; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>${heading}</h1>
+      <p>${description}</p>
+      <a class="btn" href="${safeDeepLinkAttr}">Open APK Inspector Studio</a>
+    </div>
+    <script>
+      (function () {
+        var target = ${safeDeepLinkJson};
+        window.location.replace(target);
+      })();
+    </script>
   </body>
 </html>`;
 }

@@ -1,18 +1,23 @@
-# REA v2.0.18 — GitHub OAuth Redirect URI Fix
+# REA v2.0.19 — Native Android GitHub OAuth Deep-Link Return
 
-Hardens GitHub OAuth `redirect_uri` generation across Render and AI Studio deployments and shows the full unwrapped callback URL so mismatches are immediately visible.
+Completes the GitHub OAuth loop inside the installed Android APK by returning from Chrome straight back into the app via a PKCE-verified deep link (`apkinspector://oauth/callback`) and an opaque Bearer session token.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.18`
-- **Version code:** `120`
-- **Release tag:** `v2.0.18`
+- **App version:** `2.0.19`
+- **Version code:** `121`
+- **Release tag:** `v2.0.19`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.18
+## What's New in v2.0.19
+
+- **Android Deep-Link OAuth Return (`server/oauthHelpers.ts`, `server.ts`, `scripts/inject-android-plugins.mjs`):** Adds PKCE-bound (`S256`) Android OAuth states, short-lived single-use handoff codes (2-min TTL), a deep-link callback page redirecting to `apkinspector://oauth/callback` (with an **Open APK Inspector Studio** button fallback), an `<intent-filter>` and `MainActivity` handler in the Android injector, and Bearer opaque session token auth (`Authorization: Bearer ...`) so Android WebView does not depend on third-party cookies.
+- **Seamless App Resume (`githubClient.ts`, `App.tsx`, `GitHubAccountCard.tsx`):** Exchanges the one-time handoff code even on cold start, verifies the saved PKCE verifier, guards against duplicate exchanges, refreshes GitHub status automatically on return, and keeps web browser popup OAuth completely unchanged.
+
+### Previous (v2.0.18)
 
 - **Safe `APP_URL` Normalization & Render Fallback (`server/oauthHelpers.ts`):** Normalizes `APP_URL` to a clean `http(s)` origin (stripping accidental paths/whitespace/trailing slashes) and automatically falls back to Render's built-in `RENDER_EXTERNAL_URL` when `APP_URL` is unset instead of emitting `http://localhost:3000/auth/callback`.
 - **Full Callback URL Display (`GitHubAccountCard.tsx`):** Wraps the exact server-reported callback URL without truncation so you can compare it character-for-character with GitHub's Redirect URIs, warns when a server reports `localhost`, and reminds you to click **Update application** in GitHub OAuth App settings.

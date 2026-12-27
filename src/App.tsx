@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import {
   FolderKanban,
   History,
@@ -8,6 +8,10 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useAppState, type AppRoute } from './state/AppStateContext';
+import {
+  exchangeNativeGitHubHandoff,
+  type NativeOAuthCallbackDetail,
+} from './features/github/githubClient';
 import { LoadingIndicator } from './components/WorkstationUI';
 import { HomeScreen } from './screens/HomeScreen';
 import { ProjectsScreen } from './screens/ProjectsScreen';
@@ -160,8 +164,53 @@ function renderRoute(route: AppRoute) {
 }
 
 export default function App() {
-  const { route, navigate, snackbarMessage, consumeSnackbar } = useAppState();
+  const { route, navigate, snackbarMessage, consumeSnackbar, showSnackbar } = useAppState();
   const isTopLevel = NAV_ITEMS.some((item) => item.id === route.name) || route.name === 'settings';
+
+  useEffect(() => {
+    let active = true;
+    const processed = new Set<string>();
+    const processHandoff = async (detail?: NativeOAuthCallbackDetail) => {
+      if (!detail) return;
+      if (detail.error) {
+        if (processed.has('error:auth_failed')) return;
+        processed.add('error:auth_failed');
+        const msg = 'GitHub sign-in was cancelled or failed. Try again.';
+        if (active) showSnackbar(msg);
+        window.dispatchEvent(new CustomEvent('rea:github-auth-error', { detail: { message: msg } }));
+        return;
+      }
+      if (!detail.handoff || processed.has(detail.handoff)) return;
+      processed.add(detail.handoff);
+      try {
+        const { user } = await exchangeNativeGitHubHandoff(detail.handoff);
+        if (active) showSnackbar(`GitHub connected as @${user.login}.`);
+        window.dispatchEvent(new CustomEvent('rea:github-auth-updated'));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to finish GitHub sign-in.';
+        if (active) showSnackbar(msg);
+        window.dispatchEvent(new CustomEvent('rea:github-auth-error', { detail: { message: msg } }));
+      }
+    };
+
+    if (window.__REA_PENDING_OAUTH_HANDOFF__) {
+      const pending = window.__REA_PENDING_OAUTH_HANDOFF__;
+      delete window.__REA_PENDING_OAUTH_HANDOFF__;
+      void processHandoff(pending);
+    }
+
+    const onCallback = (event: Event) => {
+      const custom = event as CustomEvent<NativeOAuthCallbackDetail>;
+      delete window.__REA_PENDING_OAUTH_HANDOFF__;
+      void processHandoff(custom.detail);
+    };
+
+    window.addEventListener('rea:oauth-callback', onCallback);
+    return () => {
+      active = false;
+      window.removeEventListener('rea:oauth-callback', onCallback);
+    };
+  }, [showSnackbar]);
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-canvas text-ink-primary flex flex-col md:flex-row">

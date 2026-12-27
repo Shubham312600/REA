@@ -215,4 +215,32 @@ describe('Local Execution Batch 7: Reproducible Android Plugin Injector Upgrade'
     assert.equal(badService.valid, false);
     assert.ok(badService.errors.length >= 2);
   });
+
+  it('injects apkinspector://oauth/callback deep-link filter into MainActivity idempotently', async () => {
+    const mod = (await import('../../../../scripts/inject-android-plugins.mjs')) as InjectorModule & {
+      patchAndroidManifest: (xml: string) => string;
+      patchMainActivityJava: (src: string) => string;
+    };
+    const manifest = `<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="REA">
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>`;
+    const patchedManifest = mod.patchAndroidManifest(manifest);
+    assert.match(patchedManifest, /android:scheme="apkinspector"/);
+    assert.match(patchedManifest, /android:host="oauth"/);
+    assert.match(patchedManifest, /android:path="\/callback"/);
+    assert.equal(mod.patchAndroidManifest(patchedManifest), patchedManifest);
+
+    const javaSrc = `package com.aistudio.apkinspector.vkmqtr;\n\nimport com.getcapacitor.BridgeActivity;\n\npublic class MainActivity extends BridgeActivity {}\n`;
+    const patchedJava = mod.patchMainActivityJava(javaSrc);
+    assert.match(patchedJava, /public void onNewIntent\(android\.content\.Intent intent\)/);
+    assert.match(patchedJava, /handleReaOAuthIntent/);
+    assert.equal(mod.patchMainActivityJava(patchedJava), patchedJava);
+  });
 });
