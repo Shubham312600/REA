@@ -10,6 +10,9 @@ import {
   disconnectGitHubAccount,
   fetchGitHubAuthStatus,
   fetchGitHubAuthUrl,
+  getGitHubBackendBaseUrl,
+  getGitHubCallbackUrl,
+  isCapacitorLocalOrigin,
   isTrustedOAuthOrigin,
   type GitHubAuthStatus,
 } from '../../features/github/githubClient';
@@ -33,8 +36,9 @@ export function GitHubAccountCard({
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
 
-  const callbackUrl =
-    typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : '/auth/callback';
+  const backendBaseUrl = getGitHubBackendBaseUrl();
+  const isNativeWithoutBackend = isCapacitorLocalOrigin() && !backendBaseUrl;
+  const callbackUrl = status?.callbackUrl || getGitHubCallbackUrl();
 
   const stopPolling = () => {
     if (pollTimerRef.current !== null) {
@@ -198,7 +202,7 @@ export function GitHubAccountCard({
               </button>
               <button
                 type="button"
-                disabled={connecting || loading || status?.configured === false}
+                disabled={connecting || loading || status?.configured === false || isNativeWithoutBackend}
                 onClick={() => void handleConnect()}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-primary text-on-primary px-3 py-1.5 text-xs font-semibold hover:opacity-90 disabled:opacity-50"
               >
@@ -211,33 +215,45 @@ export function GitHubAccountCard({
       </div>
 
       {error && (
-        <div className="rounded-lg border border-error/50 bg-error-container/30 px-3 py-2 text-xs text-ink-primary">
+        <div className="rounded-lg border border-error/50 bg-error-container/30 px-3 py-2 text-xs text-ink-primary leading-snug">
           {error}
         </div>
       )}
 
-      {!status?.connected && (!compact || status?.configured === false) && (
+      {!status?.connected && (!compact || status?.configured === false || isNativeWithoutBackend) && (
         <div className="rounded-lg border border-outline-variant/80 bg-surface-container p-3 flex flex-col gap-2 text-xs">
           <div className="font-medium text-ink-primary">
-            {status?.configured === false
-              ? 'Setup required before connecting'
-              : 'GitHub OAuth callback URL'}
+            {isNativeWithoutBackend
+              ? 'Backend Server URL required on Android APK'
+              : status?.configured === false
+                ? 'Setup required before connecting'
+                : 'GitHub OAuth callback URL'}
           </div>
           <p className="text-[11px] text-ink-secondary leading-snug">
-            Register a GitHub OAuth App at <span className="font-mono-code text-ink-primary">github.com/settings/developers</span>, add the callback URL below, and set <span className="font-mono-code text-ink-primary">GITHUB_CLIENT_ID</span> and <span className="font-mono-code text-ink-primary">GITHUB_CLIENT_SECRET</span> in AI Studio <span className="text-ink-primary font-medium">Settings &gt; Secrets</span>.
+            {isNativeWithoutBackend ? (
+              <>
+                This Android build runs locally on <span className="font-mono-code text-ink-primary">https://localhost</span> and cannot serve <span className="font-mono-code text-ink-primary">/api/*</span> itself. Open the <span className="text-ink-primary font-medium">AI tab → Server icon</span> and enter your deployed Render HTTPS URL (with <span className="font-mono-code text-ink-primary">APP_URL</span>, <span className="font-mono-code text-ink-primary">GITHUB_CLIENT_ID</span>, and <span className="font-mono-code text-ink-primary">GITHUB_CLIENT_SECRET</span> configured).
+              </>
+            ) : (
+              <>
+                Register a GitHub OAuth App at <span className="font-mono-code text-ink-primary">github.com/settings/developers</span>, add the callback URL below, and set <span className="font-mono-code text-ink-primary">GITHUB_CLIENT_ID</span> and <span className="font-mono-code text-ink-primary">GITHUB_CLIENT_SECRET</span> on your backend server (<span className="text-ink-primary font-medium">AI Studio Settings &gt; Secrets</span> or <span className="text-ink-primary font-medium">Render Environment</span>).
+              </>
+            )}
           </p>
-          <div className="flex items-center gap-2">
-            <code className="flex-1 min-w-0 truncate rounded-md border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px] font-mono-code text-ink-primary">
-              {callbackUrl}
-            </code>
-            <button
-              type="button"
-              onClick={() => void handleCopyCallback()}
-              className="inline-flex items-center gap-1 rounded-md border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-high shrink-0"
-            >
-              <Copy className="h-3 w-3" /> Copy
-            </button>
-          </div>
+          {!isNativeWithoutBackend && (
+            <div className="flex items-center gap-2">
+              <code className="flex-1 min-w-0 truncate rounded-md border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px] font-mono-code text-ink-primary">
+                {callbackUrl}
+              </code>
+              <button
+                type="button"
+                onClick={() => void handleCopyCallback()}
+                className="inline-flex items-center gap-1 rounded-md border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-high shrink-0"
+              >
+                <Copy className="h-3 w-3" /> Copy
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

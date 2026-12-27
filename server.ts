@@ -478,11 +478,12 @@ async function startServer() {
       configured,
       connected: Boolean(session),
       user: session ? session.user : null,
+      callbackUrl: getRedirectUri('/auth/callback'),
     });
   });
 
   app.post('/api/auth/logout', (req, res) => {
-    if (!isAllowedRequestOrigin(req.headers.origin)) {
+    if (!isAllowedRequestOrigin(req.headers.origin, allowedOrigins)) {
       res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
       return;
     }
@@ -510,7 +511,7 @@ async function startServer() {
   });
 
   app.post('/api/github/repos', async (req, res) => {
-    if (!isAllowedRequestOrigin(req.headers.origin)) {
+    if (!isAllowedRequestOrigin(req.headers.origin, allowedOrigins)) {
       res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
       return;
     }
@@ -547,7 +548,7 @@ async function startServer() {
   });
 
   app.post('/api/github/push', async (req, res) => {
-    if (!isAllowedRequestOrigin(req.headers.origin)) {
+    if (!isAllowedRequestOrigin(req.headers.origin, allowedOrigins)) {
       res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
       return;
     }

@@ -42,8 +42,13 @@ export function getExpectedOrigin(): string {
   return new URL(getAppUrl()).origin;
 }
 
-export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
-  return Boolean(originHeader && originHeader === getExpectedOrigin());
+export function isAllowedRequestOrigin(
+  originHeader: string | undefined,
+  allowedOrigins?: Set<string>,
+): boolean {
+  if (!originHeader) return false;
+  if (originHeader === getExpectedOrigin()) return true;
+  return Boolean(allowedOrigins && allowedOrigins.has(originHeader));
 }
 
 export function getRedirectUri(callbackPath = '/auth/callback'): string {

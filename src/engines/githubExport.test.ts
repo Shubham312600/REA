@@ -9,6 +9,7 @@ import {
 import {
   consumeOAuthState,
   createOAuthState,
+  isAllowedRequestOrigin,
   renderOAuthCallbackHtml,
 } from '../../server/oauthHelpers';
 import {
@@ -54,6 +55,28 @@ describe('GitHub integration helpers & export bundler', () => {
     const html = renderOAuthCallbackHtml(false, '</script><script>alert(1)</script>');
     assert.equal(html.includes('</script><script>alert(1)</script>'), false);
     assert.equal(html.includes('\\u003c/script>'), true);
+  });
+
+  it('validates request origins strictly against APP_URL and explicit allowlist', () => {
+    const prevAppUrl = process.env['APP_URL'];
+    try {
+      process.env['APP_URL'] = 'https://rea-backend.example.com/';
+      const allowlist = new Set(['https://localhost', 'capacitor://localhost']);
+
+      assert.equal(isAllowedRequestOrigin(undefined, allowlist), false);
+      assert.equal(isAllowedRequestOrigin('', allowlist), false);
+      assert.equal(isAllowedRequestOrigin('https://rea-backend.example.com', allowlist), true);
+      assert.equal(isAllowedRequestOrigin('https://localhost', allowlist), true);
+      assert.equal(isAllowedRequestOrigin('capacitor://localhost', allowlist), true);
+      assert.equal(isAllowedRequestOrigin('https://evil.example', allowlist), false);
+      assert.equal(isAllowedRequestOrigin('https://localhost'), false);
+    } finally {
+      if (prevAppUrl === undefined) {
+        delete process.env['APP_URL'];
+      } else {
+        process.env['APP_URL'] = prevAppUrl;
+      }
+    }
   });
 
   it('bundles decompiled source and overlays latest user/AI edits cleanly', () => {

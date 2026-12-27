@@ -1,18 +1,23 @@
-# REA v2.0.16 — GitHub Repository Integration
+# REA v2.0.17 — Android APK GitHub API Routing Fix
 
-Integrates GitHub OAuth 2.0 and atomic Git Data API pushes so you can export decompiled APK source (Java-like, Smali, decoded XML, resources) together with all saved manual and AI edits directly into a GitHub repository.
+Routes all GitHub OAuth and repository sync requests through the configured HTTPS backend URL so the installed Android APK no longer hits its bundled local HTML page.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.16`
-- **Version code:** `118`
-- **Release tag:** `v2.0.16`
+- **App version:** `2.0.17`
+- **Version code:** `119`
+- **Release tag:** `v2.0.17`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.16
+## What's New in v2.0.17
+
+- **Android APK Backend Routing (`githubClient.ts`, `GitHubAccountCard.tsx`):** Routes all GitHub API requests through `resolveAiApiUrl('/api/...')`, detects HTML fallback responses with actionable setup guidance, displays the server-provided OAuth callback URL, and disables **Connect GitHub** until a Render HTTPS server URL is configured in **AI → Server icon**.
+- **Strict Render/Mobile Origin Support (`server/oauthHelpers.ts`, `server.ts`, `render.yaml`):** Returns `callbackUrl` from `/api/auth/status`, allows exact matches from `REA_ALLOWED_ORIGINS` alongside `APP_URL` on mutating endpoints (no wildcards), and documents `APP_URL`, `GITHUB_CLIENT_ID`, and `GITHUB_CLIENT_SECRET` in `render.yaml`.
+
+### Previous (v2.0.16)
 
 - **GitHub OAuth Integration (`server/oauthHelpers.ts`, `server.ts`, `GitHubAccountCard.tsx`):** Adds popup-based GitHub OAuth with server-side token storage (`HttpOnly; Secure; SameSite=None` session cookie), single-use browser-bound CSRF state verification, exact `Origin` checks on mutations, and a **Settings → GitHub Integration** card.
 - **Decompiled Code & Edit Sync (`server/githubService.ts`, `githubExportBuilder.ts`, `ProjectGitHubSyncCard.tsx`):** Adds a **GitHub Repository Sync** card inside **Project Detail** to pick or create a repository, toggle Java-like / Smali / XML / Resources / AI & manual edits, overlay your latest saved working-copy revisions, and push everything in chunked atomic commits.
