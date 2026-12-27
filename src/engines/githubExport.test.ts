@@ -9,6 +9,8 @@ import {
 import {
   consumeOAuthState,
   createOAuthState,
+  getAppUrl,
+  getRedirectUri,
   isAllowedRequestOrigin,
   renderOAuthCallbackHtml,
 } from '../../server/oauthHelpers';
@@ -76,6 +78,31 @@ describe('GitHub integration helpers & export bundler', () => {
       } else {
         process.env['APP_URL'] = prevAppUrl;
       }
+    }
+  });
+
+  it('normalizes APP_URL to origin and falls back to RENDER_EXTERNAL_URL', () => {
+    const prevAppUrl = process.env['APP_URL'];
+    const prevRenderUrl = process.env['RENDER_EXTERNAL_URL'];
+    try {
+      process.env['APP_URL'] = '  https://my-app.onrender.com/auth/callback/  ';
+      process.env['RENDER_EXTERNAL_URL'] = 'https://other.onrender.com';
+      assert.equal(getAppUrl(), 'https://my-app.onrender.com');
+      assert.equal(getRedirectUri('/auth/callback'), 'https://my-app.onrender.com/auth/callback');
+
+      delete process.env['APP_URL'];
+      process.env['RENDER_EXTERNAL_URL'] = 'https://rea-api.onrender.com/';
+      assert.equal(getAppUrl(), 'https://rea-api.onrender.com');
+      assert.equal(getRedirectUri('/auth/callback'), 'https://rea-api.onrender.com/auth/callback');
+
+      process.env['APP_URL'] = 'javascript:alert(1)';
+      delete process.env['RENDER_EXTERNAL_URL'];
+      assert.equal(getAppUrl(), 'http://localhost:3000');
+    } finally {
+      if (prevAppUrl === undefined) delete process.env['APP_URL'];
+      else process.env['APP_URL'] = prevAppUrl;
+      if (prevRenderUrl === undefined) delete process.env['RENDER_EXTERNAL_URL'];
+      else process.env['RENDER_EXTERNAL_URL'] = prevRenderUrl;
     }
   });
 

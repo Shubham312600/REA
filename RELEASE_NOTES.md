@@ -1,18 +1,23 @@
-# REA v2.0.17 — Android APK GitHub API Routing Fix
+# REA v2.0.18 — GitHub OAuth Redirect URI Fix
 
-Routes all GitHub OAuth and repository sync requests through the configured HTTPS backend URL so the installed Android APK no longer hits its bundled local HTML page.
+Hardens GitHub OAuth `redirect_uri` generation across Render and AI Studio deployments and shows the full unwrapped callback URL so mismatches are immediately visible.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.17`
-- **Version code:** `119`
-- **Release tag:** `v2.0.17`
+- **App version:** `2.0.18`
+- **Version code:** `120`
+- **Release tag:** `v2.0.18`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.17
+## What's New in v2.0.18
+
+- **Safe `APP_URL` Normalization & Render Fallback (`server/oauthHelpers.ts`):** Normalizes `APP_URL` to a clean `http(s)` origin (stripping accidental paths/whitespace/trailing slashes) and automatically falls back to Render's built-in `RENDER_EXTERNAL_URL` when `APP_URL` is unset instead of emitting `http://localhost:3000/auth/callback`.
+- **Full Callback URL Display (`GitHubAccountCard.tsx`):** Wraps the exact server-reported callback URL without truncation so you can compare it character-for-character with GitHub's Redirect URIs, warns when a server reports `localhost`, and reminds you to click **Update application** in GitHub OAuth App settings.
+
+### Previous (v2.0.17)
 
 - **Android APK Backend Routing (`githubClient.ts`, `GitHubAccountCard.tsx`):** Routes all GitHub API requests through `resolveAiApiUrl('/api/...')`, detects HTML fallback responses with actionable setup guidance, displays the server-provided OAuth callback URL, and disables **Connect GitHub** until a Render HTTPS server URL is configured in **AI → Server icon**.
 - **Strict Render/Mobile Origin Support (`server/oauthHelpers.ts`, `server.ts`, `render.yaml`):** Returns `callbackUrl` from `/api/auth/status`, allows exact matches from `REA_ALLOWED_ORIGINS` alongside `APP_URL` on mutating endpoints (no wildcards), and documents `APP_URL`, `GITHUB_CLIENT_ID`, and `GITHUB_CLIENT_SECRET` in `render.yaml`.

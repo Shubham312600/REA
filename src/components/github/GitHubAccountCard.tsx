@@ -167,7 +167,7 @@ export function GitHubAccountCard({
                 : status?.connected
                   ? 'Ready to push decompiled code & AI/manual edits.'
                   : status?.configured === false
-                    ? 'OAuth credentials needed in Settings > Secrets.'
+                    ? 'OAuth credentials needed on backend server.'
                     : 'Connect GitHub to create repos and push commits.'}
             </div>
           </div>
@@ -241,18 +241,28 @@ export function GitHubAccountCard({
             )}
           </p>
           {!isNativeWithoutBackend && (
-            <div className="flex items-center gap-2">
-              <code className="flex-1 min-w-0 truncate rounded-md border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px] font-mono-code text-ink-primary">
-                {callbackUrl}
-              </code>
-              <button
-                type="button"
-                onClick={() => void handleCopyCallback()}
-                className="inline-flex items-center gap-1 rounded-md border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-high shrink-0"
-              >
-                <Copy className="h-3 w-3" /> Copy
-              </button>
-            </div>
+            <>
+              <div className="flex items-start gap-2">
+                <code className="flex-1 min-w-0 break-all rounded-md border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px] font-mono-code text-ink-primary leading-relaxed select-all">
+                  {callbackUrl}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCallback()}
+                  className="inline-flex items-center gap-1 rounded-md border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-high shrink-0"
+                >
+                  <Copy className="h-3 w-3" /> Copy
+                </button>
+              </div>
+              {/^http:\/\/localhost(?::\d+)?\//.test(callbackUrl) && (
+                <p className="rounded-md border border-caution/40 bg-caution-container/50 px-2.5 py-1.5 text-[11px] text-caution leading-snug">
+                  Your backend is reporting <span className="font-mono-code">localhost</span> as its redirect URI. Set <span className="font-mono-code">APP_URL</span> to your live HTTPS server URL in Render Environment (and click <strong>Update application</strong> in GitHub OAuth App settings after adding the URL above).
+                </p>
+              )}
+              <p className="text-[11px] text-ink-secondary leading-snug">
+                If GitHub says <span className="text-ink-primary">redirect_uri is not associated with this application</span>, paste the exact URL above into your GitHub OAuth App&apos;s <span className="text-ink-primary">Redirect URIs</span> and click <span className="text-ink-primary font-medium">Update application</span>.
+              </p>
+            </>
           )}
         </div>
       )}

@@ -33,9 +33,24 @@ const sessions = (globalStore.__reaOauthSessions ??= new Map());
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const SESSION_COOKIE_NAME = 'oauth_session';
 
+function normalizeOriginUrl(raw: string | undefined): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 export function getAppUrl(): string {
-  const raw = process.env['APP_URL'] || 'http://localhost:3000';
-  return raw.replace(/\/+$/, '');
+  return (
+    normalizeOriginUrl(process.env['APP_URL']) ||
+    normalizeOriginUrl(process.env['RENDER_EXTERNAL_URL']) ||
+    'http://localhost:3000'
+  );
 }
 
 export function getExpectedOrigin(): string {
