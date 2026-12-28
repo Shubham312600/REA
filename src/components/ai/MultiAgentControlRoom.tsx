@@ -23,6 +23,7 @@ import {
 import type { User } from 'firebase/auth';
 import { SafeMarkdownView } from '../SafeMarkdownView';
 import { AgentLiveInspectorDrawer } from './AgentLiveInspectorDrawer';
+import { TeamLeadReportChat } from './TeamLeadReportChat';
 import {
   AGENT_MODE_OPTIONS,
   AUTONOMY_OPTIONS,
@@ -56,6 +57,7 @@ import {
   executeReaTool,
   type ReaToolExecutionContext,
 } from '../../features/ai/reaToolExecutor';
+import type { ReaAiThinkingLevel } from '../../features/ai/reaAgentTools';
 import {
   completePendingRedirectSignIn,
   getFirebaseIdTokenOrNull,
@@ -99,6 +101,7 @@ export interface MultiAgentControlRoomProps {
   selectedProjectId: string | null;
   selectedProjectName: string | null;
   toolContext: ReaToolExecutionContext;
+  thinkingLevel?: ReaAiThinkingLevel;
   onShowSnackbar: (message: string) => void;
   backendConfigVersion?: number;
   onOpenServerConfig?: () => void;
@@ -108,6 +111,7 @@ export function MultiAgentControlRoom({
   selectedProjectId,
   selectedProjectName,
   toolContext,
+  thinkingLevel = 'medium',
   onShowSnackbar,
   backendConfigVersion = 0,
   onOpenServerConfig,
@@ -1011,6 +1015,17 @@ export function MultiAgentControlRoom({
           })}
         </div>
       </section>
+
+      {/* Lead AI Complete Report & Follow-Up Chat (on the same Team AI page) */}
+      {snapshot && (
+        <TeamLeadReportChat
+          snapshot={snapshot}
+          nowMs={nowMs}
+          toolContext={toolContext}
+          thinkingLevel={thinkingLevel}
+          onShowSnackbar={onShowSnackbar}
+        />
+      )}
 
       {/* Run Detail Inspector Tabs */}
       {snapshot && (

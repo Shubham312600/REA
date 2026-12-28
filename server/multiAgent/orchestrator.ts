@@ -651,22 +651,39 @@ export class MultiAgentOrchestrator {
       const finalStatus = partialReasons.length > 0 ? 'PARTIAL' : 'COMPLETED';
       const timing = aggregateRunTiming(run.id, run.createdAt, finalNow, allTasks, finalNow);
 
-      const agentTimingLines = CORE_AGENT_IDS.filter((id) => timing.perAgent[id].taskCount > 0).map(
-        (id) => {
-          const s = timing.perAgent[id];
-          return `- ${s.displayName}: ${formatDuration(s.totalActiveDurationMs)} (${s.completedCount}/${s.taskCount} tasks completed)`;
-        },
-      );
+      const agentReportLines = CORE_AGENT_IDS.map((id) => {
+        const s = timing.perAgent[id];
+        if (s.taskCount === 0) {
+          return `- **${s.displayName}:** Not assigned`;
+        }
+        const agentTasks = allTasks.filter((t) => t.assignedAgent === id);
+        const verdict =
+          s.failedCount > 0 && s.completedCount === 0
+            ? 'FAILED'
+            : s.failedCount > 0 || s.completedCount < s.taskCount
+              ? 'PARTIAL'
+              : 'SUCCEEDED';
+        const lines = [
+          `- **${s.displayName}:** \`${verdict}\` — ${formatDuration(s.totalActiveDurationMs)} (${s.completedCount}/${s.taskCount} tasks completed${s.failedCount > 0 ? `, ${s.failedCount} failed` : ''})`,
+        ];
+        for (const t of agentTasks) {
+          const detail = t.lastError
+            ? ` — Error: ${t.lastError.slice(0, 180)}`
+            : '';
+          lines.push(`  - *${t.title}* (\`${t.status}\`, ${formatDuration(t.timing.activeDurationMs)})${detail}`);
+        }
+        return lines.join('\n');
+      });
 
       const summaryParts = [
-        `## Run Outcome: ${finalStatus}`,
+        `## Lead AI Final Report: ${finalStatus}`,
         `Total wall-clock time: ${formatDuration(timing.totalElapsedMs)} | Active agent work: ${formatDuration(timing.totalActiveAgentMs)}`,
         '',
-        '### Agent Time Tracker',
-        ...(agentTimingLines.length > 0 ? agentTimingLines : ['- No agent tasks executed.']),
+        '### Agent Time Tracker & Work Status',
+        ...agentReportLines,
         '',
         `### Recorded Evidence (${allEvidence.length})`,
-        ...allEvidence.slice(-10).map((e) => `- [${e.agentId} | ${e.evidenceType}] ${e.summary.slice(0, 220)}`),
+        ...allEvidence.slice(-12).map((e) => `- [${e.agentId} | ${e.evidenceType}] ${e.summary.slice(0, 220)}`),
       ];
 
       if (unresolvedIssues.length > 0) {

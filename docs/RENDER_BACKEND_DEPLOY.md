@@ -45,7 +45,7 @@ The GitHub Actions workflow (`.github/workflows/android-apk.yml`) automatically 
    ```text
    https://apk-inspector-rea-backend.onrender.com
    ```
-3. Push a new version tag (e.g., `v2.0.56`) or run the **Public Android Release** workflow.
+3. Push a new version tag (e.g., `v2.0.57`) or run the **Public Android Release** workflow.
 
 ### Security Guarantees
 - `GEMINI_API_KEY` and all optional `GEMINI_*_API_KEY` role keys are read strictly on the Render server from `process.env`.

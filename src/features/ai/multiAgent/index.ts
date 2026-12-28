@@ -12,3 +12,4 @@ export * from './multiAgentClient.ts';
 export * from './controlRoomView.ts';
 export * from './agentLiveActivity.ts';
 export * from './challengeProtocol.ts';
+export * from './leadReport.ts';

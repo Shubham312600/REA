@@ -1,3 +1,19 @@
+# REA v2.0.57 — Lead AI Detailed Team Report & Follow-Up Chat
+
+- **App version:** `2.0.57`
+- **Version code:** `159`
+- **Release tag:** `v2.0.57`
+- **Date:** 2026-12-28
+
+## Features
+
+- Added **Lead AI Detailed Report & Chat** directly on the **Team AI** page below the 5-agent Live Time Tracker cards.
+- Displays an overall run verdict plus an expandable per-agent breakdown for **Lead AI, Developer AI, Reviewer AI, Research AI, and Testing AI** showing whether each succeeded, partially completed, failed, cancelled, or was not assigned, along with durations, task outputs, errors, and evidence.
+- Added an interactive **Ask Lead AI** follow-up chat right on the same Team AI page (with a one-tap **Full AI Briefing** button, starter question chips, Copy Report, Markdown replies, optional read-only APK tool verification, stop/cancel, and per-run chat history).
+- Upgraded server-side `orchestrator.ts` final run synthesis to explicitly record per-agent `SUCCEEDED` / `PARTIAL` / `FAILED` verdicts and task outcomes in `run.finalSummary`.
+
+---
+
 # REA v2.0.56 — Render Managed PostgreSQL Blueprint & Internal TLS Support
 
 - **App version:** `2.0.56`

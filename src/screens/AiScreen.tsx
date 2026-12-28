@@ -1294,6 +1294,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
         <MultiAgentControlRoom
           selectedProjectId={selectedProjectId}
           selectedProjectName={selectedProject?.name ?? null}
+          thinkingLevel={thinkingLevel}
           onShowSnackbar={showSnackbar}
           backendConfigVersion={backendConfigVersion}
           onOpenServerConfig={() => {
