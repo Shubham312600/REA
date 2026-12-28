@@ -272,7 +272,12 @@ export async function checkDatabaseReadiness(
         ? `PostgreSQL ready at schema version ${version}.`
         : 'PostgreSQL reachable; schema_migrations table has no recorded versions yet.',
     };
-  } catch {
+  } catch (err) {
+    const rawCode =
+      typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+        ? (err as { code: string }).code
+        : '';
+    const safeCode = /^[A-Z0-9_]{2,40}$/.test(rawCode) ? rawCode : null;
     return {
       ok: false,
       storageMode: 'postgres',
@@ -281,7 +286,9 @@ export async function checkDatabaseReadiness(
       dbReady: false,
       schemaVersion: null,
       missingEnvVars: [],
-      message: 'PostgreSQL connectivity or schema verification failed.',
+      message: safeCode
+        ? `PostgreSQL connectivity or schema verification failed (code=${safeCode}).`
+        : 'PostgreSQL connectivity or schema verification failed.',
     };
   }
 }

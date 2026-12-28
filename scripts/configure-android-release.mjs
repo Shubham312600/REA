@@ -90,11 +90,16 @@ android {
             storePassword reaStorePassword
             keyAlias reaKeyAlias
             keyPassword reaKeyPassword
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
     buildTypes {
         release {
             signingConfig signingConfigs.release
+            minifyEnabled false
+            shrinkResources false
         }
     }
 }

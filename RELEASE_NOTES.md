@@ -1,3 +1,17 @@
+# REA v2.0.52 — Android Package Install & Render PostgreSQL SSL Fixes
+
+- **App version:** `2.0.52`
+- **Version code:** `154`
+- **Release tag:** `v2.0.52`
+
+## Changes
+- **Android APK installation hardening:** Fixed Capacitor 9.1.1 release build defaults by disabling unguarded R8 minification (`minifyEnabled false`, `shrinkResources false`), explicitly enabling APK Signature Schemes v1/v2/v3 (`enableV1Signing`, `enableV2Signing`, `enableV3Signing`), and capping preview `targetSdkVersion` (`37`) at stable API `36` while preserving `compileSdk = 37`.
+- **Android CI & size fixes:** Excluded non-app uploaded chat attachments (`dist/assets/aistudio`, ~24 MB) before `npx cap sync android`, and added `zipalign -c 4`, `aapt2 dump badging` (package, versionCode, versionName, `targetSdkVersion <= 36`), and `apksigner` v2/v3 checks in `.github/workflows/android-apk.yml` and `.github/workflows/android-candidate.yml`.
+- **Render PostgreSQL SSL fix:** Updated `src/db/index.ts` and `src/db/drizzle.config.ts` to honor `SQL_SSL=true` with `{ rejectUnauthorized: true }` instead of hardcoding `ssl: false`, and added secret-safe error code reporting in `checkDatabaseReadiness()`.
+- **Tests & parity:** Added `src/engines/androidAndRenderFixes.test.ts`, updated `src/engines/multiAgentPostgresStore.test.ts`, and bumped all version-parity files to `2.0.52` (`versionCode: 154`).
+
+---
+
 # REA v2.0.51 — Batch 10: Release Readiness, Truthfulness Tests & Documentation Sync
 
 - **App version:** `2.0.51`

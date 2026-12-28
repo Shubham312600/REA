@@ -120,6 +120,35 @@ export function detectCompileSdkVersion(
   return null;
 }
 
+export const MAX_STABLE_TARGET_SDK = 36;
+
+export function detectTargetSdkVersion(variablesGradleText = '', appGradleText = '') {
+  const cleanVars = stripGroovyComments(variablesGradleText);
+  const varMatch = /(?:ext\.)?targetSdkVersion\s*(?:=\s*|\s+)['"]?(\d+)['"]?/.exec(cleanVars);
+  if (varMatch) {
+    return varMatch[1];
+  }
+  const cleanApp = stripGroovyComments(appGradleText);
+  const appMatch = /\btargetSdk(?:Version)?\s*(?:=\s*|\s+)(\d+)\b/.exec(cleanApp);
+  if (appMatch) {
+    return appMatch[1];
+  }
+  return null;
+}
+
+export function patchVariablesGradle(content = '', maxTargetSdk = MAX_STABLE_TARGET_SDK) {
+  return content.replace(
+    /((?:ext\.)?targetSdkVersion\s*(?:=\s*|\s+))['"]?(\d+)['"]?/g,
+    (match, prefix, rawNum) => {
+      const parsed = Number(rawNum);
+      if (Number.isFinite(parsed) && parsed > maxTargetSdk) {
+        return `${prefix}${maxTargetSdk}`;
+      }
+      return match;
+    },
+  );
+}
+
 export function sanitizeGradlePropertiesForAgp9(content = '') {
   return content
     .replace(/^\s*android\.sdk\.defaultTargetSdkToCompileSdkIfUnset\s*=\s*false\s*\r?\n?/gm, '')
@@ -154,7 +183,12 @@ export function patchRootBuildGradle(content, gradleWrapperPropsText = '') {
 export function patchAppBuildGradle(content, javaVersion = '17', options = {}) {
   const agpMajor = typeof options.agpMajor === 'number' ? options.agpMajor : 8;
   const compileSdkVersion = options.compileSdkVersion ?? null;
+  const targetSdkVersion = options.targetSdkVersion ?? null;
   let updated = content;
+
+  // Capacitor 9.1.1 defaults release minifyEnabled to true with an empty proguard-rules.pro,
+  // which strips @CapacitorPlugin / Shizuku / Service classes unless explicitly disabled.
+  updated = updated.replace(/(\brelease\s*\{[\s\S]*?\bminifyEnabled\s*(?:=\s*)?)true\b/, '$1false');
 
   if (agpMajor >= 9) {
     // AGP 9+ includes built-in Kotlin; legacy kotlin-android plugin breaks the build.
@@ -170,6 +204,13 @@ export function patchAppBuildGradle(content, javaVersion = '17', options = {}) {
           throw new Error('Could not locate android block in android/app/build.gradle.');
         }
         updated = updated.replace(androidBlockPattern, `$1\n    compileSdk = ${compileSdkVersion}`);
+      }
+    }
+
+    if (targetSdkVersion && !/\btargetSdk(?:Version)?\b/.test(stripGroovyComments(updated))) {
+      const defaultConfigPattern = /(\bdefaultConfig\s*\{)/;
+      if (defaultConfigPattern.test(updated)) {
+        updated = updated.replace(defaultConfigPattern, `$1\n        targetSdk = ${targetSdkVersion}`);
       }
     }
 
@@ -715,15 +756,33 @@ export function injectAndroidPlugins(repoRoot = process.cwd(), options = {}) {
   const capGradle = existsSync(capBuildGradlePath)
     ? readFileSync(capBuildGradlePath, 'utf8')
     : '';
-  const variablesGradle = existsSync(variablesGradlePath)
+  const rawVariablesGradle = existsSync(variablesGradlePath)
     ? readFileSync(variablesGradlePath, 'utf8')
     : '';
+  const variablesGradle = rawVariablesGradle
+    ? patchVariablesGradle(rawVariablesGradle, MAX_STABLE_TARGET_SDK)
+    : '';
+  if (rawVariablesGradle && variablesGradle !== rawVariablesGradle) {
+    writeFileSync(variablesGradlePath, variablesGradle);
+  }
   const capLibGradle = existsSync(capLibGradlePath)
     ? readFileSync(capLibGradlePath, 'utf8')
     : '';
   const javaVersion = detectJavaVersion(appGradle, capGradle);
   const compileSdkVersion = detectCompileSdkVersion(variablesGradle, appGradle, capLibGradle);
-  let patchedAppGradle = patchAppBuildGradle(appGradle, javaVersion, { agpMajor, compileSdkVersion });
+  const detectedTargetSdk = detectTargetSdkVersion(variablesGradle, appGradle);
+  const targetSdkVersion =
+    detectedTargetSdk !== null && Number(detectedTargetSdk) > MAX_STABLE_TARGET_SDK
+      ? String(MAX_STABLE_TARGET_SDK)
+      : detectedTargetSdk ??
+        (compileSdkVersion !== null && Number(compileSdkVersion) > MAX_STABLE_TARGET_SDK
+          ? String(MAX_STABLE_TARGET_SDK)
+          : null);
+  let patchedAppGradle = patchAppBuildGradle(appGradle, javaVersion, {
+    agpMajor,
+    compileSdkVersion,
+    targetSdkVersion,
+  });
   if (hasShizukuPlugin) {
     patchedAppGradle = patchAppShizukuDependencies(patchedAppGradle, {
       shizukuApiVersion: options.shizukuApiVersion,

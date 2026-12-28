@@ -77,10 +77,12 @@ describe('Cloud SQL PostgreSQL Store & Schema Parity', () => {
     assert.match(drizzleConfigSrc, /SQL_ADMIN_USER/);
     assert.match(drizzleConfigSrc, /SQL_ADMIN_PASSWORD/);
     assert.match(drizzleConfigSrc, /dialect:\s*'postgresql'/);
-    assert.match(drizzleConfigSrc, /ssl:\s*false/);
+    assert.match(drizzleConfigSrc, /SQL_SSL/);
+    assert.match(drizzleConfigSrc, /rejectUnauthorized:\s*true/);
     assert.match(dbIndexSrc, /SQL_USER/);
     assert.match(dbIndexSrc, /SQL_PASSWORD/);
-    assert.match(dbIndexSrc, /ssl:\s*false/);
+    assert.match(dbIndexSrc, /SQL_SSL/);
+    assert.match(dbIndexSrc, /rejectUnauthorized:\s*true/);
     assert.equal(/SELECT\s+1/i.test(dbIndexSrc), false, 'Must not run eager startup probes');
   });
 

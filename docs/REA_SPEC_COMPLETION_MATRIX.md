@@ -1,6 +1,6 @@
 # REA Complete Audit & Implementation Specification — Completion Matrix
 
-**Current App Version:** `2.0.51` (`versionCode: 153`)  
+**Current App Version:** `2.0.52` (`versionCode: 154`)  
 **Android Application ID:** `com.aistudio.apkinspector.vkmqtr`  
 **Authoritative Lockfile:** `bun.lock`  
 **Release Decision:** **`NO-GO`** *(all in-container batches complete; external CI Kotlin compilation, dependency audit, owner git commit/tag, and physical Android 12–16 device acceptance tests remain pending)*
@@ -18,7 +18,7 @@
 | 7 | `2.0.48` (`150`) | `008_safe_git_changesets.sql` | 12-state safe Git workflow, isolated task branches, patch safety gate, secret-redacted diffs, safe rollback | Complete (in-container) |
 | 8 | `2.0.49` (`151`) | *(none)* | 6-state Shizuku lifecycle, sanitized plugin diagnostics, authoritative capability report, import/staging integrity, install confirmation, lifecycle guardrails | Complete (in-container) |
 | 9 | `2.0.50` (`152`) | *(none)* | Project Intelligence Graph, evidence-linked exports, unified search, 8 smart investigation templates, reproducible bundles, history timeline, heartbeat watchdog, usage analytics | Complete (in-container) |
-| 10 | `2.0.51` (`153`) | *(none)* | Release-readiness & truthfulness test suite, Render/deploy & spec matrix docs sync, full audit & version parity | Complete (in-container) |
+| 10 | `2.0.52` (`154`) | *(none)* | Release-readiness & truthfulness test suite, Render/deploy & spec matrix docs sync, full audit & version parity | Complete (in-container) |
 
 ## Architectural Guardrails Verified
 - Strictly **5 core agents** (`lead`, `developer`, `reviewer`, `research`, `testing`); **no standalone Security Agent**.
@@ -29,7 +29,7 @@
 - Build success is never represented as physical-device verification.
 
 ## Remaining External Gates (Why Decision Stays `NO-GO`)
-1. Owner workstation Git commit & signed tag `v2.0.51` (no `.git` directory inside this container).
+1. Owner workstation Git commit & signed tag `v2.0.52` (no `.git` directory inside this container).
 2. Remote GitHub Actions CI run compiling all 8 Kotlin Capacitor plugins & resolving Shizuku `13.1.5` Maven dependencies.
 3. Dependency vulnerability audit (`npm audit` / `bun` audit) in CI.
 4. Multi-browser verification matrix (beyond headless Chromium).

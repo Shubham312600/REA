@@ -28,7 +28,7 @@ function createPool(): pg.Pool {
     max: 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
-    ssl: false,
+    ssl: process.env['SQL_SSL'] === 'true' ? { rejectUnauthorized: true } : false,
   });
 
   pool.on('error', (err) => {

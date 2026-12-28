@@ -81,6 +81,7 @@ jobs:
 
       - name: Generate Capacitor Android project and inject native plugins
         run: |
+          rm -rf dist/assets/aistudio
           npx cap add android
           npx cap sync android
           node scripts/inject-android-plugins.mjs
@@ -134,10 +135,25 @@ jobs:
         run: |
           APK="android/app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
+          ZIPALIGN="$(find "$ANDROID_HOME/build-tools" -type f -name zipalign | sort -V | tail -n 1)"
+          AAPT2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          test -x "$APKSIGNER"
+          test -x "$ZIPALIGN" && test -x "$AAPT2" && test -x "$APKSIGNER"
+          "$ZIPALIGN" -c 4 "$APK"
+          BADGING="$("$AAPT2" dump badging "$APK")"
+          printf '%s\n' "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:)"
+          printf '%s\n' "$BADGING" | grep -Fq "package: name='com.aistudio.apkinspector.vkmqtr'"
+          TARGET_SDK="$(printf '%s\n' "$BADGING" | sed -nE "s/^targetSdkVersion:'([0-9]+)'.*/\1/p" | head -n 1)"
+          if [[ -z "$TARGET_SDK" || "$TARGET_SDK" -gt 36 ]]; then
+            echo "ERROR: Invalid or preview targetSdkVersion='${TARGET_SDK:-missing}' (expected <= 36)."
+            exit 1
+          fi
           VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK")"
           echo "$VERIFY_OUT"
+          if ! printf '%s\n' "$VERIFY_OUT" | grep -Eq 'Verified using v[23] scheme \(APK Signature Scheme v[23]\): true'; then
+            echo "ERROR: Candidate APK is missing a valid APK Signature Scheme v2/v3 signature."
+            exit 1
+          fi
           CERT_SHA="$(printf '%s\n' "$VERIFY_OUT" | grep -Eim1 '^[[:space:]]*(Signer #[0-9]+|V[0-9]+(\.[0-9]+)? Signer( #[0-9]+)?):? certificate SHA-256 digest:[[:space:]]*[0-9a-f]{64}' | awk '{print $NF}' || true)"
           if [[ -z "$CERT_SHA" ]]; then
             echo "ERROR: Could not extract signer certificate SHA-256 digest from apksigner output."
