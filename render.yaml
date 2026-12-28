@@ -51,6 +51,8 @@ services:
         sync: false
       - key: GITHUB_CLIENT_SECRET
         sync: false
+      - key: REA_SESSION_ENCRYPTION_KEY
+        sync: false
 
 databases:
   - name: apk-inspector-rea-db

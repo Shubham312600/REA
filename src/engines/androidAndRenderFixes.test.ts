@@ -17,7 +17,7 @@ interface InjectorMod {
   ) => string;
 }
 
-describe('Android invalid-package & Render deploy SSL fixes (v2.0.58)', () => {
+describe('Android invalid-package & Render deploy SSL fixes (v2.0.62)', () => {
   it('configures release signing with V1/V2/V3 schemes and disables unguarded R8 minification', async () => {
     const mod = (await import('../../scripts/configure-android-release.mjs')) as ConfigureReleaseMod;
     const block = mod.buildSigningGradleBlock('pkcs12');
@@ -172,6 +172,7 @@ android {
     assert.match(fbSrc, /getFirestore\(app,\s*firebaseConfig\.firestoreDatabaseId\)/);
     assert.match(fbSrc, /handleFirestoreError/);
     assert.match(fbSrc, /testConnection/);
+    assert.equal(/doc\(db,\s*'test',\s*'connection'\)/.test(fbSrc), false);
     assert.equal(/localStorage|sessionStorage/.test(fbSrc), false);
 
     const rules = fs.readFileSync('firestore.rules', 'utf8');

@@ -17,6 +17,11 @@ import {
   pushChunkToGitHub,
   sanitizeGithubFilePath,
 } from './githubService.ts';
+import {
+  deleteGitProviderSessionDb,
+  loadActiveGitProviderSessionsDb,
+  upsertGitProviderSessionDb,
+} from './sessionPersistence.ts';
 
 export type GitProvider = 'github' | 'gitlab' | 'bitbucket';
 
@@ -381,12 +386,27 @@ export function saveGitProviderToken(
   user: GitProviderUser,
 ): void {
   const rec = getOrCreateGitSession(sessionId);
+  const connectedAt = new Date().toISOString();
+  const expiresAt = Date.now() + GIT_SESSION_TTL_MS;
   rec.providers[provider] = {
     token,
     user,
-    connectedAt: new Date().toISOString(),
-    expiresAt: Date.now() + GIT_SESSION_TTL_MS,
+    connectedAt,
+    expiresAt,
   };
+  void upsertGitProviderSessionDb({
+    sessionId,
+    provider,
+    token,
+    user,
+    connectedAt,
+    expiresAt,
+  }).catch((err) => {
+    console.warn(
+      'Git provider session persist warning:',
+      redactGitError(err, 'Database write failed'),
+    );
+  });
 }
 
 export function getGitProviderSession(
@@ -400,6 +420,7 @@ export function getGitProviderSession(
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) {
     delete rec.providers[provider];
+    void deleteGitProviderSessionDb(sessionId, provider).catch(() => undefined);
     return null;
   }
   return { token: entry.token, user: entry.user, connectedAt: entry.connectedAt };
@@ -408,8 +429,40 @@ export function getGitProviderSession(
 export function deleteGitProviderToken(sessionId: string | undefined, provider: GitProvider): void {
   if (!sessionId) return;
   const rec = gitSessions.get(sessionId);
-  if (!rec) return;
-  delete rec.providers[provider];
+  if (rec) {
+    delete rec.providers[provider];
+  }
+  void deleteGitProviderSessionDb(sessionId, provider).catch((err) => {
+    console.warn(
+      'Git provider session delete warning:',
+      redactGitError(err, 'Database delete failed'),
+    );
+  });
+}
+
+export async function hydrateGitProviderSessionsFromDb(): Promise<{
+  loaded: number;
+  skipped: number;
+}> {
+  const { records, skipped } = await loadActiveGitProviderSessionsDb();
+  const now = Date.now();
+  let loaded = 0;
+  for (const row of records) {
+    if (row.expiresAt <= now) continue;
+    const rec = getOrCreateGitSession(row.sessionId);
+    rec.providers[row.provider] = {
+      token: row.token,
+      user: row.user,
+      connectedAt: row.connectedAt,
+      expiresAt: row.expiresAt,
+    };
+    if (row.expiresAt > rec.expiresAt) {
+      rec.expiresAt = row.expiresAt;
+    }
+    loaded += 1;
+  }
+  pruneSessions();
+  return { loaded, skipped };
 }
 
 export function saveWorkspaceToSession(sessionId: string, ws: ClonedRepoWorkspace): void {

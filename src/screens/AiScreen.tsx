@@ -86,6 +86,11 @@ import {
   type StatusTone,
   type TeamRunHistoryEntry,
 } from '../features/ai/multiAgent';
+import {
+  deleteCloudChatSession,
+  deleteCloudTeamRun,
+  pushChatSessionToCloud,
+} from '../features/ai/historyCloudSync';
 import { getFirebaseIdTokenOrNull } from '../lib/firebase';
 import {
   decideChatAutoScroll,
@@ -609,7 +614,7 @@ export function AiScreen({
     if (title !== activeSessionTitle && firstUser) {
       setActiveSessionTitle(title);
     }
-    const updated = upsertAiChatSession({
+    const savedSession: AiChatSession = {
       id: activeSessionId,
       title,
       projectId: activeSessionProject.id,
@@ -619,9 +624,16 @@ export function AiScreen({
       priorSteps: priorStepsRef.current,
       createdAtEpochMs: activeSessionCreatedAt,
       updatedAtEpochMs: Date.now(),
-    });
+    };
+    const updated = upsertAiChatSession(savedSession);
     setSessions(updated);
     setActiveAiSessionId(activeSessionId);
+    const cloudPushTimer = window.setTimeout(() => {
+      void pushChatSessionToCloud(savedSession);
+    }, 1500);
+    return () => {
+      window.clearTimeout(cloudPushTimer);
+    };
   }, [
     messages,
     activeSessionId,
@@ -779,6 +791,10 @@ export function AiScreen({
     }
     const next = renameAiChatSession(sessionId, cleaned);
     setSessions(next);
+    const renamed = next.find((s) => s.id === sessionId);
+    if (renamed) {
+      void pushChatSessionToCloud(renamed);
+    }
     if (sessionId === activeSessionId) {
       setActiveSessionTitle(deriveSessionTitle(cleaned));
     }
@@ -788,6 +804,7 @@ export function AiScreen({
   const handleDeleteSession = (sessionId: string) => {
     const next = deleteAiChatSession(sessionId);
     setSessions(next);
+    void deleteCloudChatSession(sessionId);
     if (sessionId === activeSessionId) {
       handleResetChat();
     }
@@ -817,6 +834,7 @@ export function AiScreen({
 
   const handleDeleteTeamRun = (runId: string) => {
     setTeamRuns(deleteTeamRunHistory(runId));
+    void deleteCloudTeamRun(runId);
     void teamClientRef.current?.deleteRun(runId).catch(() => {
       // Best-effort remote deletion when signed in; local Team history entry is already removed
     });

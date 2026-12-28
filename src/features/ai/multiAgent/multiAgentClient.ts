@@ -18,6 +18,9 @@ import type {
   CheckpointRecord,
   EvidenceRecord,
   AgentMode,
+  CodeChangesetFileEntry,
+  CodeChangesetRecord,
+  CodeChangesetValidationSummary,
   JobStatus,
   JobType,
   ProviderHealthState,
@@ -31,6 +34,67 @@ import type {
   TaskRecord,
   ToolRequestStatus,
 } from './types.ts';
+
+export interface ProviderHealthAgentSnapshot {
+  agentId: AgentId;
+  state: ProviderHealthState;
+  available: boolean;
+  source: 'role_key' | 'shared_fallback' | 'missing';
+  model: string;
+  fallbackModel: string | null;
+  requests: number;
+  succeeded: number;
+  failed: number;
+  retries: number;
+  quotaPauses: number;
+  fallbackCalls: number;
+  avgLatencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  lastErrorCode: string | null;
+  cooldownUntilIso: string | null;
+  quotaNote: string | null;
+}
+
+export interface ProviderHealthResponse {
+  ok: true;
+  model: string;
+  fallbackModel: string | null;
+  usingSharedFallback: boolean;
+  quotaDisclosure: string;
+  agents: ProviderHealthAgentSnapshot[];
+}
+
+export interface CreateChangesetInput {
+  id?: string;
+  projectId?: string | null;
+  runId?: string | null;
+  taskId?: string | null;
+  repoKey: string;
+  provider: 'github' | 'gitlab' | 'bitbucket';
+  repository: string;
+  baseBranch?: string;
+  taskBranch: string;
+  baseCommitSha?: string;
+  status?: CodeChangesetRecord['status'];
+  filesChanged?: CodeChangesetFileEntry[];
+  unifiedDiff?: string;
+  safetyReport?: Record<string, unknown>;
+  validationSummary?: CodeChangesetValidationSummary;
+  rollbackAvailable?: boolean;
+}
+
+export interface TransitionChangesetInput {
+  toStatus: CodeChangesetRecord['status'];
+  reviewerDecision?: CodeChangesetRecord['reviewerDecision'];
+  reviewerNotes?: string;
+  approvalId?: string;
+  approvalStatus?: CodeChangesetRecord['approvalStatus'];
+  pushedCommitSha?: string;
+  pushedCommitUrl?: string;
+  validationSummary?: CodeChangesetValidationSummary;
+}
 
 export interface MultiAgentStoreInfoClient {
   mode: 'memory' | 'postgres';
@@ -662,34 +726,7 @@ export class MultiAgentApiClient {
     );
   }
 
-  async getProviderHealth(signal?: AbortSignal): Promise<{
-    ok: true;
-    model: string;
-    fallbackModel: string | null;
-    usingSharedFallback: boolean;
-    quotaDisclosure: string;
-    agents: Array<{
-      agentId: AgentId;
-      state: ProviderHealthState;
-      available: boolean;
-      source: 'role_key' | 'shared_fallback' | 'missing';
-      model: string;
-      fallbackModel: string | null;
-      requests: number;
-      succeeded: number;
-      failed: number;
-      retries: number;
-      quotaPauses: number;
-      fallbackCalls: number;
-      avgLatencyMs: number;
-      inputTokens: number;
-      outputTokens: number;
-      totalTokens: number;
-      lastErrorCode: string | null;
-      cooldownUntilIso: string | null;
-      quotaNote: string | null;
-    }>;
-  }> {
+  async getProviderHealth(signal?: AbortSignal): Promise<ProviderHealthResponse> {
     return this.requestJson('/api/ai/provider-health', { method: 'GET', signal });
   }
 
@@ -728,6 +765,57 @@ export class MultiAgentApiClient {
       method: 'GET',
       signal,
     });
+  }
+
+  async listChangesets(
+    params?: { runId?: string; repoKey?: string; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; changesets: CodeChangesetRecord[] }> {
+    const query = new URLSearchParams();
+    if (params?.runId) query.set('runId', params.runId);
+    if (params?.repoKey) query.set('repoKey', params.repoKey);
+    if (typeof params?.limit === 'number') query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return this.requestJson(`/api/ai/changesets${qs ? `?${qs}` : ''}`, {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  async createChangeset(
+    input: CreateChangesetInput,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; changeset: CodeChangesetRecord }> {
+    return this.requestJson('/api/ai/changesets', {
+      method: 'POST',
+      body: input,
+      signal,
+    });
+  }
+
+  async getChangeset(
+    changesetId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; changeset: CodeChangesetRecord }> {
+    return this.requestJson(`/api/ai/changesets/${encodeURIComponent(changesetId)}`, {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  async transitionChangeset(
+    changesetId: string,
+    body: TransitionChangesetInput,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; changeset: CodeChangesetRecord }> {
+    return this.requestJson(
+      `/api/ai/changesets/${encodeURIComponent(changesetId)}/transition`,
+      {
+        method: 'POST',
+        body,
+        signal,
+      },
+    );
   }
 }
 

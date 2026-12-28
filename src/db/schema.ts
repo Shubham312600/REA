@@ -434,10 +434,45 @@ export const aiCodeChangesets = pgTable(
   ],
 );
 
+export const reaOauthSessions = pgTable(
+  'rea_oauth_sessions',
+  {
+    sessionId: text('session_id').primaryKey(),
+    encryptedAccessToken: text('encrypted_access_token').notNull(),
+    userJson: jsonb('user_json')
+      .$type<{ login: string; name: string | null; avatarUrl: string | null }>()
+      .notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_rea_oauth_sessions_expires').on(table.expiresAt)],
+);
+
+export const reaGitProviderSessions = pgTable(
+  'rea_git_provider_sessions',
+  {
+    sessionId: text('session_id').notNull(),
+    provider: text('provider').notNull(),
+    encryptedToken: text('encrypted_token').notNull(),
+    userJson: jsonb('user_json')
+      .$type<{ login: string; name: string | null; avatarUrl: string | null }>()
+      .notNull(),
+    connectedAt: timestamp('connected_at', { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.sessionId, table.provider] }),
+    index('idx_rea_git_provider_sessions_expires').on(table.expiresAt),
+  ],
+);
+
 export const schemaMigrations = pgTable('schema_migrations', {
   version: text('version').primaryKey(),
   checksum: text('checksum').notNull(),
   appliedAt: timestamp('applied_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
 
 

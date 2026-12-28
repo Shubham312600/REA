@@ -736,11 +736,28 @@ export async function runApkImport(
   }
 }
 
+export interface ExtractionParserHooks {
+  extractArchive?: (
+    containerType: ApkContainerType,
+    archiveBytes: Uint8Array,
+    signal?: AbortSignal,
+  ) => Promise<
+    | {
+        ok: true;
+        entries: Record<string, Uint8Array>;
+        manifestOverview: ExtractionReport['manifestOverview'];
+        usedWorker?: boolean;
+      }
+    | { ok: false; error: string }
+  >;
+}
+
 export async function runArtifactExtraction(
   project: InspectorProject,
   limits: SecurityLimits,
   onProgress: (percent: number, detail: string) => void,
   signal?: AbortSignal,
+  hooks?: ExtractionParserHooks,
 ): Promise<{ ok: true; report: ExtractionReport } | { ok: false; error: AppError; cancelled?: boolean }> {
   try {
     onProgress(5, 'Reading isolated package copy from IndexedDB…');
@@ -756,7 +773,26 @@ export async function runArtifactExtraction(
     }
 
     let rawEntries: Record<string, Uint8Array>;
-    if (project.containerType === 'APK') {
+    let workerManifestOverview: ExtractionReport['manifestOverview'] | undefined;
+    if (hooks?.extractArchive) {
+      onProgress(8, 'Decompressing archive in background worker…');
+      const extracted = await hooks.extractArchive(project.containerType, archiveBytes, signal);
+      if (signal?.aborted) {
+        return {
+          ok: false,
+          cancelled: true,
+          error: makeAppError('CANCELLED', 'Extraction cancelled by user.'),
+        };
+      }
+      if (!extracted.ok) {
+        return {
+          ok: false,
+          error: makeAppError('CORRUPT_ARCHIVE', extracted.error),
+        };
+      }
+      rawEntries = extracted.entries;
+      workerManifestOverview = extracted.manifestOverview;
+    } else if (project.containerType === 'APK') {
       rawEntries = unzipSync(archiveBytes);
     } else {
       const outer = unzipSync(archiveBytes);
@@ -879,7 +915,12 @@ export async function runArtifactExtraction(
     }
 
     const manifestData = rawEntries['AndroidManifest.xml'];
-    const manifestOverview = manifestData ? parseStructuredManifest(manifestData) : null;
+    const manifestOverview =
+      workerManifestOverview !== undefined
+        ? workerManifestOverview
+        : manifestData
+          ? parseStructuredManifest(manifestData)
+          : null;
     if (!manifestOverview) {
       warnings.push({
         code: 'MANIFEST_MISSING',

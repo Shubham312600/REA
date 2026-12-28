@@ -1,4 +1,9 @@
 import crypto from 'node:crypto';
+import {
+  deleteOAuthSessionDb,
+  loadActiveOAuthSessionsDb,
+  upsertOAuthSessionDb,
+} from './sessionPersistence.ts';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const HANDOFF_TTL_MS = 2 * 60 * 1000; // 2 minutes
@@ -227,7 +232,14 @@ export function saveGitHubSession(
   user: GitHubSessionUser,
 ): void {
   pruneAndCap(sessions, MAX_SESSIONS);
-  sessions.set(sessionId, { accessToken, user, expiresAt: Date.now() + SESSION_TTL_MS });
+  const expiresAt = Date.now() + SESSION_TTL_MS;
+  sessions.set(sessionId, { accessToken, user, expiresAt });
+  void upsertOAuthSessionDb({ sessionId, accessToken, user, expiresAt }).catch((err) => {
+    console.warn(
+      'OAuth session persist warning:',
+      err instanceof Error ? err.message : 'Database write failed',
+    );
+  });
 }
 
 export function getGitHubSession(sessionId: string | undefined): SessionEntry | null {
@@ -236,13 +248,38 @@ export function getGitHubSession(sessionId: string | undefined): SessionEntry | 
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) {
     sessions.delete(sessionId);
+    void deleteOAuthSessionDb(sessionId).catch(() => undefined);
     return null;
   }
   return entry;
 }
 
 export function deleteGitHubSession(sessionId: string | undefined): void {
-  if (sessionId) sessions.delete(sessionId);
+  if (!sessionId) return;
+  sessions.delete(sessionId);
+  void deleteOAuthSessionDb(sessionId).catch((err) => {
+    console.warn(
+      'OAuth session delete warning:',
+      err instanceof Error ? err.message : 'Database delete failed',
+    );
+  });
+}
+
+export async function hydrateOAuthSessionsFromDb(): Promise<{ loaded: number; skipped: number }> {
+  const { records, skipped } = await loadActiveOAuthSessionsDb();
+  const now = Date.now();
+  let loaded = 0;
+  for (const rec of records) {
+    if (rec.expiresAt <= now) continue;
+    sessions.set(rec.sessionId, {
+      accessToken: rec.accessToken,
+      user: rec.user,
+      expiresAt: rec.expiresAt,
+    });
+    loaded += 1;
+  }
+  pruneAndCap(sessions, MAX_SESSIONS);
+  return { loaded, skipped };
 }
 
 function escapeHtmlText(text: string): string {

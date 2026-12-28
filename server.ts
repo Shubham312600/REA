@@ -25,6 +25,7 @@ import {
   deleteGitHubSession,
   getGitHubSession,
   getRedirectUri,
+  hydrateOAuthSessionsFromDb,
   isAllowedRequestOrigin,
   isValidHex64Token,
   isValidPkceChallenge,
@@ -51,6 +52,7 @@ import {
   deleteGitProviderToken,
   getGitProviderSession,
   getWorkspaceFromSession,
+  hydrateGitProviderSessionsFromDb,
   isValidGitBranch,
   isValidGitOwnerPath,
   isValidGitProvider,
@@ -89,6 +91,8 @@ import {
 } from './src/db/migrations.ts';
 import { getOrCreateUser } from './src/db/users.ts';
 import { verifyFirebaseBearerToken } from './src/middleware/auth.ts';
+import { isPersistentEncryptionKeyConfigured } from './server/sessionCrypto.ts';
+import { pruneExpiredSessionsDb } from './server/sessionPersistence.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -383,6 +387,34 @@ async function startServer() {
       if (!readiness.ok && isDurableStoreRequired()) {
         throw new Error(`Startup aborted: ${readiness.message}`);
       }
+    }
+
+    if (!isPersistentEncryptionKeyConfigured() && process.env['NODE_ENV'] === 'production') {
+      console.warn(
+        'Session encryption notice: REA_SESSION_ENCRYPTION_KEY is not set; using an ephemeral per-process key so OAuth/Git tokens will not persist across restarts.',
+      );
+    }
+    try {
+      await pruneExpiredSessionsDb();
+      const [oauthHydrated, gitHydrated] = await Promise.all([
+        hydrateOAuthSessionsFromDb(),
+        hydrateGitProviderSessionsFromDb(),
+      ]);
+      if (
+        oauthHydrated.loaded > 0 ||
+        gitHydrated.loaded > 0 ||
+        oauthHydrated.skipped > 0 ||
+        gitHydrated.skipped > 0
+      ) {
+        console.log(
+          `Hydrated sessions from PostgreSQL: oauth=${oauthHydrated.loaded} (skipped=${oauthHydrated.skipped}), git=${gitHydrated.loaded} (skipped=${gitHydrated.skipped})`,
+        );
+      }
+    } catch (err) {
+      console.warn(
+        'Session hydration warning:',
+        err instanceof Error ? err.message : 'Unknown hydration error',
+      );
     }
   } else if (isDurableStoreRequired()) {
     // createMultiAgentStore() below will fail closed with missing SQL_* variable names

@@ -51,10 +51,10 @@ export function inspectCapabilities(): CapabilityItem[] {
         'Safe versioned extraction of Manifest (raw + structured decode), multi-DEX, resources, assets, native libraries, and artifact registry indexing are active.',
       category: 'STATIC_ANALYSIS',
       status: 'READY',
-      readinessStatus: 'IMPLEMENTED_LIMITED',
-      platform: 'Browser (main thread)',
-      limitations: 'Heavy extraction runs on main thread; full worker offloading is deferred.',
-      evidence: 'coreAnalysisPart2.test.ts + synthetic ZIP benchmark',
+      readinessStatus: 'READY_TESTED',
+      platform: 'Browser (Web Worker with schema validation & fallback)',
+      limitations: 'Decompression and manifest decoding run in a background worker; large APKs (>100 MB) remain bounded by in-memory browser limits.',
+      evidence: 'coreAnalysisPart2.test.ts + batch4WorkerAndDocs.test.ts',
     },
     {
       id: 'cap_decompiler_engine',
@@ -156,7 +156,7 @@ export function inspectCapabilities(): CapabilityItem[] {
       id: 'cap_actual_preview',
       title: 'Actual App Preview Engine',
       summary:
-        'Pre-launch signing/ABI/SDK compatibility checks and user-attached screenshots are active. Six reproducible Kotlin Capacitor plugins (including PackageInstaller sessions) live in native/android/plugins/ for CI Android APK builds; native install remains unavailable inside a web browser sandbox.',
+        'Pre-launch signing/ABI/SDK compatibility checks and user-attached screenshots are active. Eight reproducible Kotlin Capacitor plugins (including PackageInstaller sessions and Shizuku support) live in native/android/plugins/ for CI Android APK builds; native install remains unavailable inside a web browser sandbox.',
       category: 'RUNTIME_ISOLATION',
       status: 'UNAVAILABLE',
       readinessStatus: 'BLOCKED_BY_PLATFORM',

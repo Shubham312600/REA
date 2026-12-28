@@ -1,3 +1,71 @@
+# REA v2.0.62 — Web Worker Extraction, Rebuild Dockerfile & Docs Sync
+
+- **App version:** `2.0.62`
+- **Version code:** `164`
+- **Release tag:** `v2.0.62`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, physical Android 12–16 hardware testing, and deploying updated Firestore rules remain pending)
+
+## Features & Improvements
+
+- Added a dedicated module Web Worker for APK/APKS/XAPK decompression and binary `AndroidManifest.xml` decoding (`src/engines/extractionWorker.ts`, `src/engines/extractionWorkerHelpers.ts`, `src/engines/extractionWorkerClient.ts`) with strict message/payload schema validation, abort support, 45 s timeout protection, and automatic main-thread fallback.
+- Wired `runArtifactExtractionWithWorker` into `ProjectDetailScreen` and `reaToolExecutor` while preserving all existing path-safety checks, hashing, IndexedDB persistence, and progress callbacks inside `runArtifactExtraction`.
+- Upgraded `server/rebuild/Dockerfile` to install **Node.js 22 LTS** (required for `--experimental-strip-types`) with a build-time version assertion plus pinned `baksmali`/`smali` (`2.5.2`) wrapper scripts matching `server/rebuild/toolchainRunner.ts`.
+- Synced stale counts and worker status across `src/core/capabilities.ts` (8 Kotlin plugins + Web Worker extraction), `docs/ARCHITECTURE.md` (8 Kotlin plugins + all 3 Web Workers), and `docs/RELEASE_CHECKLIST.md` (561/561 tests, all 3 Web Workers, and `npm audit --omit=dev` note).
+
+---
+
+# REA v2.0.61 — Cloud-Synced Chat & Team History
+
+- **App version:** `2.0.61`
+- **Version code:** `163`
+- **Release tag:** `v2.0.61`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, physical Android 12–16 hardware testing, and deploying updated Firestore rules remain pending)
+
+## Features & Improvements
+
+- Extended `firebase-blueprint.json` and `firestore.rules` with owner-only subcollections `/users/{userId}/chatSessions/{sessionId}` and `/users/{userId}/teamRuns/{runId}` using native Firestore Maps/Lists, strict schema validation, immutable ownership/timestamps, parent existence checks, and query-enforced `ownerId` filtering.
+- Added pure secret-redacting cloud sync helpers (`src/features/ai/historyCloudSyncHelpers.ts`) and a zero-listener Firestore client adapter (`src/features/ai/historyCloudSync.ts`) that keeps `localStorage` as the offline-first cache and merges Chat and Team histories separately without overwriting full local Team reports with remote stubs.
+- Added a compact **Cloud backup** control bar to the History screen (showing `Local storage only` when signed out, email verification notice when unverified, and an explicit **Sync now** button when signed in and verified) with zero unauthenticated network calls on mount.
+- Wired debounced background cloud push on chat save/rename, terminal Team run completion push, and best-effort cloud deletion across `HistoryScreen`, `AiScreen`, and `MultiAgentControlRoom`.
+
+---
+
+# REA v2.0.60 — Provider Health & Safe Git Changesets UI
+
+- **App version:** `2.0.60`
+- **Version code:** `162`
+- **Release tag:** `v2.0.60`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, and physical Android 12–16 hardware testing remain pending)
+
+## Features & Improvements
+
+- Added a live **AI Provider Health** panel in the Multi-Agent Control Room (compact summary before launching a run, expanded inside the Audit tab) showing per-agent state, credential source, active/fallback models, request outcomes, retries, average latency, token totals, cooldown timing, and quota disclosure.
+- Added owner-scoped **Safe Git Changesets** client API support (`listChangesets`, `createChangeset`, `getChangeset`, `transitionChangeset`) in `MultiAgentApiClient`.
+- Added the **Safe Git Changesets** panel inside the Git Repository Manager with unified diff preview, truthful workflow labels, safe HTTPS-only pushed commit links, optional reviewer notes, state-machine transition controls, rollback action, and a **Save as Changeset** button in the diff preview.
+
+---
+
+# REA v2.0.59 — Encrypted Durable OAuth/Git Sessions, Firebase Cleanup & ESLint Hardening
+
+- **App version:** `2.0.59`
+- **Version code:** `161`
+- **Release tag:** `v2.0.59`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, and physical Android 12–16 hardware testing remain pending)
+
+## Features & Fixes
+
+- Added AES-256-GCM encrypted PostgreSQL session persistence (migration `009_oauth_and_git_sessions.sql`, `server/sessionCrypto.ts`, `server/sessionPersistence.ts`, Drizzle schema tables `reaOauthSessions` and `reaGitProviderSessions`) with write-through and startup hydration so connected GitHub, GitLab, and Bitbucket sessions survive backend restarts and deploys when `REA_SESSION_ENCRYPTION_KEY` is configured.
+- Documented `REA_SESSION_ENCRYPTION_KEY` in `.env.example` and `render.yaml` (`sync: false`) with safe ephemeral key fallback when unset.
+- Replaced the auto-firing denied `test/connection` Firestore read in `src/lib/firebase.ts` with an on-demand signed-in user check against `/users/{uid}`.
+- Moved dev-only `@types/cookie-parser`, `@types/express`, `@types/pg`, and `drizzle-kit` out of `dependencies` into `devDependencies` (keeping `tsx` in `dependencies` for production start).
+- Added TypeScript and React Hooks ESLint rules (`typescript-eslint`, `eslint-plugin-react-hooks`) alongside `@firebase/eslint-plugin-security-rules` in `eslint.config.mjs` plus an `npm run lint:eslint` script.
+
+---
+
 # REA v2.0.58 — Separate Chat & Team History + Full Team Awareness
 
 - **App version:** `2.0.58`

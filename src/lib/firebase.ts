@@ -70,17 +70,24 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection(): Promise<void> {
-  if (typeof window === 'undefined') return;
+/**
+ * On-demand connectivity check against the authenticated user's own profile doc.
+ * Intentionally does not run automatically on module load against a denied path.
+ */
+export async function testConnection(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  const currentUser = auth.currentUser;
+  if (!currentUser) return false;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(db, 'users', currentUser.uid));
+    return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
     }
+    return false;
   }
 }
-void testConnection();
 
 export function isCapacitorAndroidOrigin(originOverride?: string, isDevOverride?: boolean): boolean {
   const origin =

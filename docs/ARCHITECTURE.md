@@ -1,6 +1,6 @@
 # Architecture — REA / APK Inspector Studio
 
-> **Truthfulness Notice:** This document reflects the live repository architecture (**`2.0.58`**, **`versionCode: 160`**). Browser-side static analysis, Decompiler, Explorer, Call Graph, Code Editor, Reconstructed Preview, Testing Lab, and Local Execution TypeScript domain/UI/tests run and pass in-container. **All 8 Kotlin Capacitor plugins, 3 native services, Shizuku Maven dependency resolution (`13.1.5`), and physical Android 12–16 device acceptance tests remain pending CI compilation and real-hardware execution.** Legacy remote emulator hosting (`server/emulator/`, Redroid/QEMU/Docker) was **retired in Batch 18**.
+> **Truthfulness Notice:** This document reflects the live repository architecture (**`2.0.62`**, **`versionCode: 164`**). Browser-side static analysis, Decompiler, Explorer, Call Graph, Code Editor, Reconstructed Preview, Testing Lab, and Local Execution TypeScript domain/UI/tests run and pass in-container. **All 8 Kotlin Capacitor plugins, 3 native services, Shizuku Maven dependency resolution (`13.1.5`), and physical Android 12–16 device acceptance tests remain pending CI compilation and real-hardware execution.** Legacy remote emulator hosting (`server/emulator/`, Redroid/QEMU/Docker) was **retired in Batch 18**.
 
 ## 1. Current Architecture Summary
 
@@ -58,12 +58,12 @@ REA React / Capacitor WebView (appId: com.aistudio.apkinspector.vkmqtr)
 |---|---|---|
 | APK/APKS/XAPK intake, ZIP audit, SHA-256, comparison | Browser / WebView (TypeScript + `fflate` + Web Crypto) | Active (offline, static) |
 | Binary XML, DEX/Smali, ARSC, ELF, Network, SQLite, SARIF 2.1.0 | Browser / WebView (pure TypeScript) | Active (static only) |
-| Call graph layout | Web Worker (`callGraphLayoutWorker.ts`) | Active (bounded) |
+| Artifact extraction, DEX decompilation & call graph layout | Web Workers (`extractionWorker.ts`, `decompilerWorker.ts`, `callGraphLayoutWorker.ts`) | Active (bounded, with safe fallback) |
 | Working-copy XML/Smali editor & live preview overlay | Browser / WebView (IndexedDB isolated copy) | Active (source APK immutable) |
 | Reconstructed UI preview & Preview Lab | Browser / WebView (static XML/resource IR renderer) | Active (`STATIC_ANALYSIS`, simulated) |
 | Local Execution TS domain, safe registry, redaction & UI | Browser / WebView (fail-closed outside native Android) | Active & unit-tested |
 | APK rebuild, alignment, signing | Optional external host (`docs/HOST_REBUILD_SERVICE_SPEC.md`) | Unavailable in browser |
-| Native `PackageInstaller`, SAF, installed apps, diagnostics | 6 Kotlin plugins (`native/android/plugins/`) | **CI compile & device test pending** |
+| Native `PackageInstaller`, SAF, installed apps, diagnostics | 8 Kotlin plugins (`native/android/plugins/`) | **CI compile & device test pending** |
 | Shizuku ADB/Root (`dev.rikka.shizuku` `13.1.5`) | `ReaShizukuPlugin.kt` + `ReaShizukuSupport.kt` | **CI compile, Maven resolve & device test pending** |
 | User-enabled Accessibility UI automation | `ReaAccessibilityService.kt` + XML config | **CI compile & device test pending** |
 | `MediaProjection` local screen capture | `ReaScreenCapturePlugin.kt` + `ReaScreenCaptureService.kt` | **CI compile & device test pending** |

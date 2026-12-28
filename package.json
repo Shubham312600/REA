@@ -1,7 +1,7 @@
 {
   "name": "apk-inspector-studio",
   "private": true,
-  "version": "2.0.58",
+  "version": "2.0.62",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "lint": "tsc --noEmit",
+    "lint:eslint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "npx --yes tsx --test src/engines/*.test.ts src/features/localExecution/tests/*.test.ts",
     "check": "npm run typecheck && npm run test && npm run build",
@@ -21,12 +22,8 @@
     "@capacitor/android": "9.1.1",
     "@capacitor/core": "9.1.1",
     "@google/genai": "^3.12.0",
-    "@types/cookie-parser": "^1.4.10",
-    "@types/express": "^5.0.6",
-    "@types/pg": "^8.23.1",
     "cookie-parser": "^1.4.7",
     "dotenv": "^18.0.10",
-    "drizzle-kit": "^0.31.11",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
     "fflate": "^0.8.2",
@@ -42,12 +39,18 @@
     "@capacitor/cli": "9.1.1",
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@tailwindcss/vite": "^4.1.7",
+    "@types/cookie-parser": "^1.4.10",
+    "@types/express": "^5.0.6",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.1.5",
     "@types/react-dom": "^19.1.5",
     "@vitejs/plugin-react": "^4.5.0",
+    "drizzle-kit": "^0.31.11",
     "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "tailwindcss": "^4.1.7",
     "typescript": "^5.8.3",
+    "typescript-eslint": "^8.77.0",
     "vite": "^6.3.5"
   }
 }

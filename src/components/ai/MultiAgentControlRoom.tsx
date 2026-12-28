@@ -23,6 +23,7 @@ import {
 import type { User } from 'firebase/auth';
 import { SafeMarkdownView } from '../SafeMarkdownView';
 import { AgentLiveInspectorDrawer } from './AgentLiveInspectorDrawer';
+import { ProviderHealthPanel } from './ProviderHealthPanel';
 import { TeamLeadReportChat } from './TeamLeadReportChat';
 import {
   AGENT_MODE_OPTIONS,
@@ -61,6 +62,10 @@ import {
   executeReaTool,
   type ReaToolExecutionContext,
 } from '../../features/ai/reaToolExecutor';
+import {
+  deleteCloudTeamRun,
+  pushTeamRunToCloud,
+} from '../../features/ai/historyCloudSync';
 import type { ReaAiThinkingLevel } from '../../features/ai/reaAgentTools';
 import {
   completePendingRedirectSignIn,
@@ -409,6 +414,10 @@ export function MultiAgentControlRoom({
           : null;
         const synced = upsertTeamRunHistory(snap, projName);
         onTeamHistoryChangeRef.current?.(synced);
+        const savedEntry = synced.find((e) => e.runId === snap.run.id);
+        if (savedEntry) {
+          void pushTeamRunToCloud(savedEntry);
+        }
         if (snap.run.finalSummary) {
           setActiveTab('summary');
         }
@@ -559,6 +568,7 @@ export function MultiAgentControlRoom({
       await clientRef.current!.deleteRun(activeRunId);
       const synced = deleteTeamRunHistory(activeRunId);
       onTeamHistoryChangeRef.current?.(synced);
+      void deleteCloudTeamRun(activeRunId);
       setRuns((prev) => {
         const next = prev.filter((r) => r.id !== activeRunId);
         setActiveRunId(next[0]?.id ?? null);
@@ -644,6 +654,14 @@ export function MultiAgentControlRoom({
             <strong className="text-ink-primary">No hard run time limit.</strong> Runs pause on quota and auto-resume from checkpoints while saved in this server session.
           </div>
         </div>
+      )}
+
+      {!healthError && clientRef.current && (
+        <ProviderHealthPanel
+          client={clientRef.current}
+          defaultExpanded={false}
+          refreshNonce={healthRetryNonce}
+        />
       )}
 
       {errorBanner && (
@@ -1315,6 +1333,14 @@ export function MultiAgentControlRoom({
 
             {activeTab === 'audit' && (
               <div className="flex flex-col gap-2">
+                {clientRef.current && (
+                  <ProviderHealthPanel
+                    client={clientRef.current}
+                    defaultExpanded={true}
+                    refreshNonce={healthRetryNonce}
+                    title="Live Provider Health"
+                  />
+                )}
                 {auditLoading ? (
                   <div className="text-ink-secondary py-2 flex items-center gap-1.5">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading usage &amp; audit trail...

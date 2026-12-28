@@ -42,6 +42,9 @@ import {
   type GitRepoSummary,
   type GitWorkspaceDiffResponse,
 } from '../../features/git/gitClient';
+import { MultiAgentApiClient } from '../../features/ai/multiAgent/multiAgentClient';
+import { getFirebaseIdTokenOrNull } from '../../lib/firebase';
+import { SafeGitChangesetsPanel } from './SafeGitChangesetsPanel';
 
 interface GitRepositoryManagerCardProps {
   onMessage?: (message: string) => void;
@@ -82,6 +85,7 @@ export const GitRepositoryManagerCard: React.FC<GitRepositoryManagerCardProps> =
   const [diffPreview, setDiffPreview] = useState<GitWorkspaceDiffResponse | null>(null);
   const [lastPushSha, setLastPushSha] = useState<string | null>(null);
   const [lastPushUrl, setLastPushUrl] = useState<string | null>(null);
+  const [changesetsRefreshNonce, setChangesetsRefreshNonce] = useState(0);
 
   const activeStatus = providerStatus[activeProvider];
   const selectedRepo = clonedRepos.find((r) => r.repoKey === selectedRepoKey) ?? null;
@@ -915,6 +919,73 @@ export const GitRepositoryManagerCard: React.FC<GitRepositoryManagerCardProps> =
               ) : (
                 <div className="text-[11px] text-ink-secondary">No pending file diffs.</div>
               )}
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={busyAction === 'changeset:save'}
+                  onClick={() => {
+                    if (!selectedRepo || !diffPreview) return;
+                    setBusyAction('changeset:save');
+                    setErrorText(null);
+                    const client = new MultiAgentApiClient({
+                      getAuthToken: () => getFirebaseIdTokenOrNull(),
+                    });
+                    const filesChanged = [
+                      ...diffPreview.addedPaths.map((p) => ({
+                        path: p,
+                        action: 'add' as const,
+                        existedBefore: false,
+                        beforeRemoteSha: null,
+                        byteSizeBefore: 0,
+                        byteSizeAfter: 0,
+                      })),
+                      ...diffPreview.modifiedPaths.map((p) => ({
+                        path: p,
+                        action: 'modify' as const,
+                        existedBefore: true,
+                        beforeRemoteSha: null,
+                        byteSizeBefore: 0,
+                        byteSizeAfter: 0,
+                      })),
+                      ...diffPreview.deletedPaths.map((p) => ({
+                        path: p,
+                        action: 'delete' as const,
+                        existedBefore: true,
+                        beforeRemoteSha: null,
+                        byteSizeBefore: 0,
+                        byteSizeAfter: 0,
+                      })),
+                    ];
+                    void client
+                      .createChangeset({
+                        repoKey: selectedRepo.repoKey,
+                        provider: selectedRepo.provider,
+                        repository: selectedRepo.fullName,
+                        baseBranch: diffPreview.baseBranch,
+                        taskBranch: diffPreview.taskBranch,
+                        baseCommitSha: diffPreview.baseCommitSha,
+                        status: diffPreview.safetyReport.safeToApply ? 'editing' : 'created',
+                        filesChanged,
+                        unifiedDiff: diffPreview.unifiedDiff,
+                        safetyReport: diffPreview.safetyReport as unknown as Record<string, unknown>,
+                        rollbackAvailable: diffPreview.rollbackAvailable,
+                      })
+                      .then((res) => {
+                        setChangesetsRefreshNonce((n) => n + 1);
+                        onMessage?.(`Saved durable changeset on branch ${res.changeset.taskBranch}.`);
+                      })
+                      .catch((err) => {
+                        setErrorText(
+                          err instanceof Error ? err.message : 'Unable to save durable changeset.',
+                        );
+                      })
+                      .finally(() => setBusyAction(null));
+                  }}
+                  className="rounded-lg border border-outline-variant bg-surface px-3 py-1.5 text-[11px] font-semibold text-ink-primary hover:bg-surface-container disabled:opacity-45"
+                >
+                  {busyAction === 'changeset:save' ? 'Saving…' : 'Save as Changeset'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -943,6 +1014,12 @@ export const GitRepositoryManagerCard: React.FC<GitRepositoryManagerCardProps> =
           </div>
         </div>
       )}
+
+      <SafeGitChangesetsPanel
+        repoKey={selectedRepo?.repoKey}
+        refreshNonce={changesetsRefreshNonce}
+        onMessage={onMessage}
+      />
     </div>
   );
 };

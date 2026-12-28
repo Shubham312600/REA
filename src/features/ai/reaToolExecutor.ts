@@ -24,11 +24,11 @@ import {
   DEFAULT_ON_DEMAND_ENTRY_MAX_BYTES,
   normalizeArchiveLookupPath,
   readProjectArchiveEntry,
-  runArtifactExtraction,
 } from '../../engines/apkEngine';
 import { decodeBinaryXmlToString, isBinaryXml } from '../../engines/binaryXmlDecoder';
 import { buildStaticCallGraph, extractBoundedNeighborhood } from '../../engines/callGraphEngine';
 import { runDecompilationWithWorker } from '../../engines/decompilerWorkerClient';
+import { runArtifactExtractionWithWorker } from '../../engines/extractionWorkerClient';
 import {
   EDIT_CAPABILITY_MATRIX,
   computeSha256Hex,
@@ -203,7 +203,7 @@ async function ensureExtraction(
   }
 
   ctx.onToolProgress?.(`Extracting ${project.name}…`);
-  const outcome = await runArtifactExtraction(
+  const outcome = await runArtifactExtractionWithWorker(
     project,
     getEffectiveLimits(ctx),
     (percent, detail) => {

@@ -24,7 +24,7 @@ import type {
 } from '../core/models';
 import { formatByteSize, formatSdkRange, formatVersionDisplay } from '../core/format';
 import { localStore } from '../core/storage';
-import { runArtifactExtraction } from '../engines/apkEngine';
+import { runArtifactExtractionWithWorker } from '../engines/extractionWorkerClient';
 import {
   verifyStoredProjectIntegrity,
   type ProjectIntegrityReport,
@@ -115,7 +115,7 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
     const controller = new AbortController();
     abortRef.current = controller;
 
-    const outcome = await runArtifactExtraction(
+    const outcome = await runArtifactExtractionWithWorker(
       project,
       settings.securityLimits,
       (percent, detail) => setProgress({ percent, detail }),

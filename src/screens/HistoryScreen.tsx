@@ -1,5 +1,17 @@
-import React, { useMemo, useState } from 'react';
-import { History, MessageSquare, Sparkles, Terminal, Trash2, Users } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  Cloud,
+  CloudOff,
+  History,
+  Loader2,
+  MessageSquare,
+  RefreshCw,
+  Sparkles,
+  Terminal,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import type { AnalysisJobRecord, SessionType } from '../core/models';
 import { formatTimestamp } from '../core/format';
 import {
@@ -13,6 +25,15 @@ import {
   loadTeamRunHistory,
   type TeamRunHistoryEntry,
 } from '../features/ai/multiAgent/teamHistoryStore';
+import {
+  canSyncWithCloud,
+  deleteCloudChatSession,
+  deleteCloudTeamRun,
+  loadHistoryCloudSyncMeta,
+  syncAllHistoryWithCloud,
+  type HistoryCloudSyncMeta,
+} from '../features/ai/historyCloudSync';
+import { subscribeAuthState } from '../lib/firebase';
 import { useAppState } from '../state/AppStateContext';
 import {
   EmptyState,
@@ -30,6 +51,53 @@ export function HistoryScreen() {
   const [inspected, setInspected] = useState<AnalysisJobRecord | null>(null);
   const [aiChats, setAiChats] = useState<AiChatSession[]>(() => loadAiChatSessions());
   const [teamRuns, setTeamRuns] = useState<TeamRunHistoryEntry[]>(() => loadTeamRunHistory());
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [syncMeta, setSyncMeta] = useState<HistoryCloudSyncMeta | null>(() =>
+    loadHistoryCloudSyncMeta(),
+  );
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState<{
+    tone: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    return subscribeAuthState((user) => {
+      setAuthUser(user);
+      if (!user) {
+        setSyncFeedback(null);
+      }
+    });
+  }, []);
+
+  const cloudSyncReady = canSyncWithCloud(authUser);
+
+  const handleCloudSync = async () => {
+    if (isSyncing) return;
+    setIsSyncing(true);
+    setSyncFeedback(null);
+    const result = await syncAllHistoryWithCloud();
+    setIsSyncing(false);
+    if (result.ok) {
+      setAiChats(result.chats);
+      setTeamRuns(result.teamRuns);
+      setSyncMeta(loadHistoryCloudSyncMeta());
+      const parts: string[] = [];
+      if (result.downloadedChats > 0) parts.push(`↓${result.downloadedChats} chats`);
+      if (result.uploadedChats > 0) parts.push(`↑${result.uploadedChats} chats`);
+      if (result.downloadedTeamRuns > 0) parts.push(`↓${result.downloadedTeamRuns} team`);
+      if (result.uploadedTeamRuns > 0) parts.push(`↑${result.uploadedTeamRuns} team`);
+      setSyncFeedback({
+        tone: 'ok',
+        text: parts.length > 0 ? `Synced (${parts.join(' · ')})` : 'Already up to date.',
+      });
+    } else {
+      setSyncFeedback({
+        tone: 'error',
+        text: result.error ?? 'Cloud sync failed.',
+      });
+    }
+  };
 
   const filteredJobs = useMemo(() => {
     if (typeFilter === 'AI_CHATS' || typeFilter === 'TEAM_RUNS') return [];
@@ -52,10 +120,16 @@ export function HistoryScreen() {
 
   const handleDeleteChat = (sessionId: string) => {
     setAiChats(deleteAiChatSession(sessionId));
+    if (cloudSyncReady) {
+      void deleteCloudChatSession(sessionId);
+    }
   };
 
   const handleDeleteTeamRun = (runId: string) => {
     setTeamRuns(deleteTeamRunHistory(runId));
+    if (cloudSyncReady) {
+      void deleteCloudTeamRun(runId);
+    }
   };
 
   const teamStatusTone = (status: TeamRunHistoryEntry['status']) => {
@@ -99,6 +173,60 @@ export function HistoryScreen() {
           Separate records for AI chats, Team AI runs, static analysis, and runtime sessions.
         </p>
       </div>
+
+      <section
+        aria-label="Cloud History Sync"
+        className="shrink-0 rounded-xl border border-outline-variant bg-surface-low px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+      >
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          {cloudSyncReady ? (
+            <Cloud className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          ) : (
+            <CloudOff className="h-4 w-4 text-ink-secondary shrink-0" />
+          )}
+          <div className="min-w-0 flex flex-col">
+            <span className="text-xs font-semibold text-ink-primary truncate">
+              {cloudSyncReady
+                ? 'Cloud backup ready'
+                : authUser
+                  ? 'Verify email to enable cloud backup'
+                  : 'Local storage only'}
+            </span>
+            <span className="text-[11px] text-ink-secondary truncate">
+              {syncFeedback?.tone === 'ok'
+                ? syncFeedback.text
+                : cloudSyncReady
+                  ? syncMeta && syncMeta.lastUserId === authUser?.uid
+                    ? `Last synced ${formatTimestamp(syncMeta.lastSyncedAtMs)}`
+                    : 'Syncs AI chats and Team runs separately to your account.'
+                  : authUser
+                    ? 'Cloud backup requires a verified Google email.'
+                    : 'Sign in with Google to back up chats and team runs.'}
+            </span>
+          </div>
+        </div>
+        {cloudSyncReady ? (
+          <button
+            type="button"
+            onClick={handleCloudSync}
+            disabled={isSyncing}
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-outline-variant bg-surface px-3 py-1.5 text-xs font-semibold text-ink-primary hover:border-primary/50 disabled:opacity-60"
+          >
+            {isSyncing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5 text-primary" />
+            )}
+            {isSyncing ? 'Syncing…' : 'Sync now'}
+          </button>
+        ) : null}
+      </section>
+
+      {syncFeedback?.tone === 'error' && (
+        <div className="shrink-0 rounded-lg border border-error/40 bg-error-container/30 px-3 py-2 text-xs text-error">
+          {syncFeedback.text}
+        </div>
+      )}
 
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
         <FilterChip selected={typeFilter === null} onClick={() => setTypeFilter(null)} label="All Types" />

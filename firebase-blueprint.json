@@ -84,6 +84,288 @@
         }
       },
       "required": ["ownerId", "projectKey", "title", "body", "tags", "createdAt", "updatedAt"]
+    },
+    "ChatSessionRecord": {
+      "title": "ChatSessionRecord",
+      "description": "Private owner-scoped Chat AI session synced separately from Team AI run history.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID matching the parent userId path segment."
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Stable client chat session ID matching the document ID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Secret-redacted chat session title."
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Associated APK project ID, or empty string when unassigned."
+        },
+        "projectName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Associated APK project display name, or empty string."
+        },
+        "thinkingLevel": {
+          "type": "string",
+          "enum": ["low", "medium", "high"],
+          "description": "Selected Gemini thinking level for the chat."
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Number of compacted messages stored in this session (0..60)."
+        },
+        "messages": {
+          "type": "array",
+          "description": "Bounded native list of secret-redacted chat message maps (max 60 items)."
+        },
+        "clientCreatedAtMs": {
+          "type": "integer",
+          "description": "Original client creation epoch timestamp in milliseconds."
+        },
+        "clientUpdatedAtMs": {
+          "type": "integer",
+          "description": "Latest client update epoch timestamp in milliseconds used for conflict resolution."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (request.time, immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp (request.time)."
+        }
+      },
+      "required": [
+        "ownerId",
+        "sessionId",
+        "title",
+        "projectId",
+        "projectName",
+        "thinkingLevel",
+        "messageCount",
+        "messages",
+        "clientCreatedAtMs",
+        "clientUpdatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeamRunRecord": {
+      "title": "TeamRunRecord",
+      "description": "Private owner-scoped Team AI multi-agent run summary and report synced separately from Chat AI history.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID matching the parent userId path segment."
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Stable multi-agent run ID matching the document ID."
+        },
+        "userRequest": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 420,
+          "description": "Secret-redacted user goal for the Team AI run."
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Associated APK project ID, or empty string."
+        },
+        "projectName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Associated APK project display name, or empty string."
+        },
+        "agentMode": {
+          "type": "string",
+          "enum": ["auto", "single", "multi"],
+          "description": "Execution mode selected for the team run."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "CREATED",
+            "PLANNING",
+            "PLAN_VALIDATION",
+            "EXECUTING",
+            "WAITING_FOR_AGENTS",
+            "REVIEW",
+            "TESTING",
+            "WAITING_FOR_APPROVAL",
+            "PAUSED",
+            "NEEDS_CLARIFICATION",
+            "FINALIZING",
+            "COMPLETED",
+            "PARTIAL",
+            "FAILED",
+            "CANCELLED"
+          ],
+          "description": "Current or terminal Team AI run status."
+        },
+        "overallVerdict": {
+          "type": "string",
+          "enum": ["all_succeeded", "partial", "failed", "cancelled", "in_progress"],
+          "description": "Aggregated outcome verdict for the run."
+        },
+        "overallLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Human-readable outcome label."
+        },
+        "assignedAgentsCount": {
+          "type": "integer",
+          "description": "Count of assigned core agents (0..10)."
+        },
+        "succeededAgentsCount": {
+          "type": "integer",
+          "description": "Count of agents that succeeded (0..10)."
+        },
+        "failedAgentsCount": {
+          "type": "integer",
+          "description": "Count of agents that failed (0..10)."
+        },
+        "totalTasks": {
+          "type": "integer",
+          "description": "Total tasks scheduled in the run (0..200)."
+        },
+        "completedTasks": {
+          "type": "integer",
+          "description": "Total completed tasks (0..200)."
+        },
+        "failedTasks": {
+          "type": "integer",
+          "description": "Total failed tasks (0..200)."
+        },
+        "totalEvidenceCount": {
+          "type": "integer",
+          "description": "Total evidence items attached across agents (0..1000)."
+        },
+        "formattedTotalActive": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Formatted active execution duration."
+        },
+        "formattedTotalElapsed": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Formatted wall-clock elapsed duration."
+        },
+        "finalSummary": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2400,
+          "description": "Secret-redacted lead synthesis summary."
+        },
+        "agents": {
+          "type": "array",
+          "description": "Bounded native list of secret-redacted per-agent summary maps (max 10 items)."
+        },
+        "reportMarkdown": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 12000,
+          "description": "Secret-redacted markdown summary report."
+        },
+        "hasFullReport": {
+          "type": "boolean",
+          "description": "Whether per-agent task and evidence details are included."
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "Original run ISO creation timestamp."
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "Latest run ISO update timestamp."
+        },
+        "clientCompletedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "Completion ISO timestamp, or empty string."
+        },
+        "clientUpdatedAtMs": {
+          "type": "integer",
+          "description": "Parsed update timestamp in milliseconds used for conflict resolution."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (request.time, immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp (request.time)."
+        }
+      },
+      "required": [
+        "ownerId",
+        "runId",
+        "userRequest",
+        "projectId",
+        "projectName",
+        "agentMode",
+        "status",
+        "overallVerdict",
+        "overallLabel",
+        "assignedAgentsCount",
+        "succeededAgentsCount",
+        "failedAgentsCount",
+        "totalTasks",
+        "completedTasks",
+        "failedTasks",
+        "totalEvidenceCount",
+        "formattedTotalActive",
+        "formattedTotalElapsed",
+        "finalSummary",
+        "agents",
+        "reportMarkdown",
+        "hasFullReport",
+        "clientCreatedAt",
+        "clientUpdatedAt",
+        "clientCompletedAt",
+        "clientUpdatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -94,6 +376,14 @@
     "/users/{userId}/notes/{noteId}": {
       "schema": { "$ref": "UserNote" },
       "description": "Private owner-scoped APK investigation notes subcollection."
+    },
+    "/users/{userId}/chatSessions/{sessionId}": {
+      "schema": { "$ref": "ChatSessionRecord" },
+      "description": "Private owner-scoped Chat AI session history synced separately from Team AI runs."
+    },
+    "/users/{userId}/teamRuns/{runId}": {
+      "schema": { "$ref": "TeamRunRecord" },
+      "description": "Private owner-scoped Team AI run history and reports synced separately from Chat AI sessions."
     }
   }
 }

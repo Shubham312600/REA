@@ -67,6 +67,181 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidChatMessagesList(messages) {
+      return messages is list
+        && messages.size() <= 60
+        && (messages.size() == 0 || messages[0] is map);
+    }
+
+    function isValidChatSession(data, expectedOwnerId, expectedSessionId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'sessionId',
+          'title',
+          'projectId',
+          'projectName',
+          'thinkingLevel',
+          'messageCount',
+          'messages',
+          'clientCreatedAtMs',
+          'clientUpdatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'sessionId',
+          'title',
+          'projectId',
+          'projectName',
+          'thinkingLevel',
+          'messageCount',
+          'messages',
+          'clientCreatedAtMs',
+          'clientUpdatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == expectedOwnerId
+        && data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 128
+        && data.sessionId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.sessionId == expectedSessionId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.projectId is string && data.projectId.size() <= 128
+        && data.projectName is string && data.projectName.size() <= 160
+        && data.thinkingLevel is string && data.thinkingLevel in ['low', 'medium', 'high']
+        && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 60
+        && isValidChatMessagesList(data.messages)
+        && data.clientCreatedAtMs is int && data.clientCreatedAtMs >= 0
+        && data.clientUpdatedAtMs is int && data.clientUpdatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeamAgentsList(agents) {
+      return agents is list
+        && agents.size() <= 10
+        && (agents.size() == 0 || agents[0] is map);
+    }
+
+    function isValidTeamRunStatus(status) {
+      return status is string && status in [
+        'CREATED',
+        'PLANNING',
+        'PLAN_VALIDATION',
+        'EXECUTING',
+        'WAITING_FOR_AGENTS',
+        'REVIEW',
+        'TESTING',
+        'WAITING_FOR_APPROVAL',
+        'PAUSED',
+        'NEEDS_CLARIFICATION',
+        'FINALIZING',
+        'COMPLETED',
+        'PARTIAL',
+        'FAILED',
+        'CANCELLED'
+      ];
+    }
+
+    function isValidTeamRun(data, expectedOwnerId, expectedRunId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'runId',
+          'userRequest',
+          'projectId',
+          'projectName',
+          'agentMode',
+          'status',
+          'overallVerdict',
+          'overallLabel',
+          'assignedAgentsCount',
+          'succeededAgentsCount',
+          'failedAgentsCount',
+          'totalTasks',
+          'completedTasks',
+          'failedTasks',
+          'totalEvidenceCount',
+          'formattedTotalActive',
+          'formattedTotalElapsed',
+          'finalSummary',
+          'agents',
+          'reportMarkdown',
+          'hasFullReport',
+          'clientCreatedAt',
+          'clientUpdatedAt',
+          'clientCompletedAt',
+          'clientUpdatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'runId',
+          'userRequest',
+          'projectId',
+          'projectName',
+          'agentMode',
+          'status',
+          'overallVerdict',
+          'overallLabel',
+          'assignedAgentsCount',
+          'succeededAgentsCount',
+          'failedAgentsCount',
+          'totalTasks',
+          'completedTasks',
+          'failedTasks',
+          'totalEvidenceCount',
+          'formattedTotalActive',
+          'formattedTotalElapsed',
+          'finalSummary',
+          'agents',
+          'reportMarkdown',
+          'hasFullReport',
+          'clientCreatedAt',
+          'clientUpdatedAt',
+          'clientCompletedAt',
+          'clientUpdatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == expectedOwnerId
+        && data.runId is string && data.runId.size() >= 1 && data.runId.size() <= 128
+        && data.runId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.runId == expectedRunId
+        && data.userRequest is string && data.userRequest.size() >= 1 && data.userRequest.size() <= 420
+        && data.projectId is string && data.projectId.size() <= 128
+        && data.projectName is string && data.projectName.size() <= 120
+        && data.agentMode is string && data.agentMode in ['auto', 'single', 'multi']
+        && isValidTeamRunStatus(data.status)
+        && data.overallVerdict is string
+        && data.overallVerdict in ['all_succeeded', 'partial', 'failed', 'cancelled', 'in_progress']
+        && data.overallLabel is string && data.overallLabel.size() >= 1 && data.overallLabel.size() <= 60
+        && data.assignedAgentsCount is int && data.assignedAgentsCount >= 0 && data.assignedAgentsCount <= 10
+        && data.succeededAgentsCount is int && data.succeededAgentsCount >= 0 && data.succeededAgentsCount <= 10
+        && data.failedAgentsCount is int && data.failedAgentsCount >= 0 && data.failedAgentsCount <= 10
+        && data.totalTasks is int && data.totalTasks >= 0 && data.totalTasks <= 200
+        && data.completedTasks is int && data.completedTasks >= 0 && data.completedTasks <= 200
+        && data.failedTasks is int && data.failedTasks >= 0 && data.failedTasks <= 200
+        && data.totalEvidenceCount is int && data.totalEvidenceCount >= 0 && data.totalEvidenceCount <= 1000
+        && data.formattedTotalActive is string && data.formattedTotalActive.size() <= 32
+        && data.formattedTotalElapsed is string && data.formattedTotalElapsed.size() <= 32
+        && data.finalSummary is string && data.finalSummary.size() <= 2400
+        && isValidTeamAgentsList(data.agents)
+        && data.reportMarkdown is string && data.reportMarkdown.size() <= 12000
+        && data.hasFullReport is bool
+        && data.clientCreatedAt is string && data.clientCreatedAt.size() <= 64
+        && data.clientUpdatedAt is string && data.clientUpdatedAt.size() <= 64
+        && data.clientCompletedAt is string && data.clientCompletedAt.size() <= 64
+        && data.clientUpdatedAtMs is int && data.clientUpdatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---- /users/{userId} (Private PII: Owner-Only) ----
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -125,6 +300,108 @@ service cloud.firestore {
         allow delete: if isVerifiedEmail()
           && isValidId(userId)
           && isValidId(noteId)
+          && isOwner(userId);
+      }
+
+      // ---- /users/{userId}/chatSessions/{sessionId} (Private Owner-Scoped AI Chat History) ----
+      match /chatSessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedEmail()
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidChatSession(incoming(), userId, sessionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedEmail()
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidChatSession(incoming(), userId, sessionId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'projectId',
+              'projectName',
+              'thinkingLevel',
+              'messageCount',
+              'messages',
+              'clientUpdatedAtMs',
+              'updatedAt'
+            ])
+            && incoming().ownerId == existing().ownerId
+            && incoming().sessionId == existing().sessionId
+            && incoming().clientCreatedAtMs == existing().clientCreatedAtMs
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+          );
+
+        allow delete: if isVerifiedEmail()
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isOwner(userId);
+      }
+
+      // ---- /users/{userId}/teamRuns/{runId} (Private Owner-Scoped Team AI Run History) ----
+      match /teamRuns/{runId} {
+        allow get: if isValidId(userId) && isValidId(runId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedEmail()
+          && isValidId(userId)
+          && isValidId(runId)
+          && isOwner(userId)
+          && isValidTeamRun(incoming(), userId, runId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedEmail()
+          && isValidId(userId)
+          && isValidId(runId)
+          && isOwner(userId)
+          && isValidTeamRun(incoming(), userId, runId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'userRequest',
+              'projectId',
+              'projectName',
+              'agentMode',
+              'status',
+              'overallVerdict',
+              'overallLabel',
+              'assignedAgentsCount',
+              'succeededAgentsCount',
+              'failedAgentsCount',
+              'totalTasks',
+              'completedTasks',
+              'failedTasks',
+              'totalEvidenceCount',
+              'formattedTotalActive',
+              'formattedTotalElapsed',
+              'finalSummary',
+              'agents',
+              'reportMarkdown',
+              'hasFullReport',
+              'clientUpdatedAt',
+              'clientCompletedAt',
+              'clientUpdatedAtMs',
+              'updatedAt'
+            ])
+            && incoming().ownerId == existing().ownerId
+            && incoming().runId == existing().runId
+            && incoming().clientCreatedAt == existing().clientCreatedAt
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+          );
+
+        allow delete: if isVerifiedEmail()
+          && isValidId(userId)
+          && isValidId(runId)
           && isOwner(userId);
       }
     }
