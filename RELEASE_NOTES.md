@@ -1,3 +1,17 @@
+# REA v2.0.53 — Default Android Backend Connection & CI Verification
+
+- **App version:** `2.0.53`
+- **Version code:** `155`
+- **Release tag:** `v2.0.53`
+
+## Changes
+- **Default Android backend URL fallback:** Updated `src/features/ai/reaAgentClient.ts` to default standalone Capacitor Android origins (`https://localhost`, `capacitor://localhost`) to `https://apk-inspector-rea-backend-sri3.onrender.com` whenever neither a user-saved URL nor build-time `VITE_AI_API_BASE_URL` is set. Web origins continue to use same-origin `/api/*` requests.
+- **Chat & Team server config UX:** Moved the AI Backend Server URL configuration panel in `src/screens/AiScreen.tsx` above both Chat and Team modes, wired `backendConfigVersion` refresh and a direct **Server URL** button into `src/components/ai/MultiAgentControlRoom.tsx`.
+- **Android CI backend & bundle verification:** Updated `.github/workflows/android-apk.yml` and `.github/workflows/android-candidate.yml` to always supply `VITE_AI_API_BASE_URL` (falling back to the live Render HTTPS URL), assert that core web assets (`dist/index.html`, `dist/icon.png`, `dist/fonts`, `dist/assets/*.js`) are intact after excluding the 23 MB of non-app uploaded chat attachments (`dist/assets/aistudio`), and verify the compiled JS bundle embeds the HTTPS backend URL.
+- **Size clarification:** The `24 MB` → `4 MB` drop from `v2.0.51` to `v2.0.52` removed only 83 non-app files (51 `.jpg` screenshots + 32 `.md` specs = 23 MB) from `public/assets/aistudio/`; all app code, bundles, fonts, icons, and 8 Kotlin plugins remain intact. Android APKs never bundle the Node.js server.
+
+---
+
 # REA v2.0.52 — Android Package Install & Render PostgreSQL SSL Fixes
 
 - **App version:** `2.0.52`

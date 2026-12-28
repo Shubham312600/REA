@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag matching v<package.json version> (e.g., v2.0.52)'
+        description: 'Release tag matching v<package.json version> (e.g., v2.0.53)'
         type: string
         required: true
       confirm_public_release:
@@ -103,12 +103,16 @@ jobs:
 
       - name: Build web app
         env:
-          VITE_AI_API_BASE_URL: ${{ vars.VITE_AI_API_BASE_URL }}
-        run: npm run build
+          VITE_AI_API_BASE_URL: ${{ vars.VITE_AI_API_BASE_URL || 'https://apk-inspector-rea-backend-sri3.onrender.com' }}
+        run: |
+          npm run build
+          grep -Fq "${VITE_AI_API_BASE_URL}" dist/assets/*.js || { echo "ERROR: Built web bundle is missing the HTTPS backend API URL."; exit 1; }
 
       - name: Clean Capacitor Android generation & idempotent plugin injection
         run: |
           rm -rf dist/assets/aistudio
+          test -s dist/index.html && test -s dist/icon.png && test -d dist/fonts
+          ls dist/assets/*.js >/dev/null
           npx cap add android
           npx cap sync android
           node scripts/inject-android-plugins.mjs
@@ -253,12 +257,16 @@ jobs:
 
       - name: Typecheck, test, and build web app
         env:
-          VITE_AI_API_BASE_URL: ${{ vars.VITE_AI_API_BASE_URL }}
-        run: npm run typecheck && npm run test && npm run build
+          VITE_AI_API_BASE_URL: ${{ vars.VITE_AI_API_BASE_URL || 'https://apk-inspector-rea-backend-sri3.onrender.com' }}
+        run: |
+          npm run typecheck && npm run test && npm run build
+          grep -Fq "${VITE_AI_API_BASE_URL}" dist/assets/*.js || { echo "ERROR: Built web bundle is missing the HTTPS backend API URL."; exit 1; }
 
       - name: Generate Capacitor Android project and inject native plugins
         run: |
           rm -rf dist/assets/aistudio
+          test -s dist/index.html && test -s dist/icon.png && test -d dist/fonts
+          ls dist/assets/*.js >/dev/null
           npx cap add android
           npx cap sync android
           node scripts/inject-android-plugins.mjs

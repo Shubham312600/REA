@@ -17,7 +17,7 @@ interface InjectorMod {
   ) => string;
 }
 
-describe('Android invalid-package & Render deploy SSL fixes (v2.0.52)', () => {
+describe('Android invalid-package & Render deploy SSL fixes (v2.0.53)', () => {
   it('configures release signing with V1/V2/V3 schemes and disables unguarded R8 minification', async () => {
     const mod = (await import('../../scripts/configure-android-release.mjs')) as ConfigureReleaseMod;
     const block = mod.buildSigningGradleBlock('pkcs12');
@@ -119,6 +119,26 @@ android {
       assert.match(wf, /"\$AAPT2" dump badging/, `${wfPath} must inspect APK badging with aapt2`);
       assert.match(wf, /"\$TARGET_SDK" -gt 36/, `${wfPath} must reject preview targetSdkVersion > 36`);
       assert.match(wf, /Verified using v\[23\] scheme/, `${wfPath} must verify v2/v3 APK Signature Scheme`);
+      assert.match(wf, /VITE_AI_API_BASE_URL:\s*\$\{\{\s*vars\.VITE_AI_API_BASE_URL\s*\|\|\s*'https:\/\/apk-inspector-rea-backend-sri3\.onrender\.com'/, `${wfPath} must pass VITE_AI_API_BASE_URL with Render fallback`);
+      assert.match(wf, /test -s dist\/index\.html && test -s dist\/icon\.png && test -d dist\/fonts/, `${wfPath} must verify core web assets remain intact`);
+      assert.match(wf, /grep -Fq "\$\{VITE_AI_API_BASE_URL\}" dist\/assets\/\*\.js/, `${wfPath} must confirm built bundle embeds backend URL`);
     }
+  });
+
+  it('defaults standalone Capacitor Android origins to the live HTTPS backend without overriding web origins', async () => {
+    const client = await import('../features/ai/reaAgentClient.ts');
+    assert.equal(client.DEFAULT_ANDROID_BACKEND_URL, 'https://apk-inspector-rea-backend-sri3.onrender.com');
+    assert.equal(client.normalizeAiApiBaseUrl(client.DEFAULT_ANDROID_BACKEND_URL), client.DEFAULT_ANDROID_BACKEND_URL);
+    assert.equal(client.isCapacitorNativeOrigin('https://localhost', false), true);
+    assert.equal(client.isCapacitorNativeOrigin('capacitor://localhost', false), true);
+    assert.equal(client.isCapacitorNativeOrigin('http://localhost', false), true);
+    assert.equal(client.isCapacitorNativeOrigin('http://localhost', true), false);
+    assert.equal(client.isCapacitorNativeOrigin('https://apk-inspector-rea-backend-sri3.onrender.com', false), false);
+    assert.equal(client.isCapacitorNativeOrigin('https://ais-dev-example.run.app', false), false);
+
+    const controlRoomSrc = fs.readFileSync('src/components/ai/MultiAgentControlRoom.tsx', 'utf8');
+    assert.match(controlRoomSrc, /backendConfigVersion/);
+    assert.match(controlRoomSrc, /onOpenServerConfig/);
+    assert.equal(/localStorage\.setItem|sessionStorage\.setItem/.test(controlRoomSrc), false);
   });
 });

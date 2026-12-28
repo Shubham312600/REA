@@ -99,6 +99,8 @@ export interface MultiAgentControlRoomProps {
   selectedProjectName: string | null;
   toolContext: ReaToolExecutionContext;
   onShowSnackbar: (message: string) => void;
+  backendConfigVersion?: number;
+  onOpenServerConfig?: () => void;
 }
 
 export function MultiAgentControlRoom({
@@ -106,6 +108,8 @@ export function MultiAgentControlRoom({
   selectedProjectName,
   toolContext,
   onShowSnackbar,
+  backendConfigVersion = 0,
+  onOpenServerConfig,
 }: MultiAgentControlRoomProps) {
   const clientRef = useRef<MultiAgentApiClient | null>(null);
   if (!clientRef.current) {
@@ -299,7 +303,7 @@ export function MultiAgentControlRoom({
     return () => {
       cancelled = true;
     };
-  }, [authUser]);
+  }, [authUser, backendConfigVersion]);
 
   // Poll the active run and drain nonce-verified local IndexedDB tool requests
   useEffect(() => {
@@ -545,6 +549,15 @@ export function MultiAgentControlRoom({
             {healthError ||
               'Configure the server Gemini key (or dedicated per-agent keys) in Settings > Secrets or Render Environment Variables to execute team runs.'}
           </div>
+          {healthError && onOpenServerConfig && (
+            <button
+              type="button"
+              onClick={onOpenServerConfig}
+              className="shrink-0 rounded-lg border border-outline-variant bg-surface px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-surface-container"
+            >
+              Server URL
+            </button>
+          )}
         </div>
       )}
 

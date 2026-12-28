@@ -107,6 +107,26 @@ interface ApiStepResponse {
 
 export const AI_BACKEND_URL_STORAGE_KEY = 'apkinspector.ai_backend_url.v1';
 
+/**
+ * Default public HTTPS backend URL used only on standalone Capacitor Android origins
+ * (`https://localhost` / `capacitor://localhost`) when neither a saved override nor
+ * build-time `VITE_AI_API_BASE_URL` is provided. Never overrides web same-origin calls.
+ */
+export const DEFAULT_ANDROID_BACKEND_URL = 'https://apk-inspector-rea-backend-sri3.onrender.com';
+
+export function isCapacitorNativeOrigin(originOverride?: string, isDevOverride?: boolean): boolean {
+  const origin =
+    originOverride ?? (typeof window !== 'undefined' ? window.location.origin : '');
+  if (!origin) return false;
+  const meta = import.meta as unknown as { env?: { DEV?: boolean } };
+  const isDev = isDevOverride ?? Boolean(meta.env?.DEV);
+  return (
+    origin === 'https://localhost' ||
+    (origin === 'http://localhost' && !isDev) ||
+    origin === 'capacitor://localhost'
+  );
+}
+
 function getConfiguredAiApiBaseUrl(): string | undefined {
   const meta = import.meta as unknown as { env?: Record<string, string | undefined> };
   return meta.env?.VITE_AI_API_BASE_URL;
@@ -168,7 +188,11 @@ export function setStoredAiBackendUrl(
 }
 
 export function getEffectiveAiBackendUrl(): string | null {
-  return getStoredAiBackendUrl() ?? normalizeAiApiBaseUrl(getConfiguredAiApiBaseUrl());
+  return (
+    getStoredAiBackendUrl() ??
+    normalizeAiApiBaseUrl(getConfiguredAiApiBaseUrl()) ??
+    (isCapacitorNativeOrigin() ? DEFAULT_ANDROID_BACKEND_URL : null)
+  );
 }
 
 export function resolveAiApiUrl(path: string, rawBase?: string): string {
