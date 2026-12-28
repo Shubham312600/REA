@@ -145,7 +145,7 @@ describe('Live Agent Code & Activity Inspector', () => {
     assert.match(livePreview, /search_code\(\)/);
   });
 
-  it('keeps AgentLiveInspectorDrawer safe and free of restricted browser APIs', () => {
+  it('keeps AgentLiveInspectorDrawer safe, free of restricted browser APIs, and vertically scrollable', () => {
     const src = fs.readFileSync('src/components/ai/AgentLiveInspectorDrawer.tsx', 'utf8');
     assert.equal(
       /dangerouslySetInnerHTML|window\.alert|window\.open|localStorage\.setItem|sessionStorage\.setItem/.test(
@@ -153,5 +153,9 @@ describe('Live Agent Code & Activity Inspector', () => {
       ),
       false,
     );
+    assert.match(src, /overscroll-contain/);
+    assert.match(src, /touch-pan-y/);
+    assert.match(src, /shrink-0 rounded-xl border overflow-hidden/);
+    assert.equal(src.includes('max-h-[340px] overflow-y-auto'), false);
   });
 });

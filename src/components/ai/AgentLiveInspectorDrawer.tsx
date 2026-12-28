@@ -333,13 +333,13 @@ export function AgentLiveInspectorDrawer({
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
-          className="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-2.5 bg-surface relative"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-3 pt-3 pb-8 sm:pb-5 space-y-2.5 bg-surface relative"
         >
           {/* Failed task retry helper */}
           {failedTasks.map((task) => (
             <div
               key={task.taskId}
-              className="rounded-xl border border-error/45 bg-error-container/45 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+              className="shrink-0 rounded-xl border border-error/45 bg-error-container/45 px-3 py-2 flex items-center justify-between gap-2 text-xs"
             >
               <div className="min-w-0">
                 <div className="font-semibold text-ink-primary truncate">{task.title}</div>
@@ -360,7 +360,7 @@ export function AgentLiveInspectorDrawer({
 
           {/* Running task live indicator when no final output has arrived yet */}
           {isRunning && (
-            <div className="rounded-xl border border-primary/45 bg-primary-container/30 px-3 py-2 flex items-center gap-2 text-xs text-ink-primary">
+            <div className="shrink-0 rounded-xl border border-primary/45 bg-primary-container/30 px-3 py-2 flex items-center gap-2 text-xs text-ink-primary">
               <Loader2 className="h-4 w-4 text-primary animate-spin shrink-0" />
               <div className="min-w-0 flex-1">
                 <div className="font-semibold truncate">
@@ -374,7 +374,7 @@ export function AgentLiveInspectorDrawer({
           )}
 
           {visibleEntries.length === 0 ? (
-            <div className="my-auto py-10 text-center flex flex-col items-center gap-2 text-xs text-ink-secondary px-4">
+            <div className="py-12 text-center flex flex-col items-center gap-2 text-xs text-ink-secondary px-4">
               <Terminal className="h-7 w-7 opacity-40" />
               <p className="font-medium text-ink-primary">
                 No {filter === 'all' ? 'activity' : filter.replace('_', ' & ')} yet for{' '}
@@ -393,7 +393,7 @@ export function AgentLiveInspectorDrawer({
               return (
                 <article
                   key={entry.id}
-                  className={`rounded-xl border overflow-hidden ${
+                  className={`shrink-0 rounded-xl border overflow-hidden ${
                     entry.isLive
                       ? 'border-primary/60 bg-primary-container/20'
                       : entry.tone === 'error'
@@ -458,13 +458,13 @@ export function AgentLiveInspectorDrawer({
                           <SafeMarkdownView content={entry.code} />
                         </div>
                       ) : (
-                        <div className="flex flex-col">
+                        <div>
                           {entry.codeLabel && (
                             <div className="px-3 py-1 bg-surface-low/60 border-b border-outline-variant/50 text-[10px] font-mono-code text-ink-secondary">
                               {entry.codeLabel}
                             </div>
                           )}
-                          <pre className="px-3 py-2 text-[11px] leading-relaxed font-mono-code text-ink-primary overflow-x-auto whitespace-pre-wrap break-words max-h-[340px] overflow-y-auto">
+                          <pre className="px-3 py-2 text-[11px] leading-relaxed font-mono-code text-ink-primary overflow-x-auto whitespace-pre-wrap break-words">
                             {entry.code}
                           </pre>
                         </div>

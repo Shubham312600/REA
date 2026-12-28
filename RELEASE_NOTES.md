@@ -1,18 +1,22 @@
-# REA v2.0.39 — Live Agent Code & Activity Inspector
+# REA v2.0.40 — Fix Vertical Scrolling in Live Agent Inspector
 
-Tap any of the 5 AI cards (**Lead AI, Developer AI, Reviewer AI, Research AI, Testing AI**) in the Team Control Room to open a live inspector showing prompts, reasoning thoughts, tool calls/results, generated code/output, messages, and errors in real time.
+Fixes the flexbox card-compression bug inside the Live Agent Inspector drawer so every AI output, tool call, message, and code block renders at full height and scrolls smoothly up and down on mobile touch and desktop.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.39`
-- **Version code:** `141`
-- **Release tag:** `v2.0.39`
+- **App version:** `2.0.40`
+- **Version code:** `142`
+- **Release tag:** `v2.0.40`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.39
+## What's New in v2.0.40
+
+- **Live Inspector Scroll Fix (`AgentLiveInspectorDrawer.tsx`):** Replaced the shrinking `flex-col` feed layout with a block `space-y-2.5` scroll container (`overscroll-contain`, `touch-pan-y`, `shrink-0` on every card) and removed nested vertical scroll traps inside `<pre>` blocks so long AI replies and code outputs scroll freely from top to bottom.
+
+### Previous (v2.0.39)
 
 - **Tap-to-Inspect Live Agent Drawer (`AgentLiveInspectorDrawer.tsx`, `MultiAgentControlRoom.tsx`):** Every agent card is now tappable with a live status preview line and opens a mobile-friendly slide-up sheet (desktop slide-over drawer) featuring a quick 5-agent switcher, `All` / `Code & Tools` / `Thinking` / `Messages` filters, copyable/collapsible monospace code blocks, live pending tool calls, and sticky auto-scroll.
 - **Secret-Redacted Live Execution Events (`server/multiAgent/orchestrator.ts`, `agentLiveActivity.ts`):** Emits bounded, redacted `AGENT_TURN_STARTED`, `AGENT_THOUGHT`, `AGENT_TOOL_CALL`, `AGENT_TOOL_RESULT`, `AGENT_CODE_OUTPUT`, and `AGENT_QUOTA_PAUSE` events so each AI's real execution stream persists to Cloud SQL and updates live.
