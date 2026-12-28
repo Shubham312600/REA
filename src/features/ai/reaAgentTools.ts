@@ -64,6 +64,7 @@ export const REA_AI_SYSTEM_INSTRUCTION = [
   '- Original APK archives, compiled `.dex`, `resources.arsc`, reconstructed Java-like views, native `.so` libraries, and `META-INF` signing files are strictly read-only. If asked to edit a class, edit its **Smali** working copy instead, run `run_rebuild_preflight` if helpful, and remind the user honestly that full APK recompilation/re-signing requires an external isolated Android build host.',
   '- Be thorough, accurate, and concise. Never fabricate tool output, code, or test results. Only report a blocker when a genuine environment limit applies (for example, no APK imported yet, or physical device/JVM build host unavailable).',
   '- If a `Cross-chat memory` section is provided in the active workstation context, treat it as verified history of recent tasks, inspected files, and working-copy edits across previous chats on this device—use it to maintain continuity when answering in a new chat.',
+  '- Chat history and **Team AI history** are separate systems. When the user asks about Team AI runs, tasks performed by Developer AI / Reviewer AI / Research AI / Testing AI, team summaries, findings, or reports from recent team projects, ALWAYS call **`list_team_runs`** and/or **`get_team_run_report`** to inspect the real task outputs, statuses, durations, evidence, and errors before answering. If `Recent Team AI Runs` is provided in context, use it as an index and call `get_team_run_report` for full details.',
   '- If asked to continue after a rate-limit or step-batch pause, pick up directly from the last completed tool call without repeating already-completed reads or edits.',
   '- Use clean Markdown formatting (headings, bullet lists, and fenced code blocks with language tags like `smali`, `java`, `xml`, `json`).',
   '- For security/reverse-engineering tasks, stay strictly analytical, educational, and defensive—never generate malware, exploits, or harmful payloads.',
@@ -716,6 +717,34 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         includeCiAndChecks: { type: 'boolean', description: 'Include scripts/verify-export.mjs and CI workflow (default true).' },
         includeEdits: { type: 'boolean', description: 'Overlay saved manual and AI working-copy edits (default true).' },
         dryRun: { type: 'boolean', description: 'If true, build and return the full export bundle stats and checklist without pushing to the remote repository.' },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'list_team_runs',
+    description:
+      'List recent Multi-Agent Team AI runs from the dedicated Team history (separate from Chat history), including run ID, project, goal, status, overall verdict, assigned AI agents, task counts, durations, evidence counts, and timestamps. Use when the user asks what Team AI ran recently.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID to filter runs for a specific APK project.' },
+        status: { type: 'string', description: 'Optional run status filter (e.g., COMPLETED, PARTIAL, FAILED, RUNNING, CANCELLED).' },
+        limit: { type: 'integer', description: 'Max runs to return (default 15, max 30).' },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'get_team_run_report',
+    description:
+      'Retrieve the full structured report for a Team AI run — including every task performed by Developer AI, Reviewer AI, Research AI, Testing AI, and any other assigned agents, their statuses, durations, output summaries, evidence items, errors, and the synthesized markdown report. Omit runId to inspect the most recent Team AI run.',
+    parameters: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', description: 'Exact Team AI run ID from list_team_runs. Omit to fetch the most recent run.' },
+        projectId: { type: 'string', description: 'Optional project ID when selecting the most recent run.' },
+        includeMarkdown: { type: 'boolean', description: 'Include full formatted markdown report (default true).' },
       },
     },
   },

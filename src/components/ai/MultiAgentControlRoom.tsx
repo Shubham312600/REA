@@ -37,11 +37,15 @@ import {
   getTaskStatusTone,
   isTerminalRunStatus,
   startMultiAgentPoller,
+  deleteTeamRunHistory,
+  upsertTeamRunHistory,
+  upsertTeamRunHistoryStubs,
   type AgentCredentialStatusClient,
   type MultiAgentHealthInfo,
   type MultiAgentPollerHandle,
   type MultiAgentRunSnapshot,
   type StatusTone,
+  type TeamRunHistoryEntry,
 } from '../../features/ai/multiAgent';
 import type {
   AgentId,
@@ -105,6 +109,10 @@ export interface MultiAgentControlRoomProps {
   onShowSnackbar: (message: string) => void;
   backendConfigVersion?: number;
   onOpenServerConfig?: () => void;
+  onTeamHistoryChange?: (entries: TeamRunHistoryEntry[]) => void;
+  requestedRunId?: { id: string; nonce: number } | null;
+  newRunNonce?: number;
+  onAskChatAboutRun?: (prompt: string) => void;
 }
 
 export function MultiAgentControlRoom({
@@ -115,6 +123,10 @@ export function MultiAgentControlRoom({
   onShowSnackbar,
   backendConfigVersion = 0,
   onOpenServerConfig,
+  onTeamHistoryChange,
+  requestedRunId = null,
+  newRunNonce = 0,
+  onAskChatAboutRun,
 }: MultiAgentControlRoomProps) {
   const clientRef = useRef<MultiAgentApiClient | null>(null);
   if (!clientRef.current) {
@@ -125,6 +137,14 @@ export function MultiAgentControlRoom({
   const pollerRef = useRef<MultiAgentPollerHandle | null>(null);
   const toolContextRef = useRef(toolContext);
   toolContextRef.current = toolContext;
+  const onTeamHistoryChangeRef = useRef(onTeamHistoryChange);
+  onTeamHistoryChangeRef.current = onTeamHistoryChange;
+  const projectNameByIdRef = useRef<Record<string, string>>({});
+  const nextMap: Record<string, string> = {};
+  for (const p of toolContext.projects) {
+    nextMap[p.id] = p.name;
+  }
+  projectNameByIdRef.current = nextMap;
   const activeProjectIdRef = useRef<string | null>(selectedProjectId);
   useEffect(() => {
     activeProjectIdRef.current = selectedProjectId;
@@ -169,6 +189,25 @@ export function MultiAgentControlRoom({
       setAuthUser(user);
     });
   }, []);
+
+  // Respond to external Team Run selection (e.g., from Team Run History drawer or History screen)
+  useEffect(() => {
+    if (!requestedRunId?.id) return;
+    setActiveRunId(requestedRunId.id);
+    setActiveTab('tasks');
+    setErrorBanner(null);
+  }, [requestedRunId?.id, requestedRunId?.nonce]);
+
+  // Respond to "New Team Run" action from Team Run History drawer
+  const handledNewRunNonceRef = useRef(newRunNonce);
+  useEffect(() => {
+    if (newRunNonce === handledNewRunNonceRef.current) return;
+    handledNewRunNonceRef.current = newRunNonce;
+    setActiveRunId(null);
+    setSnapshot(null);
+    setErrorBanner(null);
+    setActiveTab('tasks');
+  }, [newRunNonce]);
 
   // Tick every second while a run is active so per-agent durations run live
   useEffect(() => {
@@ -301,8 +340,11 @@ export function MultiAgentControlRoom({
         const list = await client.listRuns(15);
         if (!cancelled) {
           setRuns(list.runs);
+          const synced = upsertTeamRunHistoryStubs(list.runs, projectNameByIdRef.current);
+          onTeamHistoryChangeRef.current?.(synced);
           setActiveRunId((prev) => {
             if (prev && list.runs.some((r) => r.id === prev)) return prev;
+            if (requestedRunId?.id) return requestedRunId.id;
             return list.runs[0]?.id ?? null;
           });
         }
@@ -343,6 +385,11 @@ export function MultiAgentControlRoom({
       onSnapshot: (snap) => {
         setSnapshot(snap);
         setNowMs(Date.now());
+        const projName = snap.run.projectId
+          ? projectNameByIdRef.current[snap.run.projectId] ?? null
+          : null;
+        const synced = upsertTeamRunHistory(snap, projName);
+        onTeamHistoryChangeRef.current?.(synced);
         setRuns((prev) => {
           const exists = prev.some((r) => r.id === snap.run.id);
           return exists
@@ -357,6 +404,11 @@ export function MultiAgentControlRoom({
       onTerminal: (snap) => {
         setSnapshot(snap);
         setNowMs(Date.now());
+        const projName = snap.run.projectId
+          ? projectNameByIdRef.current[snap.run.projectId] ?? null
+          : null;
+        const synced = upsertTeamRunHistory(snap, projName);
+        onTeamHistoryChangeRef.current?.(synced);
         if (snap.run.finalSummary) {
           setActiveTab('summary');
         }
@@ -505,6 +557,8 @@ export function MultiAgentControlRoom({
     setErrorBanner(null);
     try {
       await clientRef.current!.deleteRun(activeRunId);
+      const synced = deleteTeamRunHistory(activeRunId);
+      onTeamHistoryChangeRef.current?.(synced);
       setRuns((prev) => {
         const next = prev.filter((r) => r.id !== activeRunId);
         setActiveRunId(next[0]?.id ?? null);
@@ -788,6 +842,22 @@ export function MultiAgentControlRoom({
                   className="inline-flex items-center gap-1 rounded-lg border border-error/45 bg-surface px-2.5 py-1 text-[11px] font-semibold text-error hover:bg-error-container/40 disabled:opacity-50"
                 >
                   <Square className="h-3 w-3" /> Cancel
+                </button>
+              )}
+              {onAskChatAboutRun && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAskChatAboutRun(
+                      `Give me a detailed summary and report of Team AI run ${activeRun.id} ("${activeRun.userRequest}"), including every agent's tasks, statuses, outputs, evidence, errors, and key recommendations.`,
+                    )
+                  }
+                  aria-label="Ask Chat AI about this team run"
+                  title="Summarize this Team run in Chat AI"
+                  className="inline-flex items-center gap-1 rounded-lg border border-primary/45 bg-primary-container/30 px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-primary-container/55"
+                >
+                  <MessageSquare className="h-3 w-3" />
+                  <span className="hidden sm:inline">Ask Chat</span>
                 </button>
               )}
               <button

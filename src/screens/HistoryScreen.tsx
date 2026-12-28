@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { History, MessageSquare, Sparkles, Terminal, Trash2 } from 'lucide-react';
+import { History, MessageSquare, Sparkles, Terminal, Trash2, Users } from 'lucide-react';
 import type { AnalysisJobRecord, SessionType } from '../core/models';
 import { formatTimestamp } from '../core/format';
 import {
@@ -8,6 +8,11 @@ import {
   loadAiChatSessions,
   type AiChatSession,
 } from '../features/ai/aiChatHistoryStore';
+import {
+  deleteTeamRunHistory,
+  loadTeamRunHistory,
+  type TeamRunHistoryEntry,
+} from '../features/ai/multiAgent/teamHistoryStore';
 import { useAppState } from '../state/AppStateContext';
 import {
   EmptyState,
@@ -16,7 +21,7 @@ import {
   StatusChip,
 } from '../components/WorkstationUI';
 
-type HistoryFilter = SessionType | 'AI_CHATS' | null;
+type HistoryFilter = SessionType | 'AI_CHATS' | 'TEAM_RUNS' | null;
 
 export function HistoryScreen() {
   const { jobs, projects, navigate } = useAppState();
@@ -24,9 +29,10 @@ export function HistoryScreen() {
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
   const [inspected, setInspected] = useState<AnalysisJobRecord | null>(null);
   const [aiChats, setAiChats] = useState<AiChatSession[]>(() => loadAiChatSessions());
+  const [teamRuns, setTeamRuns] = useState<TeamRunHistoryEntry[]>(() => loadTeamRunHistory());
 
   const filteredJobs = useMemo(() => {
-    if (typeFilter === 'AI_CHATS') return [];
+    if (typeFilter === 'AI_CHATS' || typeFilter === 'TEAM_RUNS') return [];
     return jobs.filter((j) => {
       if (typeFilter && j.sessionType !== typeFilter) return false;
       if (projectFilter && j.projectId !== projectFilter) return false;
@@ -39,8 +45,32 @@ export function HistoryScreen() {
     return aiChats.filter((c) => (projectFilter ? c.projectId === projectFilter : true));
   }, [aiChats, typeFilter, projectFilter]);
 
+  const filteredTeamRuns = useMemo(() => {
+    if (typeFilter !== null && typeFilter !== 'TEAM_RUNS') return [];
+    return teamRuns.filter((r) => (projectFilter ? r.projectId === projectFilter : true));
+  }, [teamRuns, typeFilter, projectFilter]);
+
   const handleDeleteChat = (sessionId: string) => {
     setAiChats(deleteAiChatSession(sessionId));
+  };
+
+  const handleDeleteTeamRun = (runId: string) => {
+    setTeamRuns(deleteTeamRunHistory(runId));
+  };
+
+  const teamStatusTone = (status: TeamRunHistoryEntry['status']) => {
+    switch (status) {
+      case 'COMPLETED':
+        return { label: 'Completed', tone: 'ready' as const };
+      case 'PARTIAL':
+        return { label: 'Partial', tone: 'caution' as const };
+      case 'FAILED':
+        return { label: 'Failed', tone: 'error' as const };
+      case 'CANCELLED':
+        return { label: 'Cancelled', tone: 'caution' as const };
+      default:
+        return { label: status.replace(/_/g, ' '), tone: 'info' as const };
+    }
   };
 
   const stateTone = (kind: AnalysisJobRecord['stateKind']) => {
@@ -58,14 +88,15 @@ export function HistoryScreen() {
     }
   };
 
-  const hasAnyItems = filteredJobs.length > 0 || filteredChats.length > 0;
+  const hasAnyItems =
+    filteredJobs.length > 0 || filteredChats.length > 0 || filteredTeamRuns.length > 0;
 
   return (
     <div className="w-full max-w-[960px] mx-auto px-4 py-3.5 flex flex-col gap-3 pb-8">
       <div>
         <h1 className="font-display text-2xl font-bold text-ink-primary">History</h1>
         <p className="text-sm text-ink-secondary">
-          Recorded AI agent chats, static analysis, and runtime sessions stored locally.
+          Separate records for AI chats, Team AI runs, static analysis, and runtime sessions.
         </p>
       </div>
 
@@ -75,6 +106,11 @@ export function HistoryScreen() {
           selected={typeFilter === 'AI_CHATS'}
           onClick={() => setTypeFilter('AI_CHATS')}
           label={`AI Chats${aiChats.length > 0 ? ` (${aiChats.length})` : ''}`}
+        />
+        <FilterChip
+          selected={typeFilter === 'TEAM_RUNS'}
+          onClick={() => setTypeFilter('TEAM_RUNS')}
+          label={`Team Runs${teamRuns.length > 0 ? ` (${teamRuns.length})` : ''}`}
         />
         <FilterChip
           selected={typeFilter === 'STATIC_ANALYSIS'}
@@ -120,15 +156,31 @@ export function HistoryScreen() {
           <EmptyState
             icon={<MessageSquare className="h-7 w-7" />}
             title="No Saved AI Chats"
-            body="Every conversation in the AI tab is saved locally here automatically so you can open and continue it anytime."
+            body="Every conversation in Chat mode is saved separately here so you can reopen and continue it anytime."
             action={
               <button
                 type="button"
-                onClick={() => navigate({ name: 'ai' })}
+                onClick={() => navigate({ name: 'ai', mode: 'chat' })}
                 className="inline-flex items-center gap-2 rounded-xl bg-primary text-on-primary px-4 py-2 text-xs font-semibold hover:opacity-90"
               >
                 <Sparkles className="h-4 w-4" />
-                Open AI Agent
+                Open AI Chat
+              </button>
+            }
+          />
+        ) : typeFilter === 'TEAM_RUNS' ? (
+          <EmptyState
+            icon={<Users className="h-7 w-7" />}
+            title="No Team AI Runs Yet"
+            body="Multi-agent runs launched in Team mode are saved separately here with each agent's tasks, durations, and reports."
+            action={
+              <button
+                type="button"
+                onClick={() => navigate({ name: 'ai', mode: 'team' })}
+                className="inline-flex items-center gap-2 rounded-xl bg-primary text-on-primary px-4 py-2 text-xs font-semibold hover:opacity-90"
+              >
+                <Users className="h-4 w-4" />
+                Open Team AI
               </button>
             }
           />
@@ -136,11 +188,76 @@ export function HistoryScreen() {
           <EmptyState
             icon={<History className="h-7 w-7" />}
             title="No Recorded Sessions"
-            body="AI chats, imports, extractions, decompilations, and self-test runtime sessions are recorded automatically. No fake history entries are generated."
+            body="AI chats, Team AI runs, imports, extractions, decompilations, and self-test runtime sessions are recorded automatically. No fake history entries are generated."
           />
         )
       ) : (
         <div className="flex flex-col gap-2.5">
+          {filteredTeamRuns.map((run) => {
+            const st = teamStatusTone(run.status);
+            const updatedMs = Date.parse(run.updatedAt || run.createdAt) || run.cachedAtEpochMs;
+            return (
+              <div
+                key={`team-${run.runId}`}
+                className="rounded-xl border border-outline-variant bg-surface-low hover:border-primary/45 p-3.5 flex items-start justify-between gap-2 transition-colors"
+              >
+                <button
+                  type="button"
+                  onClick={() => navigate({ name: 'ai', mode: 'team', teamRunId: run.runId })}
+                  className="flex-1 min-w-0 text-left flex flex-col gap-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Users className="h-3.5 w-3.5 text-primary shrink-0" />
+                      <span className="text-sm font-semibold text-ink-primary truncate">
+                        {run.userRequest}
+                      </span>
+                    </div>
+                    <StatusChip label={st.label} tone={st.tone} dot />
+                  </div>
+                  <div className="text-[11px] font-mono-code flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                    <span className="text-primary whitespace-nowrap">Team Run</span>
+                    {run.projectName && (
+                      <span className="text-primary whitespace-nowrap truncate max-w-[160px]">
+                        {run.projectName}
+                      </span>
+                    )}
+                    <span className="text-ink-secondary whitespace-nowrap">
+                      {run.assignedAgentsCount > 0
+                        ? `${run.assignedAgentsCount} ${run.assignedAgentsCount === 1 ? 'agent' : 'agents'}`
+                        : run.agentMode}
+                    </span>
+                    {run.totalTasks > 0 && (
+                      <span className="text-ink-secondary whitespace-nowrap">
+                        {run.completedTasks}/{run.totalTasks} tasks
+                      </span>
+                    )}
+                    <span className="text-ink-secondary whitespace-nowrap">
+                      {run.formattedTotalActive}
+                    </span>
+                  </div>
+                  {run.agents.length > 0 && (
+                    <div className="text-[11px] text-ink-secondary line-clamp-1">
+                      {run.agents.map((a) => `${a.displayName} (${a.verdictLabel})`).join(' · ')}
+                    </div>
+                  )}
+                  <div className="text-xs text-ink-secondary">
+                    Updated {formatTimestamp(updatedMs)} · Tap to open in Team mode
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteTeamRun(run.runId)}
+                  aria-label="Delete saved team run"
+                  title="Delete team run"
+                  className="h-8 w-8 rounded-lg flex items-center justify-center text-ink-secondary hover:text-error hover:bg-error-container/40 shrink-0"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            );
+          })}
+
           {filteredChats.map((chat) => {
             const toolCount = countSessionToolCalls(chat);
             return (
@@ -150,7 +267,7 @@ export function HistoryScreen() {
               >
                 <button
                   type="button"
-                  onClick={() => navigate({ name: 'ai', sessionId: chat.id })}
+                  onClick={() => navigate({ name: 'ai', mode: 'chat', sessionId: chat.id })}
                   className="flex-1 min-w-0 text-left flex flex-col gap-1"
                 >
                   <div className="flex items-center gap-2">

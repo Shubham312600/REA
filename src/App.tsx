@@ -92,7 +92,13 @@ function renderRoute(route: AppRoute) {
     case 'history':
       return <HistoryScreen />;
     case 'ai':
-      return <AiScreen initialSessionId={route.sessionId} />;
+      return (
+        <AiScreen
+          initialSessionId={route.sessionId}
+          initialMode={route.mode}
+          initialTeamRunId={route.teamRunId}
+        />
+      );
     case 'settings':
       return <SettingsScreen />;
     case 'diagnostics':

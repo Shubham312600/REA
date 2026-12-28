@@ -70,6 +70,15 @@ import {
   type GitHubExportOptions,
 } from '../github/githubExportBuilder';
 import { collectGitHubExportExtras } from '../github/githubExportExtras';
+import {
+  buildTeamRunHistoryEntry,
+  loadTeamRunHistory,
+  upsertTeamRunHistory,
+  upsertTeamRunHistoryStubs,
+  type TeamRunHistoryEntry,
+} from './multiAgent/teamHistoryStore';
+import type { MultiAgentRunSnapshot } from './multiAgent/multiAgentClient';
+import type { RunRecord } from './multiAgent/types';
 import { REA_EDITABLE_FORMATS, redactPotentialSecrets, truncateToolText } from './reaAgentTools';
 
 export interface ReaToolExecutionContext {
@@ -89,6 +98,11 @@ export interface ReaToolExecutionContext {
   showSnackbar: (message: string) => void;
   onToolProgress?: (statusText: string) => void;
   signal?: AbortSignal;
+  /** Optional live Multi-Agent Team backend hooks so Chat AI can fetch fresh server runs/reports. */
+  teamRunProvider?: {
+    listRuns?: () => Promise<RunRecord[]>;
+    getRunSnapshot?: (runId: string) => Promise<MultiAgentRunSnapshot | null>;
+  };
 }
 
 export interface ReaToolExecutionResult {
@@ -2178,6 +2192,199 @@ export async function executeReaTool(
             skippedFiles: combinedSkipped.slice(0, 100),
             totalSkippedCount: combinedSkipped.length,
             checklistMarkdown,
+          },
+        };
+      }
+
+      case 'list_team_runs': {
+        const filterProjectId = asString(args.projectId).trim() || null;
+        const filterStatus = asString(args.status).trim().toUpperCase() || null;
+        const limit = asInt(args.limit, 15, 1, 30);
+
+        const projectNameById: Record<string, string> = {};
+        for (const p of ctx.projects) {
+          projectNameById[p.id] = p.name;
+        }
+
+        let liveSynced = false;
+        if (ctx.teamRunProvider?.listRuns) {
+          try {
+            const remoteRuns = await ctx.teamRunProvider.listRuns();
+            if (Array.isArray(remoteRuns) && remoteRuns.length > 0) {
+              upsertTeamRunHistoryStubs(remoteRuns, projectNameById);
+              liveSynced = true;
+            }
+          } catch {
+            // Fall back cleanly to local Team history cache when offline or signed out
+          }
+        }
+
+        let entries: TeamRunHistoryEntry[] = loadTeamRunHistory();
+        if (filterProjectId) {
+          entries = entries.filter((e) => e.projectId === filterProjectId);
+        }
+        if (filterStatus) {
+          entries = entries.filter((e) => e.status.toUpperCase() === filterStatus);
+        }
+        const sliced = entries.slice(0, limit);
+
+        return {
+          ok: true,
+          summary:
+            sliced.length === 0
+              ? 'No Team AI runs found in Team history.'
+              : `Found ${sliced.length} Team AI run(s)${liveSynced ? ' (synced with live server)' : ' (local Team history cache)'}.`,
+          data: {
+            source: liveSynced ? 'live_and_local_cache' : 'local_team_history_cache',
+            totalMatching: entries.length,
+            runs: sliced.map((r) => ({
+              runId: r.runId,
+              projectId: r.projectId,
+              projectName: r.projectName,
+              userRequest: r.userRequest,
+              agentMode: r.agentMode,
+              status: r.status,
+              overallVerdict: r.overallVerdict,
+              overallLabel: r.overallLabel,
+              assignedAgentsCount: r.assignedAgentsCount,
+              totalTasks: r.totalTasks,
+              completedTasks: r.completedTasks,
+              failedTasks: r.failedTasks,
+              totalEvidenceCount: r.totalEvidenceCount,
+              formattedTotalActive: r.formattedTotalActive,
+              formattedTotalElapsed: r.formattedTotalElapsed,
+              hasFullReport: r.hasFullReport,
+              agents: r.agents.map((a) => ({
+                agentId: a.agentId,
+                displayName: a.displayName,
+                verdict: a.verdict,
+                verdictLabel: a.verdictLabel,
+                taskCount: a.taskCount,
+                completedCount: a.completedCount,
+                failedCount: a.failedCount,
+                formattedDuration: a.formattedDuration,
+                taskTitles: a.tasks.map((t) => t.title),
+              })),
+              finalSummary: r.finalSummary,
+              createdAt: r.createdAt,
+              updatedAt: r.updatedAt,
+              completedAt: r.completedAt,
+            })),
+          },
+        };
+      }
+
+      case 'get_team_run_report': {
+        const requestedRunId = asString(args.runId).trim() || null;
+        const filterProjectId = asString(args.projectId).trim() || null;
+        const includeMarkdown = args.includeMarkdown !== false;
+
+        const projectNameById: Record<string, string> = {};
+        for (const p of ctx.projects) {
+          projectNameById[p.id] = p.name;
+        }
+
+        // Refresh list metadata from live backend when available so the newest run is found
+        if (!requestedRunId && ctx.teamRunProvider?.listRuns) {
+          try {
+            const remoteRuns = await ctx.teamRunProvider.listRuns();
+            if (Array.isArray(remoteRuns) && remoteRuns.length > 0) {
+              upsertTeamRunHistoryStubs(remoteRuns, projectNameById);
+            }
+          } catch {
+            // Use local cache if server unreachable or signed out
+          }
+        }
+
+        const cachedRuns = loadTeamRunHistory();
+        let targetEntry: TeamRunHistoryEntry | null = null;
+        if (requestedRunId) {
+          targetEntry = cachedRuns.find((e) => e.runId === requestedRunId) ?? null;
+        } else if (filterProjectId) {
+          targetEntry = cachedRuns.find((e) => e.projectId === filterProjectId) ?? null;
+        } else if (ctx.selectedProjectId) {
+          targetEntry =
+            cachedRuns.find((e) => e.projectId === ctx.selectedProjectId) ??
+            cachedRuns[0] ??
+            null;
+        } else {
+          targetEntry = cachedRuns[0] ?? null;
+        }
+
+        const targetRunId = requestedRunId ?? targetEntry?.runId ?? null;
+        if (!targetRunId) {
+          return {
+            ok: false,
+            summary: 'No Team AI runs found in Team history yet.',
+            data: {
+              error: 'No Team AI runs have been recorded yet. Switch to Team mode and launch a run first.',
+            },
+          };
+        }
+
+        // Try fetching the live snapshot when available so task outputs/evidence are up to the second
+        let liveFetched = false;
+        if (ctx.teamRunProvider?.getRunSnapshot) {
+          try {
+            const snap = await ctx.teamRunProvider.getRunSnapshot(targetRunId);
+            if (snap) {
+              const pName = snap.run.projectId ? projectNameById[snap.run.projectId] ?? null : null;
+              upsertTeamRunHistory(snap, pName);
+              targetEntry = buildTeamRunHistoryEntry(snap, pName);
+              liveFetched = true;
+            }
+          } catch {
+            // Fall back cleanly to cached report
+          }
+        }
+
+        if (!targetEntry) {
+          return {
+            ok: false,
+            summary: `Team AI run "${targetRunId}" was not found.`,
+            data: {
+              error: `Run "${targetRunId}" does not exist in local Team history or could not be fetched from the server.`,
+            },
+          };
+        }
+
+        const mdInfo =
+          includeMarkdown && targetEntry.reportMarkdown
+            ? truncateToolText(targetEntry.reportMarkdown, 10000)
+            : null;
+
+        return {
+          ok: true,
+          summary: `Loaded Team AI report for "${targetEntry.userRequest.slice(0, 72)}" (${targetEntry.status}, ${targetEntry.completedTasks}/${targetEntry.totalTasks} tasks, ${targetEntry.agents.length} agent(s)${liveFetched ? ', live' : ', cached'}).`,
+          data: {
+            source: liveFetched ? 'live_server' : 'local_team_history_cache',
+            hasFullReport: targetEntry.hasFullReport,
+            run: {
+              runId: targetEntry.runId,
+              projectId: targetEntry.projectId,
+              projectName: targetEntry.projectName,
+              userRequest: targetEntry.userRequest,
+              agentMode: targetEntry.agentMode,
+              status: targetEntry.status,
+              overallVerdict: targetEntry.overallVerdict,
+              overallLabel: targetEntry.overallLabel,
+              assignedAgentsCount: targetEntry.assignedAgentsCount,
+              succeededAgentsCount: targetEntry.succeededAgentsCount,
+              failedAgentsCount: targetEntry.failedAgentsCount,
+              totalTasks: targetEntry.totalTasks,
+              completedTasks: targetEntry.completedTasks,
+              failedTasks: targetEntry.failedTasks,
+              totalEvidenceCount: targetEntry.totalEvidenceCount,
+              formattedTotalActive: targetEntry.formattedTotalActive,
+              formattedTotalElapsed: targetEntry.formattedTotalElapsed,
+              finalSummary: targetEntry.finalSummary,
+              createdAt: targetEntry.createdAt,
+              updatedAt: targetEntry.updatedAt,
+              completedAt: targetEntry.completedAt,
+            },
+            agents: targetEntry.agents,
+            reportMarkdown: mdInfo?.text ?? null,
+            reportTruncated: mdInfo?.truncated ?? false,
           },
         };
       }

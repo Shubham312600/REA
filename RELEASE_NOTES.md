@@ -1,3 +1,20 @@
+# REA v2.0.58 — Separate Chat & Team History + Full Team Awareness
+
+- **App version:** `2.0.58`
+- **Version code:** `160`
+- **Release tag:** `v2.0.58`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, and physical Android 12–16 hardware testing remain pending)
+
+## Features
+
+- Separated **Chat History** (`apkinspector.ai_sessions.v1`) and **Team Run History** (`apkinspector.team_runs_history.v1`) with dedicated header History drawer badges, search, delete, and clear controls that never affect each other.
+- Added a dedicated **Team Runs** filter chip on the **History** screen with direct deep-opening into Team mode and separate deletion.
+- Gave **Chat AI** full awareness of **Team AI** runs, agent verdicts, tasks, outputs, evidence, errors, and reports via automatic concise Team memory context plus two new read-only tools (`list_team_runs` and `get_team_run_report`) with live server sync and local Team cache fallback.
+- Added one-tap **Ask Chat** handoff actions inside the Team Run History drawer and the active Team Run Controls Bar.
+
+---
+
 # REA v2.0.57 — Lead AI Detailed Team Report & Follow-Up Chat
 
 - **App version:** `2.0.57`

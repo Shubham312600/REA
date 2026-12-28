@@ -48,6 +48,8 @@ export const REA_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   { name: 'discover_preview_screens_and_ir', category: 'analysis', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Inspect reconstructed layout IR screens.' },
   { name: 'get_diagnostics_and_logs', category: 'diagnostics', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Read redacted diagnostics and workstation logs.' },
   { name: 'navigate_app_screen', category: 'navigation', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Suggest or open a workstation screen.' },
+  { name: 'list_team_runs', category: 'diagnostics', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'List separate Team AI runs with agent verdicts, task counts, and timings.' },
+  { name: 'get_team_run_report', category: 'diagnostics', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Load full Team AI run report with every agent task output, evidence, and errors.' },
 
   // Server-Side Git Proxy Tools (9)
   { name: 'git_get_status', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: true, alwaysRequiresApproval: false, summary: 'Read connected Git provider and cloned workspace status.' },
@@ -131,6 +133,8 @@ export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
     readOnlyByDefault: true,
     allowedToolNames: [
       ...READ_ONLY_APK_TOOLS,
+      'list_team_runs',
+      'get_team_run_report',
       'select_project',
       'run_artifact_extraction',
       'run_decompilation',

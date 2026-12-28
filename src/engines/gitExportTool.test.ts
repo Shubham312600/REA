@@ -21,10 +21,10 @@ function createStubContext(): ReaToolExecutionContext {
 }
 
 describe('Batch 3: AI git_export_project_to_repo tool & checklist formatting', () => {
-  it('registers git_export_project_to_repo as the 40th tool and updates system instructions', () => {
+  it('registers git_export_project_to_repo alongside live REA tools and updates system instructions', () => {
     const names = new Set(REA_AGENT_TOOL_DECLARATIONS.map((t) => t.name));
     assert.ok(names.has('git_export_project_to_repo'));
-    assert.equal(REA_AGENT_TOOL_DECLARATIONS.length, 40);
+    assert.equal(REA_AGENT_TOOL_DECLARATIONS.length, 42);
 
     assert.match(REA_AI_SYSTEM_INSTRUCTION, /git_export_project_to_repo/);
     assert.match(REA_AI_SYSTEM_INSTRUCTION, /checklistMarkdown/);

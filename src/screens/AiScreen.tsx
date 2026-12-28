@@ -76,6 +76,18 @@ import {
   splitLongTextIntoChunks,
 } from '../features/ai/reaAgentMemory';
 import {
+  MultiAgentApiClient,
+  buildTeamHistoryMemoryContext,
+  clearTeamRunHistory,
+  deleteTeamRunHistory,
+  formatRunStatusLabel,
+  getRunStatusTone,
+  loadTeamRunHistory,
+  type StatusTone,
+  type TeamRunHistoryEntry,
+} from '../features/ai/multiAgent';
+import { getFirebaseIdTokenOrNull } from '../lib/firebase';
+import {
   decideChatAutoScroll,
   isNearBottom,
   type ChatScrollReason,
@@ -213,7 +225,30 @@ function ToolCallCard({
   );
 }
 
-export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {}) {
+function teamToneClass(tone: StatusTone): string {
+  switch (tone) {
+    case 'ready':
+      return 'border-ready/45 bg-ready-container/40 text-ink-primary';
+    case 'active':
+      return 'border-primary/45 bg-primary-container/35 text-ink-primary';
+    case 'caution':
+      return 'border-caution/50 bg-caution-container/50 text-ink-primary';
+    case 'error':
+      return 'border-error/45 bg-error-container/40 text-ink-primary';
+    default:
+      return 'border-outline-variant bg-surface text-ink-secondary';
+  }
+}
+
+export function AiScreen({
+  initialSessionId,
+  initialMode,
+  initialTeamRunId,
+}: {
+  initialSessionId?: string;
+  initialMode?: 'chat' | 'team';
+  initialTeamRunId?: string;
+} = {}) {
   const {
     projects,
     selectedProjectId,
@@ -269,7 +304,9 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     () => initialSession?.thinkingLevel ?? 'medium',
   );
   const [requireEditApproval, setRequireEditApproval] = useState(true);
-  const [viewMode, setViewMode] = useState<'chat' | 'team'>('chat');
+  const [viewMode, setViewMode] = useState<'chat' | 'team'>(
+    () => (initialMode === 'team' || initialTeamRunId ? 'team' : 'chat'),
+  );
   const [isRunning, setIsRunning] = useState(false);
   const [health, setHealth] = useState<AiHealthStatus | null>(null);
   const [pendingApproval, setPendingApproval] = useState<PendingEditApproval | null>(null);
@@ -280,6 +317,34 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  // Separate Team AI Run History state (never mixed with Chat history)
+  const [teamRuns, setTeamRuns] = useState<TeamRunHistoryEntry[]>(() => loadTeamRunHistory());
+  const [teamHistoryOpen, setTeamHistoryOpen] = useState(false);
+  const [teamHistoryQuery, setTeamHistoryQuery] = useState('');
+  const [confirmClearTeamHistory, setConfirmClearTeamHistory] = useState(false);
+  const [requestedTeamRun, setRequestedTeamRun] = useState<{ id: string; nonce: number } | null>(
+    () => (initialTeamRunId ? { id: initialTeamRunId, nonce: 1 } : null),
+  );
+  const [newTeamRunNonce, setNewTeamRunNonce] = useState(0);
+  const teamClientRef = useRef<MultiAgentApiClient | null>(null);
+  if (!teamClientRef.current) {
+    teamClientRef.current = new MultiAgentApiClient({
+      getAuthToken: () => getFirebaseIdTokenOrNull(),
+    });
+  }
+  const teamRunProvider = useMemo(
+    () => ({
+      listRuns: async () => {
+        const res = await teamClientRef.current!.listRuns(20);
+        return res.runs;
+      },
+      getRunSnapshot: async (runId: string) => {
+        return await teamClientRef.current!.getRunSnapshot(runId);
+      },
+    }),
+    [],
+  );
 
   const [serverConfigOpen, setServerConfigOpen] = useState(false);
   const [backendUrlInput, setBackendUrlInput] = useState(() => getEffectiveAiBackendUrl() ?? '');
@@ -378,6 +443,38 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     () => filterAiChatSessions(sessions, historyQuery),
     [sessions, historyQuery],
   );
+
+  const filteredTeamRuns = useMemo(() => {
+    const q = teamHistoryQuery.trim().toLowerCase();
+    if (!q) return teamRuns;
+    return teamRuns.filter((run) => {
+      if (run.userRequest.toLowerCase().includes(q)) return true;
+      if (run.projectName?.toLowerCase().includes(q)) return true;
+      if (run.status.toLowerCase().includes(q)) return true;
+      if (run.finalSummary?.toLowerCase().includes(q)) return true;
+      return run.agents.some(
+        (a) =>
+          a.displayName.toLowerCase().includes(q) ||
+          a.tasks.some((t) => t.title.toLowerCase().includes(q)),
+      );
+    });
+  }, [teamRuns, teamHistoryQuery]);
+
+  // Honor route changes targeting Team mode or a specific Team run (e.g., from HistoryScreen)
+  useEffect(() => {
+    if (initialMode === 'team' || initialTeamRunId) {
+      setViewMode('team');
+    } else if (initialMode === 'chat') {
+      setViewMode('chat');
+    }
+    if (initialTeamRunId) {
+      setTeamRuns(loadTeamRunHistory());
+      setRequestedTeamRun((prev) => ({
+        id: initialTeamRunId,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+    }
+  }, [initialMode, initialTeamRunId]);
 
   // Tick a 1s countdown while a paused message is in its retry cooldown or auto-resume window
   useEffect(() => {
@@ -588,6 +685,15 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     [sessions, activeSessionId, selectedProjectId, selectedProject?.name],
   );
 
+  const teamMemory = useMemo(
+    () =>
+      buildTeamHistoryMemoryContext({
+        entries: teamRuns,
+        activeProjectId: selectedProjectId,
+      }),
+    [teamRuns, selectedProjectId],
+  );
+
   const activeProjectContext = useMemo(() => {
     const baseLines = !selectedProject
       ? [`Selected project: none. Total imported projects: ${projects.length}.`]
@@ -604,8 +710,11 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     if (crossChatMemory.contextText) {
       baseLines.push('', crossChatMemory.contextText);
     }
+    if (teamMemory.contextText) {
+      baseLines.push('', teamMemory.contextText);
+    }
     return baseLines.join('\n');
-  }, [projects.length, selectedProject, crossChatMemory.contextText]);
+  }, [projects.length, selectedProject, crossChatMemory.contextText, teamMemory.contextText]);
 
   const handleResetChat = () => {
     cancelAutoResume();
@@ -692,6 +801,43 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
     showSnackbar('All saved AI chats cleared.');
   };
 
+  const handleOpenTeamRun = (runId: string) => {
+    setViewMode('team');
+    setRequestedTeamRun((prev) => ({ id: runId, nonce: (prev?.nonce ?? 0) + 1 }));
+    setTeamHistoryOpen(false);
+    setConfirmClearTeamHistory(false);
+  };
+
+  const handleStartNewTeamRun = () => {
+    setViewMode('team');
+    setNewTeamRunNonce((n) => n + 1);
+    setTeamHistoryOpen(false);
+    setConfirmClearTeamHistory(false);
+  };
+
+  const handleDeleteTeamRun = (runId: string) => {
+    setTeamRuns(deleteTeamRunHistory(runId));
+    void teamClientRef.current?.deleteRun(runId).catch(() => {
+      // Best-effort remote deletion when signed in; local Team history entry is already removed
+    });
+  };
+
+  const handleClearTeamHistory = () => {
+    clearTeamRunHistory();
+    setTeamRuns([]);
+    setConfirmClearTeamHistory(false);
+    showSnackbar('Local Team AI history cleared. Chat history is untouched.');
+  };
+
+  const handleAskChatAboutTeamRun = (prompt: string) => {
+    setTeamHistoryOpen(false);
+    setConfirmClearTeamHistory(false);
+    setViewMode('chat');
+    setTimeout(() => {
+      void sendMessage(prompt);
+    }, 30);
+  };
+
   const handleStop = () => {
     cancelAutoResume();
     abortRef.current?.abort();
@@ -755,6 +901,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
           recordActivity,
           appendLog,
           showSnackbar,
+          teamRunProvider,
         },
         onProgress: (update) => {
           setMessages((prev) =>
@@ -908,6 +1055,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
         ),
       );
     } finally {
+      setTeamRuns(loadTeamRunHistory());
       setPendingApproval(null);
       setIsRunning(false);
       abortRef.current = null;
@@ -1096,26 +1244,47 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
           >
             <Server className="h-4.5 w-4.5" />
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSessions(loadAiChatSessions());
-              setConfirmClearAll(false);
-              setEditingSessionId(null);
-              setHistoryOpen(true);
-            }}
-            aria-label="Chat history"
-            title="Chat history"
-            className="h-9 px-2 rounded-xl flex items-center gap-1 text-ink-secondary hover:text-ink-primary hover:bg-surface-container transition-colors"
-          >
-            <History className="h-4.5 w-4.5" />
-            {sessions.length > 0 && (
-              <span className="font-mono-code text-[10px] tabular-nums">
-                {sessions.length}
-              </span>
-            )}
-          </button>
-          {messages.length > 0 && (
+          {viewMode === 'team' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setTeamRuns(loadTeamRunHistory());
+                setConfirmClearTeamHistory(false);
+                setTeamHistoryOpen(true);
+              }}
+              aria-label="Team history"
+              title="Team run history"
+              className="h-9 px-2 rounded-xl flex items-center gap-1 text-ink-secondary hover:text-ink-primary hover:bg-surface-container transition-colors"
+            >
+              <History className="h-4.5 w-4.5" />
+              {teamRuns.length > 0 && (
+                <span className="font-mono-code text-[10px] tabular-nums">
+                  {teamRuns.length}
+                </span>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setSessions(loadAiChatSessions());
+                setConfirmClearAll(false);
+                setEditingSessionId(null);
+                setHistoryOpen(true);
+              }}
+              aria-label="Chat history"
+              title="Chat history"
+              className="h-9 px-2 rounded-xl flex items-center gap-1 text-ink-secondary hover:text-ink-primary hover:bg-surface-container transition-colors"
+            >
+              <History className="h-4.5 w-4.5" />
+              {sessions.length > 0 && (
+                <span className="font-mono-code text-[10px] tabular-nums">
+                  {sessions.length}
+                </span>
+              )}
+            </button>
+          )}
+          {viewMode === 'chat' && messages.length > 0 && (
             <button
               type="button"
               onClick={handleResetChat}
@@ -1297,6 +1466,10 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
           thinkingLevel={thinkingLevel}
           onShowSnackbar={showSnackbar}
           backendConfigVersion={backendConfigVersion}
+          onTeamHistoryChange={setTeamRuns}
+          requestedRunId={requestedTeamRun}
+          newRunNonce={newTeamRunNonce}
+          onAskChatAboutRun={handleAskChatAboutTeamRun}
           onOpenServerConfig={() => {
             setBackendUrlInput(getEffectiveAiBackendUrl() ?? '');
             setServerConfigOpen(true);
@@ -1316,6 +1489,7 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
             recordActivity,
             appendLog,
             showSnackbar,
+            teamRunProvider,
           }}
         />
       ) : (
@@ -1395,17 +1569,39 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
               </p>
             </div>
 
-            {crossChatMemory.sessionCount > 0 && (
-              <div className="inline-flex items-center gap-1.5 rounded-lg border border-outline-variant bg-surface-low px-2.5 py-1 text-[11px] text-ink-secondary">
-                <History className="h-3.5 w-3.5 text-primary shrink-0" />
-                <span>
-                  Cross-chat memory active: remembers{' '}
-                  <strong className="text-ink-primary">{crossChatMemory.sessionCount}</strong>{' '}
-                  previous {crossChatMemory.sessionCount === 1 ? 'chat' : 'chats'}
-                  {crossChatMemory.editCount > 0
-                    ? ` & ${crossChatMemory.editCount} ${crossChatMemory.editCount === 1 ? 'edit' : 'edits'}`
-                    : ''}
-                </span>
+            {(crossChatMemory.sessionCount > 0 || teamMemory.runCount > 0) && (
+              <div className="flex flex-wrap items-center justify-center gap-1.5 px-2">
+                {crossChatMemory.sessionCount > 0 && (
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-outline-variant bg-surface-low px-2.5 py-1 text-[11px] text-ink-secondary">
+                    <History className="h-3.5 w-3.5 text-primary shrink-0" />
+                    <span>
+                      Cross-chat memory:{' '}
+                      <strong className="text-ink-primary">{crossChatMemory.sessionCount}</strong>{' '}
+                      {crossChatMemory.sessionCount === 1 ? 'chat' : 'chats'}
+                      {crossChatMemory.editCount > 0
+                        ? ` & ${crossChatMemory.editCount} ${crossChatMemory.editCount === 1 ? 'edit' : 'edits'}`
+                        : ''}
+                    </span>
+                  </div>
+                )}
+                {teamMemory.runCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void sendMessage(
+                        'Give me a complete summary and report of the most recent Team AI run, including every agent’s tasks, statuses, outputs, evidence, and any errors.',
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary-container/25 px-2.5 py-1 text-[11px] text-ink-primary hover:bg-primary-container/45 transition-colors"
+                  >
+                    <Users className="h-3.5 w-3.5 text-primary shrink-0" />
+                    <span>
+                      Team memory: <strong>{teamMemory.runCount}</strong>{' '}
+                      {teamMemory.runCount === 1 ? 'run' : 'runs'}
+                      {teamMemory.taskCount > 0 ? ` (${teamMemory.taskCount} tasks)` : ''} · Summarize latest
+                    </span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -1943,6 +2139,212 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Clear All Chat History
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Separate Team AI Run History Drawer */}
+      {teamHistoryOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/60"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Team AI run history"
+          onClick={() => setTeamHistoryOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm h-full bg-surface border-l border-outline-variant flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 px-4 py-3 border-b border-outline-variant flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Users className="h-4.5 w-4.5 text-primary shrink-0" />
+                <h2 className="font-display text-base font-bold text-ink-primary truncate">
+                  Team Run History ({teamRuns.length})
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTeamHistoryOpen(false)}
+                aria-label="Close team history"
+                className="h-8 w-8 rounded-lg flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-container"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="shrink-0 p-3 border-b border-outline-variant/60 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleStartNewTeamRun}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-primary text-on-primary px-3 py-2 text-xs font-semibold hover:opacity-90 transition-opacity"
+              >
+                <Plus className="h-4 w-4" />
+                New Team Run
+              </button>
+
+              <p className="text-[11px] text-ink-secondary leading-snug">
+                Separate from Chat history. Chat AI can read all saved Team runs, tasks, and reports automatically.
+              </p>
+
+              <label className="relative flex items-center">
+                <Search className="h-3.5 w-3.5 text-ink-secondary absolute left-2.5 pointer-events-none" />
+                <input
+                  type="text"
+                  value={teamHistoryQuery}
+                  onChange={(e) => setTeamHistoryQuery(e.target.value)}
+                  placeholder="Search team runs, agents, tasks…"
+                  aria-label="Search team runs"
+                  className="w-full rounded-lg border border-outline-variant bg-surface-low pl-8 pr-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                />
+              </label>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-2">
+              {filteredTeamRuns.length === 0 ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 px-4 py-8 text-ink-secondary">
+                  <Users className="h-7 w-7 opacity-60" />
+                  <div className="text-sm font-semibold text-ink-primary">
+                    {teamRuns.length === 0 ? 'No team runs yet' : 'No matching team runs'}
+                  </div>
+                  <p className="text-xs">
+                    {teamRuns.length === 0
+                      ? 'Multi-agent runs launched in Team mode are saved separately here with every agent’s tasks, durations, and reports.'
+                      : 'Try a different search keyword.'}
+                  </p>
+                </div>
+              ) : (
+                filteredTeamRuns.map((run) => {
+                  const tone = getRunStatusTone(run.status);
+                  const updatedMs =
+                    Date.parse(run.updatedAt || run.createdAt) || run.cachedAtEpochMs;
+                  return (
+                    <div
+                      key={run.runId}
+                      className="rounded-xl border border-outline-variant bg-surface-low hover:border-primary/40 p-2.5 flex flex-col gap-2 transition-colors"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 mb-1">
+                            <span
+                              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold shrink-0 ${teamToneClass(
+                                tone,
+                              )}`}
+                            >
+                              {formatRunStatusLabel(run.status)}
+                            </span>
+                            {run.projectName && (
+                              <span className="font-mono-code text-[10px] text-primary truncate">
+                                {run.projectName}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs font-semibold text-ink-primary line-clamp-2 leading-snug">
+                            {run.userRequest}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-ink-secondary">
+                            <span>
+                              {run.assignedAgentsCount > 0
+                                ? `${run.assignedAgentsCount} ${run.assignedAgentsCount === 1 ? 'agent' : 'agents'}`
+                                : run.agentMode}
+                            </span>
+                            {run.totalTasks > 0 && (
+                              <span>
+                                {run.completedTasks}/{run.totalTasks} tasks
+                              </span>
+                            )}
+                            {run.totalEvidenceCount > 0 && (
+                              <span>{run.totalEvidenceCount} evidence</span>
+                            )}
+                            <span className="font-mono-code tabular-nums">
+                              {run.formattedTotalActive}
+                            </span>
+                          </div>
+                          {run.agents.length > 0 && (
+                            <div className="mt-1 text-[10px] text-ink-secondary line-clamp-2">
+                              {run.agents
+                                .map((a) => `${a.displayName}: ${a.verdictLabel} (${a.formattedDuration})`)
+                                .join(' · ')}
+                            </div>
+                          )}
+                          <div className="mt-1 text-[10px] text-ink-secondary">
+                            {formatTimestamp(updatedMs)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTeamRun(run.runId)}
+                          aria-label={`Delete team run ${run.userRequest.slice(0, 28)}`}
+                          title="Delete team run"
+                          className="h-7 w-7 rounded-lg flex items-center justify-center text-ink-secondary hover:text-error hover:bg-error-container/40 shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 pt-1 border-t border-outline-variant/50">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenTeamRun(run.runId)}
+                          className="flex-1 rounded-lg border border-outline-variant bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink-primary hover:border-primary/50 hover:bg-surface-container transition-colors"
+                        >
+                          Open
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAskChatAboutTeamRun(
+                              `Give me a detailed summary and report of Team AI run ${run.runId} ("${run.userRequest}"), including every agent's tasks, statuses, outputs, evidence, errors, and key recommendations.`,
+                            )
+                          }
+                          className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-primary text-on-primary px-2.5 py-1 text-[11px] font-semibold hover:opacity-90 transition-opacity"
+                        >
+                          <MessageSquare className="h-3 w-3" />
+                          Ask Chat
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {teamRuns.length > 0 && (
+              <div className="shrink-0 p-3 border-t border-outline-variant/60">
+                {confirmClearTeamHistory ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-error font-medium">
+                      Clear {teamRuns.length} local team runs?
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearTeamHistory(false)}
+                        className="rounded-lg border border-outline-variant px-2.5 py-1 text-[11px] text-ink-primary hover:bg-surface-container"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearTeamHistory}
+                        className="rounded-lg bg-error text-on-error px-2.5 py-1 text-[11px] font-semibold hover:opacity-90"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearTeamHistory(true)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-outline-variant px-3 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-error hover:border-error/50 transition-colors"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Clear Local Team History
                   </button>
                 )}
               </div>
