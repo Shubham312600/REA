@@ -1,5 +1,15 @@
 import { redactPotentialSecrets } from '../src/features/ai/reaAgentTools.ts';
 import {
+  buildSafeTaskBranchName,
+  buildUnifiedDiff,
+  inspectPatchSafety,
+  planSafeRollback,
+  type PatchFileChange,
+  type PatchSafetyReport,
+  type RollbackPlan,
+  type RollbackSnapshotEntry,
+} from '../src/features/git/safeGitWorkflow.ts';
+import {
   isValidGithubBranch,
   isValidGithubOwner,
   isValidGithubRepo,
@@ -106,6 +116,8 @@ export interface ClonedRepoWorkspace {
   truncated: boolean;
   totalBytes: number;
   files: Map<string, ClonedFileEntry>;
+  baseSnapshot?: Map<string, { content: string; remoteSha: string }>;
+  baseBranch?: string;
   deletedPaths: Set<string>;
   expiresAt: number;
 }
@@ -1070,6 +1082,7 @@ export async function cloneRepository(params: {
   const now = new Date().toISOString();
   const fullName = `${params.owner}/${params.repo}`;
   const files = new Map<string, ClonedFileEntry>();
+  const baseSnapshot = new Map<string, { content: string; remoteSha: string }>();
   for (const [path, f] of snapshot.files.entries()) {
     files.set(path, {
       path,
@@ -1079,6 +1092,7 @@ export async function cloneRepository(params: {
       dirty: false,
       conflict: false,
     });
+    baseSnapshot.set(path, { content: f.content, remoteSha: f.remoteSha });
   }
   return {
     repoKey: makeRepoKey(params.provider, params.owner, params.repo, snapshot.branch),
@@ -1087,6 +1101,7 @@ export async function cloneRepository(params: {
     repo: params.repo,
     fullName,
     branch: snapshot.branch,
+    baseBranch: snapshot.branch,
     remoteUrl: `https://${PROVIDER_WEB_HOSTS[params.provider]}/${fullName}`,
     headCommitSha: snapshot.headCommitSha,
     clonedAt: now,
@@ -1096,6 +1111,7 @@ export async function cloneRepository(params: {
     truncated: snapshot.truncated,
     totalBytes: snapshot.totalBytes,
     files,
+    baseSnapshot,
     deletedPaths: new Set(),
     expiresAt: Date.now() + GIT_WORKSPACE_TTL_MS,
   };
@@ -1329,6 +1345,37 @@ export async function pushWorkspaceChanges(params: {
     throw new Error(`Too many files in one push (max ${MAX_PUSH_FILES}).`);
   }
 
+  // Enforce deterministic patch safety gate before pushing to any remote repository
+  const patchChanges: PatchFileChange[] = [
+    ...upserts.map((u) => {
+      const base = workspace.baseSnapshot?.get(u.path);
+      return {
+        path: u.path,
+        action: (base ? 'modify' : 'add') as 'modify' | 'add',
+        beforeContent: base?.content ?? null,
+        afterContent: u.content,
+        beforeRemoteSha: base?.remoteSha ?? null,
+      };
+    }),
+    ...deletes.map((p) => {
+      const base = workspace.baseSnapshot?.get(p);
+      return {
+        path: p,
+        action: 'delete' as const,
+        beforeContent: base?.content ?? null,
+        afterContent: null,
+        beforeRemoteSha: base?.remoteSha ?? null,
+      };
+    }),
+  ];
+  const safety = inspectPatchSafety(patchChanges);
+  if (!safety.safeToApply) {
+    const blocker = safety.findings.find((f) => f.severity === 'block');
+    throw new Error(
+      blocker ? `Push blocked by patch safety policy (${blocker.path}): ${blocker.message}` : 'Push blocked by patch safety policy.',
+    );
+  }
+
   let commitSha = '';
   let commitUrl = '';
 
@@ -1434,21 +1481,24 @@ export async function pushWorkspaceChanges(params: {
     commitUrl = commitSha ? `${workspace.remoteUrl}/commits/${commitSha}` : `${workspace.remoteUrl}/src/${encodeURIComponent(workspace.branch)}`;
   }
 
-  // Update local workspace state to clean after successful push
+  // Update local workspace state & base snapshot to clean after successful push
   for (const f of upserts) {
     const byteSize = Buffer.byteLength(f.content, 'utf8');
+    const sha = commitSha || 'pushed';
     workspace.files.set(f.path, {
       path: f.path,
       content: f.content,
       byteSize,
-      remoteSha: commitSha || 'pushed',
+      remoteSha: sha,
       dirty: false,
       conflict: false,
     });
+    workspace.baseSnapshot?.set(f.path, { content: f.content, remoteSha: sha });
     workspace.deletedPaths.delete(f.path);
   }
   for (const p of deletes) {
     workspace.files.delete(p);
+    workspace.baseSnapshot?.delete(p);
     workspace.deletedPaths.delete(p);
   }
   if (commitSha) workspace.headCommitSha = commitSha;
@@ -1461,6 +1511,241 @@ export async function pushWorkspaceChanges(params: {
     commitUrl,
     pushedFiles: upserts.map((f) => f.path),
     deletedFiles: deletes,
+    summary: summarizeWorkspace(workspace),
+  };
+}
+
+export interface WorkspaceChangesetPreview {
+  baseCommitSha: string;
+  baseBranch: string;
+  taskBranch: string;
+  addedPaths: string[];
+  modifiedPaths: string[];
+  deletedPaths: string[];
+  changes: PatchFileChange[];
+  snapshots: RollbackSnapshotEntry[];
+  safetyReport: PatchSafetyReport;
+  unifiedDiff: string;
+}
+
+/**
+ * Inspects dirty/deleted workspace files against the recorded base snapshot
+ * to produce a secret-redacted unified diff, safety findings, and rollback metadata.
+ */
+export function buildWorkspaceChangesetPreview(
+  workspace: ClonedRepoWorkspace,
+): WorkspaceChangesetPreview {
+  const changes: PatchFileChange[] = [];
+  const snapshots: RollbackSnapshotEntry[] = [];
+  const addedPaths: string[] = [];
+  const modifiedPaths: string[] = [];
+  const deletedPaths: string[] = [];
+
+  for (const entry of workspace.files.values()) {
+    if (!entry.dirty) continue;
+    const base = workspace.baseSnapshot?.get(entry.path);
+    const existedBefore = Boolean(base || entry.remoteSha);
+    const action: 'add' | 'modify' = existedBefore ? 'modify' : 'add';
+    if (action === 'add') addedPaths.push(entry.path);
+    else modifiedPaths.push(entry.path);
+
+    changes.push({
+      path: entry.path,
+      action,
+      beforeContent: base?.content ?? null,
+      afterContent: entry.content,
+      beforeRemoteSha: base?.remoteSha ?? (entry.remoteSha || null),
+    });
+    snapshots.push({
+      path: entry.path,
+      action,
+      existedBefore,
+      beforeContent: base?.content ?? null,
+      beforeRemoteSha: base?.remoteSha ?? (entry.remoteSha || null),
+      appliedContent: entry.content,
+    });
+  }
+
+  for (const path of workspace.deletedPaths) {
+    const base = workspace.baseSnapshot?.get(path);
+    deletedPaths.push(path);
+    changes.push({
+      path,
+      action: 'delete',
+      beforeContent: base?.content ?? null,
+      afterContent: null,
+      beforeRemoteSha: base?.remoteSha ?? null,
+    });
+    snapshots.push({
+      path,
+      action: 'delete',
+      existedBefore: true,
+      beforeContent: base?.content ?? null,
+      beforeRemoteSha: base?.remoteSha ?? null,
+      appliedContent: null,
+    });
+  }
+
+  const safetyReport = inspectPatchSafety(changes);
+  const unifiedDiff = buildUnifiedDiff(changes);
+
+  return {
+    baseCommitSha: workspace.headCommitSha,
+    baseBranch: workspace.baseBranch || workspace.branch,
+    taskBranch: workspace.branch,
+    addedPaths: addedPaths.sort(),
+    modifiedPaths: modifiedPaths.sort(),
+    deletedPaths: deletedPaths.sort(),
+    changes,
+    snapshots,
+    safetyReport,
+    unifiedDiff,
+  };
+}
+
+/**
+ * Forks a cloned workspace into an isolated task branch copy without modifying
+ * the original base branch workspace. Optionally creates the remote branch ref
+ * when a provider token is supplied.
+ */
+export async function createTaskBranchFromWorkspace(params: {
+  workspace: ClonedRepoWorkspace;
+  taskId: string;
+  branchName?: string;
+  token?: string;
+  createRemoteRef?: boolean;
+}): Promise<{
+  taskWorkspace: ClonedRepoWorkspace;
+  taskBranch: string;
+  remoteCreated: boolean;
+}> {
+  const { workspace } = params;
+  const taskBranch =
+    params.branchName && isValidGitBranch(params.branchName.trim())
+      ? params.branchName.trim()
+      : buildSafeTaskBranchName(params.taskId, workspace.branch);
+
+  if (taskBranch === workspace.branch) {
+    throw new Error('Task branch name must differ from the base branch.');
+  }
+
+  let remoteCreated = false;
+  if (params.createRemoteRef && params.token && workspace.headCommitSha && SHA_RE.test(workspace.headCommitSha)) {
+    if (workspace.provider === 'github') {
+      const repoBase = `/repos/${encodeURIComponent(workspace.owner)}/${encodeURIComponent(workspace.repo)}`;
+      const createRes = await providerFetch('github', `${repoBase}/git/refs`, params.token, {
+        method: 'POST',
+        body: JSON.stringify({ ref: `refs/heads/${taskBranch}`, sha: workspace.headCommitSha }),
+      });
+      if (!createRes.ok && createRes.status !== 422) {
+        throw new Error(createRes.message);
+      }
+      remoteCreated = createRes.ok;
+    } else if (workspace.provider === 'gitlab') {
+      const projectId = encodeURIComponent(`${workspace.owner}/${workspace.repo}`);
+      const createRes = await providerFetch(
+        'gitlab',
+        `/api/v4/projects/${projectId}/repository/branches?branch=${encodeURIComponent(taskBranch)}&ref=${encodeURIComponent(workspace.headCommitSha)}`,
+        params.token,
+        { method: 'POST' },
+      );
+      if (!createRes.ok && createRes.status !== 400) {
+        throw new Error(createRes.message);
+      }
+      remoteCreated = createRes.ok;
+    } else {
+      const createRes = await providerFetch(
+        'bitbucket',
+        `/2.0/repositories/${encodeURIComponent(workspace.owner)}/${encodeURIComponent(workspace.repo)}/refs/branches`,
+        params.token,
+        {
+          method: 'POST',
+          body: JSON.stringify({ name: taskBranch, target: { hash: workspace.headCommitSha } }),
+        },
+      );
+      if (!createRes.ok && createRes.status !== 409) {
+        throw new Error(createRes.message);
+      }
+      remoteCreated = createRes.ok;
+    }
+  }
+
+  const now = new Date().toISOString();
+  const clonedFiles = new Map<string, ClonedFileEntry>();
+  const clonedBase = new Map<string, { content: string; remoteSha: string }>();
+  for (const [path, file] of workspace.files.entries()) {
+    clonedFiles.set(path, { ...file });
+    const base = workspace.baseSnapshot?.get(path);
+    if (base) {
+      clonedBase.set(path, { ...base });
+    } else if (!file.dirty) {
+      clonedBase.set(path, { content: file.content, remoteSha: file.remoteSha });
+    }
+  }
+
+  const taskWorkspace: ClonedRepoWorkspace = {
+    ...workspace,
+    repoKey: makeRepoKey(workspace.provider, workspace.owner, workspace.repo, taskBranch),
+    branch: taskBranch,
+    baseBranch: workspace.branch,
+    clonedAt: now,
+    lastPulledAt: now,
+    files: clonedFiles,
+    baseSnapshot: clonedBase,
+    deletedPaths: new Set(workspace.deletedPaths),
+    expiresAt: Date.now() + GIT_WORKSPACE_TTL_MS,
+  };
+
+  return { taskWorkspace, taskBranch, remoteCreated };
+}
+
+/**
+ * Safely rolls back workspace edits against recorded snapshots while refusing
+ * to overwrite edits made after the changeset was applied.
+ */
+export function rollbackWorkspaceChanges(
+  workspace: ClonedRepoWorkspace,
+  snapshots?: readonly RollbackSnapshotEntry[],
+): {
+  ok: boolean;
+  plan: RollbackPlan;
+  summary: ClonedRepoSummary;
+} {
+  const effectiveSnapshots =
+    snapshots && snapshots.length > 0
+      ? snapshots
+      : buildWorkspaceChangesetPreview(workspace).snapshots;
+
+  const plan = planSafeRollback(workspace.files, effectiveSnapshots);
+  if (!plan.canRollbackCleanly) {
+    return {
+      ok: false,
+      plan,
+      summary: summarizeWorkspace(workspace),
+    };
+  }
+
+  for (const delPath of plan.deletePaths) {
+    workspace.files.delete(delPath);
+    workspace.deletedPaths.delete(delPath);
+  }
+  for (const restore of plan.restoreEntries) {
+    workspace.files.set(restore.path, {
+      path: restore.path,
+      content: restore.content,
+      byteSize: Buffer.byteLength(restore.content, 'utf8'),
+      remoteSha: restore.remoteSha,
+      dirty: false,
+      conflict: false,
+    });
+    workspace.deletedPaths.delete(restore.path);
+  }
+  workspace.totalBytes = Array.from(workspace.files.values()).reduce((sum, f) => sum + f.byteSize, 0);
+  workspace.expiresAt = Date.now() + GIT_WORKSPACE_TTL_MS;
+
+  return {
+    ok: true,
+    plan,
     summary: summarizeWorkspace(workspace),
   };
 }

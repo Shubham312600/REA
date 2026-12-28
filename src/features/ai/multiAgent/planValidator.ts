@@ -122,6 +122,21 @@ export function validatePlanForExecution(
         `Task "${task.taskId}" performs mutations at autonomy level 3; explicit approval gates remain enforced by policy.`,
       );
     }
+    if (task.requiredTools && task.requiredTools.length > 0) {
+      const allowedSet = new Set(agentDef.allowedToolNames);
+      for (const toolName of task.requiredTools) {
+        if (!allowedSet.has(toolName)) {
+          errors.push(
+            `Task "${task.taskId}" requires tool "${toolName}" which is not permitted for agent "${task.agent}".`,
+          );
+        }
+      }
+    }
+    if (!task.readOnly && (!task.acceptanceCriteria || task.acceptanceCriteria.length === 0)) {
+      warnings.push(
+        `Task "${task.taskId}" has no explicit acceptanceCriteria; completion requires verifiable evidence.`,
+      );
+    }
   }
 
   if (errors.length > 0) {

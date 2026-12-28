@@ -70,12 +70,21 @@ export const MESSAGE_TYPES = [
   'TASK_ASSIGNED',
   'TASK_ACCEPTED',
   'TASK_PROGRESS',
+  'PROPOSAL',
+  'QUESTION',
+  'CHALLENGE',
+  'DISAGREEMENT_OPENED',
+  'DISAGREEMENT_RESOLVED',
+  'TOOL_REQUESTED',
+  'TOOL_RESULT',
   'FINDING_CREATED',
   'EVIDENCE_ATTACHED',
   'RESEARCH_REQUEST',
   'RESEARCH_RESULT',
   'REVIEW_REQUEST',
   'REVIEW_RESULT',
+  'REVIEW_PASSED',
+  'REVIEW_REJECTED',
   'TEST_REQUEST',
   'TEST_RESULT',
   'CHANGE_PROPOSED',
@@ -83,6 +92,7 @@ export const MESSAGE_TYPES = [
   'CHANGE_REJECTED',
   'NEEDS_CLARIFICATION',
   'BLOCKED',
+  'TASK_BLOCKED',
   'TASK_COMPLETED',
   'TASK_FAILED',
   'APPROVAL_REQUIRED',
@@ -251,12 +261,20 @@ export interface LeadPlanTask {
   priority: TaskPriority;
   readOnly: boolean;
   requiresApproval?: boolean;
+  inputs?: string[];
+  expectedOutputs?: string[];
+  requiredTools?: string[];
+  riskLevel?: 'low' | 'medium' | 'high';
+  acceptanceCriteria?: string[];
 }
 
 export interface LeadPlan {
   runId: string;
   goal: string;
   projectId: string | null;
+  version?: number;
+  parentVersion?: number | null;
+  revisionReason?: string | null;
   tasks: LeadPlanTask[];
 }
 
@@ -373,8 +391,122 @@ export interface ApprovalRecord {
   approvedByUser: string | null;
   toolName?: string;
   argumentsDigest?: string;
+  workspaceId?: string | null;
+  expiresAt?: string | null;
+  consumedAt?: string | null;
   createdAt: string;
   decidedAt: string | null;
+}
+
+export const TOOL_REQUEST_STATUSES = [
+  'queued',
+  'delivered',
+  'acknowledged',
+  'running',
+  'result_pending',
+  'waiting_for_device',
+  'waiting_for_permission',
+  'completed',
+  'failed',
+  'expired',
+  'cancelled',
+] as const;
+
+export type ToolRequestStatus = (typeof TOOL_REQUEST_STATUSES)[number];
+
+export interface ToolRequestRecord {
+  id: string;
+  runId: string;
+  taskId: string | null;
+  ownerId: string;
+  agentId: AgentId;
+  toolName: string;
+  executionTarget: ToolExecutionTarget;
+  status: ToolRequestStatus;
+  nonceHash: string | null;
+  argumentsDigest: string;
+  redactedArguments: Record<string, unknown>;
+  requiredCapability?: string | null;
+  targetSessionId?: string | null;
+  workspaceId?: string | null;
+  schemaVersion?: number;
+  idempotencyKey?: string | null;
+  attemptCount: number;
+  progressPercent?: number | null;
+  progressMessage?: string | null;
+  deliveredAt?: string | null;
+  acknowledgedAt?: string | null;
+  startedAt?: string | null;
+  lastHeartbeatAt?: string | null;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface ToolReceiptRecord {
+  id: string;
+  requestId: string;
+  runId: string;
+  taskId: string | null;
+  ownerId: string;
+  agentId: AgentId;
+  toolName: string;
+  ok: boolean;
+  summary: string;
+  redactedResult: unknown;
+  errorText: string | null;
+  sourceReference: string | null;
+  evidenceId: string | null;
+  durationMs: number;
+  toolVersion?: string | null;
+  deviceContext?: Record<string, unknown> | null;
+  evidenceRefs?: string[];
+  clientSessionId?: string | null;
+  resultIdempotencyKey?: string | null;
+  submittedAt?: string | null;
+  createdAt: string;
+}
+
+export const JOB_STATUSES = [
+  'queued',
+  'claimed',
+  'running',
+  'waiting_for_device',
+  'waiting_for_approval',
+  'retry_wait',
+  'completed',
+  'failed',
+  'cancelled',
+  'dead_letter',
+] as const;
+
+export type JobStatus = (typeof JOB_STATUSES)[number];
+export type JobType = 'execute_run' | 'resume_run';
+
+export interface AgentJobRecord {
+  id: string;
+  runId: string;
+  ownerId: string;
+  workspaceId: string | null;
+  jobType: JobType;
+  status: JobStatus;
+  currentAgent: AgentId | null;
+  currentStep: string | null;
+  attemptCount: number;
+  maxAttempts: number;
+  nextAttemptAt: string;
+  leaseOwner: string | null;
+  leaseExpiresAt: string | null;
+  heartbeatAt: string | null;
+  checkpointId: string | null;
+  cancelRequested: boolean;
+  idempotencyKey: string | null;
+  lastError: string | null;
+  result: Record<string, unknown> | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
 }
 
 export interface RunPreferences {
@@ -428,3 +560,204 @@ export interface CheckpointRecord {
   state: Record<string, unknown>;
   createdAt: string;
 }
+
+export const TASK_MEMORY_CATEGORIES = [
+  'project_fact',
+  'constraint',
+  'tool_result',
+  'failed_approach',
+  'open_question',
+  'assumption',
+  'plan_revision',
+  'challenge',
+  'resolution',
+] as const;
+
+export type TaskMemoryCategory = (typeof TASK_MEMORY_CATEGORIES)[number];
+export type TaskMemoryStatus = 'active' | 'resolved' | 'superseded';
+
+export interface TaskMemoryRecord {
+  id: string;
+  ownerId: string;
+  projectId: string;
+  runId: string | null;
+  taskId: string | null;
+  category: TaskMemoryCategory;
+  title: string;
+  content: string;
+  evidenceIds: string[];
+  sourceAgent: AgentId | null;
+  status: TaskMemoryStatus;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ProviderHealthState = 'healthy' | 'degraded' | 'quota_paused' | 'unavailable';
+
+export interface ProviderUsageRecord {
+  id: string;
+  ownerId: string;
+  runId: string | null;
+  taskId: string | null;
+  agentId: AgentId;
+  provider: string;
+  model: string;
+  credentialSource: 'role_key' | 'shared_fallback' | 'missing';
+  ok: boolean;
+  errorCode: string | null;
+  httpStatus: number | null;
+  retryCount: number;
+  usedFallbackModel: boolean;
+  durationMs: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  quotaPaused: boolean;
+  retryAfterSeconds: number | null;
+  createdAt: string;
+}
+
+export interface AgentProviderUsageSummary {
+  agentId: AgentId;
+  requests: number;
+  succeeded: number;
+  failed: number;
+  retries: number;
+  quotaPauses: number;
+  fallbackCalls: number;
+  totalDurationMs: number;
+  avgDurationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  lastErrorCode: string | null;
+  lastModel: string | null;
+}
+
+export interface ProviderUsageSummary {
+  totalRequests: number;
+  totalSucceeded: number;
+  totalFailed: number;
+  totalRetries: number;
+  totalQuotaPauses: number;
+  totalFallbackCalls: number;
+  totalDurationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  byAgent: AgentProviderUsageSummary[];
+}
+
+export const AUDIT_ACTIONS = [
+  'run_created',
+  'agent_assigned',
+  'tool_requested',
+  'tool_completed',
+  'tool_failed',
+  'approval_requested',
+  'approval_granted',
+  'approval_rejected',
+  'file_changed',
+  'test_executed',
+  'quota_paused',
+  'run_resumed',
+  'run_cancelled',
+  'task_retried',
+  'rollback_requested',
+  'push_requested',
+  'memory_saved',
+  'memory_deleted',
+] as const;
+
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+export type AuditActorType = 'user' | 'agent' | 'system';
+export type AuditOutcome = 'ok' | 'denied' | 'failed' | 'paused' | 'cancelled';
+
+export interface AuditEventRecord {
+  id: string;
+  ownerId: string;
+  projectId: string | null;
+  runId: string | null;
+  taskId: string | null;
+  agentId: AgentId | null;
+  actorType: AuditActorType;
+  actorId: string;
+  action: AuditAction;
+  target: string | null;
+  outcome: AuditOutcome;
+  summary: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface CodeChangesetFileEntry {
+  path: string;
+  action: 'add' | 'modify' | 'delete';
+  existedBefore: boolean;
+  beforeRemoteSha: string | null;
+  byteSizeBefore: number;
+  byteSizeAfter: number;
+  beforeContent?: string | null;
+  appliedContent?: string | null;
+}
+
+export interface CodeChangesetValidationCheck {
+  name: string;
+  status: 'passed' | 'failed' | 'skipped' | 'not_run';
+  durationMs: number;
+  summary: string;
+}
+
+export interface CodeChangesetValidationSummary {
+  overall: 'passed' | 'failed' | 'not_run';
+  ranAt: string | null;
+  checks: CodeChangesetValidationCheck[];
+}
+
+export interface CodeChangesetRecord {
+  id: string;
+  ownerId: string;
+  projectId: string | null;
+  runId: string | null;
+  taskId: string | null;
+  repoKey: string;
+  provider: 'github' | 'gitlab' | 'bitbucket';
+  repository: string;
+  baseBranch: string;
+  taskBranch: string;
+  baseCommitSha: string;
+  status:
+    | 'created'
+    | 'editing'
+    | 'validation'
+    | 'review'
+    | 'awaiting_approval'
+    | 'ready_to_push'
+    | 'pushed'
+    | 'validation_failed'
+    | 'review_rejected'
+    | 'approval_denied'
+    | 'conflict'
+    | 'rolled_back';
+  filesChanged: CodeChangesetFileEntry[];
+  unifiedDiff: string;
+  safetyReport: Record<string, unknown>;
+  validationSummary: CodeChangesetValidationSummary;
+  reviewerDecision:
+    | 'pending'
+    | 'approved'
+    | 'approved_with_conditions'
+    | 'changes_requested'
+    | 'blocked_insufficient_evidence';
+  reviewerNotes: string | null;
+  approvalId: string | null;
+  approvalStatus: 'none' | 'pending' | 'approved' | 'rejected';
+  pushedCommitSha: string | null;
+  pushedCommitUrl: string | null;
+  rollbackAvailable: boolean;
+  rolledBackAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+

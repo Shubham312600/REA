@@ -1,6 +1,9 @@
+import { redactPotentialSecrets } from '../src/features/ai/reaAgentTools.ts';
 import type { GitHubSessionUser } from './oauthHelpers.ts';
 
 const GITHUB_API_BASE = 'https://api.github.com';
+const GITHUB_API_HOST = 'api.github.com';
+const GITHUB_FETCH_TIMEOUT_MS = 25_000;
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const BRANCH_RE = /^[A-Za-z0-9._/-]{1,120}$/;
@@ -63,17 +66,30 @@ async function githubFetch<T>(
   path: string,
   init?: RequestInit,
 ): Promise<{ ok: true; status: number; data: T } | { ok: false; status: number; message: string }> {
-  const res = await fetch(`${GITHUB_API_BASE}${path}`, {
-    ...init,
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${token}`,
-      'X-GitHub-Api-Version': '2022-11-28',
-      'User-Agent': 'APK-Inspector-Studio-REA',
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  const safeUrl = new URL(`${GITHUB_API_BASE}${path.startsWith('/') ? path : `/${path}`}`);
+  if (safeUrl.protocol !== 'https:' || safeUrl.hostname !== GITHUB_API_HOST) {
+    return { ok: false, status: 400, message: 'Blocked request to non-allowlisted GitHub host.' };
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(safeUrl.toString(), {
+      ...init,
+      redirect: 'error',
+      signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'APK-Inspector-Studio-REA',
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : 'Failed to reach GitHub API.';
+    return { ok: false, status: 502, message: redactPotentialSecrets(raw).slice(0, 320) };
+  }
 
   const text = await res.text();
   let json: unknown = null;
@@ -90,7 +106,7 @@ async function githubFetch<T>(
       typeof json === 'object' && json !== null && 'message' in json
         ? String((json as { message?: unknown }).message)
         : `GitHub API returned HTTP ${res.status}.`;
-    return { ok: false, status: res.status, message: errMsg };
+    return { ok: false, status: res.status, message: redactPotentialSecrets(errMsg).slice(0, 320) };
   }
 
   return { ok: true, status: res.status, data: json as T };

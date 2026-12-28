@@ -34,7 +34,7 @@ export interface AgentModeOption {
 export const AGENT_MODE_OPTIONS: readonly AgentModeOption[] = [
   { mode: 'auto', label: 'Auto', description: 'Lead AI answers simple lookups or recruits specialists as needed.' },
   { mode: 'single', label: 'Single', description: 'Fast single-agent execution via Lead AI only.' },
-  { mode: 'multi', label: 'Multi', description: 'Full 5-agent team with independent review and testing gates.' },
+  { mode: 'multi', label: 'Multi', description: 'All 5 agents run simultaneously with independent review and verification.' },
 ];
 
 export type StatusTone = 'neutral' | 'active' | 'ready' | 'caution' | 'error';

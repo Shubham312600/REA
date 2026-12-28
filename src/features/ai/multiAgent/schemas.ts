@@ -177,6 +177,18 @@ export function validateLeadPlan(
       Array.isArray(t.dependsOn) &&
       typeof t.readOnly === 'boolean'
     ) {
+      const cleanStringArray = (val: unknown): string[] | undefined =>
+        Array.isArray(val)
+          ? val
+              .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              .map((x) => x.trim().slice(0, 300))
+              .slice(0, 30)
+          : undefined;
+      const riskLevel =
+        t.riskLevel === 'low' || t.riskLevel === 'medium' || t.riskLevel === 'high'
+          ? t.riskLevel
+          : undefined;
+
       tasks.push({
         taskId: t.taskId.trim(),
         agent: t.agent,
@@ -186,6 +198,17 @@ export function validateLeadPlan(
         priority,
         readOnly: t.readOnly,
         requiresApproval: typeof t.requiresApproval === 'boolean' ? t.requiresApproval : undefined,
+        ...(cleanStringArray(t.inputs) ? { inputs: cleanStringArray(t.inputs) } : {}),
+        ...(cleanStringArray(t.expectedOutputs)
+          ? { expectedOutputs: cleanStringArray(t.expectedOutputs) }
+          : {}),
+        ...(cleanStringArray(t.requiredTools)
+          ? { requiredTools: cleanStringArray(t.requiredTools) }
+          : {}),
+        ...(riskLevel ? { riskLevel } : {}),
+        ...(cleanStringArray(t.acceptanceCriteria)
+          ? { acceptanceCriteria: cleanStringArray(t.acceptanceCriteria) }
+          : {}),
       });
     }
   }
@@ -201,12 +224,34 @@ export function validateLeadPlan(
   }
 
   if (errors.length > 0) return { ok: false, errors };
+  const version =
+    typeof raw.version === 'number' && Number.isInteger(raw.version) && raw.version >= 1
+      ? raw.version
+      : undefined;
+  const parentVersion =
+    raw.parentVersion === null
+      ? null
+      : typeof raw.parentVersion === 'number' &&
+          Number.isInteger(raw.parentVersion) &&
+          raw.parentVersion >= 1
+        ? raw.parentVersion
+        : undefined;
+  const revisionReason =
+    raw.revisionReason === null
+      ? null
+      : typeof raw.revisionReason === 'string' && raw.revisionReason.trim().length > 0
+        ? raw.revisionReason.trim().slice(0, 500)
+        : undefined;
+
   return {
     ok: true,
     value: {
       runId: String(runId).trim(),
       goal: String(raw.goal).trim(),
       projectId: projectId === null ? null : String(projectId).trim(),
+      ...(version !== undefined ? { version } : {}),
+      ...(parentVersion !== undefined ? { parentVersion } : {}),
+      ...(revisionReason !== undefined ? { revisionReason } : {}),
       tasks,
     },
   };

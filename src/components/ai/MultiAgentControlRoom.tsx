@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
+  Bookmark,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -40,19 +42,29 @@ import {
   type MultiAgentRunSnapshot,
   type StatusTone,
 } from '../../features/ai/multiAgent';
-import type { AgentId, AgentMode, AutonomyLevel, RunRecord } from '../../features/ai/multiAgent/types';
+import type {
+  AgentId,
+  AgentMode,
+  AuditEventRecord,
+  AutonomyLevel,
+  ProviderUsageSummary,
+  RunRecord,
+  TaskMemoryCategory,
+  TaskMemoryRecord,
+} from '../../features/ai/multiAgent/types';
 import {
   executeReaTool,
   type ReaToolExecutionContext,
 } from '../../features/ai/reaToolExecutor';
 import {
+  completePendingRedirectSignIn,
   getFirebaseIdTokenOrNull,
   logOut,
   signInWithGoogle,
   subscribeAuthState,
 } from '../../lib/firebase';
 
-type DetailTab = 'tasks' | 'messages' | 'evidence' | 'summary';
+type DetailTab = 'tasks' | 'messages' | 'evidence' | 'memory' | 'audit' | 'summary';
 
 function toneBorderBg(tone: StatusTone): string {
   switch (tone) {
@@ -104,6 +116,10 @@ export function MultiAgentControlRoom({
   const pollerRef = useRef<MultiAgentPollerHandle | null>(null);
   const toolContextRef = useRef(toolContext);
   toolContextRef.current = toolContext;
+  const activeProjectIdRef = useRef<string | null>(selectedProjectId);
+  useEffect(() => {
+    activeProjectIdRef.current = selectedProjectId;
+  }, [selectedProjectId]);
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
@@ -116,17 +132,28 @@ export function MultiAgentControlRoom({
   const [launching, setLaunching] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
-  const [agentMode, setAgentMode] = useState<AgentMode>('auto');
-  const [autonomyLevel, setAutonomyLevel] = useState<AutonomyLevel>(1);
+  const [agentMode, setAgentMode] = useState<AgentMode>('multi');
+  const [autonomyLevel, setAutonomyLevel] = useState<AutonomyLevel>(2);
   const [goalInput, setGoalInput] = useState('');
   const [activeTab, setActiveTab] = useState<DetailTab>('tasks');
   const [inspectingAgentId, setInspectingAgentId] = useState<AgentId | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [memoryItems, setMemoryItems] = useState<TaskMemoryRecord[]>([]);
+  const [memoryLoading, setMemoryLoading] = useState(false);
+  const [memCategory, setMemCategory] = useState<TaskMemoryCategory>('project_fact');
+  const [memTitle, setMemTitle] = useState('');
+  const [memContent, setMemContent] = useState('');
+  const [memBusy, setMemBusy] = useState(false);
+  const [auditEvents, setAuditEvents] = useState<AuditEventRecord[]>([]);
+  const [usageSummary, setUsageSummary] = useState<ProviderUsageSummary | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
 
   const activeRun = snapshot?.run ?? null;
   const runActive = Boolean(activeRun && !isTerminalRunStatus(activeRun.status));
+  const memoryProjectId = activeRun?.projectId ?? selectedProjectId;
 
   useEffect(() => {
+    void completePendingRedirectSignIn();
     return subscribeAuthState((user) => {
       setAuthUser(user);
     });
@@ -138,6 +165,104 @@ export function MultiAgentControlRoom({
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [runActive]);
+
+  // Load owner+project-scoped memory when Memory tab is opened
+  useEffect(() => {
+    if (activeTab !== 'memory' || !memoryProjectId) return;
+    const client = clientRef.current!;
+    let cancelled = false;
+    setMemoryLoading(true);
+    void (async () => {
+      try {
+        const res = await client.listProjectMemory(memoryProjectId, { limit: 50 });
+        if (!cancelled) {
+          setMemoryItems(res.items);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setMemoryItems([]);
+          const msg = err instanceof Error ? err.message : 'Unable to load project memory.';
+          if (!/valid session required|unauthorized/i.test(msg)) {
+            setErrorBanner(msg);
+          }
+        }
+      } finally {
+        if (!cancelled) setMemoryLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, memoryProjectId, authUser]);
+
+  // Load owner-scoped usage accounting and immutable audit trail when Audit tab is opened
+  useEffect(() => {
+    if (activeTab !== 'audit' || !activeRunId) return;
+    const client = clientRef.current!;
+    let cancelled = false;
+    setAuditLoading(true);
+    void (async () => {
+      try {
+        const [usageRes, auditRes] = await Promise.all([
+          client.getRunUsage(activeRunId, 100),
+          client.getRunAudit(activeRunId, 100),
+        ]);
+        if (!cancelled) {
+          setUsageSummary(usageRes.summary);
+          setAuditEvents(auditRes.events);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setUsageSummary(null);
+          setAuditEvents([]);
+          const msg = err instanceof Error ? err.message : 'Unable to load usage and audit trail.';
+          if (!/valid session required|unauthorized/i.test(msg)) {
+            setErrorBanner(msg);
+          }
+        }
+      } finally {
+        if (!cancelled) setAuditLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, activeRunId, authUser]);
+
+  const handleSaveMemory = async () => {
+    if (!memoryProjectId || !memTitle.trim() || !memContent.trim() || memBusy) return;
+    setMemBusy(true);
+    try {
+      const res = await clientRef.current!.saveProjectMemory({
+        projectId: memoryProjectId,
+        category: memCategory,
+        title: memTitle.trim(),
+        content: memContent.trim(),
+      });
+      setMemoryItems((prev) => [res.item, ...prev.filter((m) => m.id !== res.item.id)]);
+      setMemTitle('');
+      setMemContent('');
+      onShowSnackbar('Saved scoped project memory.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to save memory entry.');
+    } finally {
+      setMemBusy(false);
+    }
+  };
+
+  const handleDeleteMemory = async (memoryId: string) => {
+    if (!memoryProjectId || memBusy) return;
+    setMemBusy(true);
+    try {
+      await clientRef.current!.deleteProjectMemory(memoryId, memoryProjectId);
+      setMemoryItems((prev) => prev.filter((m) => m.id !== memoryId));
+      onShowSnackbar('Deleted project memory entry.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to delete memory entry.');
+    } finally {
+      setMemBusy(false);
+    }
+  };
 
   // Load secret-free multi-agent health and any existing caller runs
   useEffect(() => {
@@ -187,9 +312,10 @@ export function MultiAgentControlRoom({
       client,
       runId: activeRunId,
       autoResume: true,
+      activeIntervalMs: 600,
       toolRunner: async (toolName, args, signal) => {
         const res = await executeReaTool(
-          { ...toolContextRef.current, signal },
+          { ...toolContextRef.current, activeProjectIdRef, signal },
           toolName,
           args,
         );
@@ -211,6 +337,7 @@ export function MultiAgentControlRoom({
         });
       },
       onError: (err) => {
+        if (/valid session required|unauthorized/i.test(err.message)) return;
         setErrorBanner(err.message);
       },
       onTerminal: (snap) => {
@@ -338,6 +465,21 @@ export function MultiAgentControlRoom({
       onShowSnackbar('Task queued for retry.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Task retry failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCancelClientTool = async (requestId: string) => {
+    if (!activeRunId) return;
+    setBusyAction(`ctool:${requestId}`);
+    setErrorBanner(null);
+    try {
+      await clientRef.current!.cancelClientTool(activeRunId, requestId);
+      await pollerRef.current?.pollOnce();
+      onShowSnackbar('Device tool request cancelled.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to cancel tool request.');
     } finally {
       setBusyAction(null);
     }
@@ -482,7 +624,7 @@ export function MultiAgentControlRoom({
                     ? 'Auto · Smart Select'
                     : opt.mode === 'single'
                       ? 'Single · Lead AI Only'
-                      : 'Multi · 5-Agent Team'}
+                      : 'Multi · 5-Agent Parallel'}
                 </option>
               ))}
             </select>
@@ -632,6 +774,72 @@ export function MultiAgentControlRoom({
               </div>
             </div>
           </div>
+
+          {snapshot?.latestJob && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px]">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-ink-secondary">Worker Job:</span>
+                <span className="font-mono-code font-semibold text-ink-primary">
+                  {snapshot.latestJob.status}
+                </span>
+                <span className="font-mono-code text-ink-secondary tabular-nums">
+                  Attempt {snapshot.latestJob.attemptCount}/{snapshot.latestJob.maxAttempts}
+                </span>
+              </div>
+              {snapshot.latestJob.lastError && (
+                <span className="text-caution truncate max-w-full sm:max-w-[55%]">
+                  {snapshot.latestJob.lastError}
+                </span>
+              )}
+            </div>
+          )}
+
+          {((snapshot?.pendingClientTools.length ?? 0) > 0 ||
+            snapshot?.latestJob?.status === 'waiting_for_device') && (
+            <div className="rounded-lg border border-caution/50 bg-caution-container/35 px-2.5 py-2 flex flex-col gap-1.5 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-ink-primary">
+                  Waiting for Android device
+                </span>
+                <span className="font-mono-code text-ink-secondary tabular-nums">
+                  {snapshot?.pendingClientTools.length ?? 0} pending
+                </span>
+              </div>
+              {(snapshot?.pendingClientTools ?? []).map((req) => (
+                <div
+                  key={req.requestId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-outline-variant bg-surface px-2 py-1"
+                >
+                  <div className="flex flex-col min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono-code font-semibold text-ink-primary truncate">
+                        {req.toolName}
+                      </span>
+                      <span className="font-mono-code text-ink-secondary">
+                        {req.status ?? 'queued'}
+                      </span>
+                      {typeof req.progressPercent === 'number' && (
+                        <span className="font-mono-code text-primary tabular-nums">
+                          {req.progressPercent}%
+                        </span>
+                      )}
+                    </div>
+                    {req.progressMessage && (
+                      <span className="text-ink-secondary truncate">{req.progressMessage}</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCancelClientTool(req.requestId)}
+                    disabled={busyAction === `ctool:${req.requestId}`}
+                    className="rounded border border-error/45 px-2 py-0.5 font-semibold text-error hover:bg-error-container/40 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
@@ -769,6 +977,8 @@ export function MultiAgentControlRoom({
                 { id: 'tasks', label: `Tasks (${snapshot.tasks.length})`, Icon: ListChecks },
                 { id: 'messages', label: `Messages (${snapshot.messages.length})`, Icon: MessageSquare },
                 { id: 'evidence', label: `Evidence (${snapshot.evidence.length})`, Icon: FileSearch },
+                { id: 'memory', label: `Memory (${memoryItems.length})`, Icon: Bookmark },
+                { id: 'audit', label: `Audit (${auditEvents.length})`, Icon: Activity },
                 { id: 'summary', label: 'Summary', Icon: CheckCircle2 },
               ] as const
             ).map(({ id, label, Icon }) => (
@@ -885,6 +1095,182 @@ export function MultiAgentControlRoom({
                   </div>
                 ))
               ))}
+
+            {activeTab === 'memory' && (
+              <div className="flex flex-col gap-2">
+                {!memoryProjectId ? (
+                  <div className="text-ink-secondary py-2">
+                    Select a project to inspect or save scoped project memory.
+                  </div>
+                ) : (
+                  <>
+                    <div className="rounded-lg border border-outline-variant bg-surface p-2.5 flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={memCategory}
+                          onChange={(e) => setMemCategory(e.target.value as TaskMemoryCategory)}
+                          aria-label="Memory category"
+                          className="rounded-md border border-outline-variant bg-surface-low px-2 py-1 text-[11px] text-ink-primary"
+                        >
+                          <option value="project_fact">Project Fact</option>
+                          <option value="constraint">Constraint</option>
+                          <option value="assumption">Assumption</option>
+                          <option value="open_question">Open Question</option>
+                          <option value="failed_approach">Failed Approach</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={memTitle}
+                          onChange={(e) => setMemTitle(e.target.value)}
+                          placeholder="Short title..."
+                          className="flex-1 min-w-[120px] rounded-md border border-outline-variant bg-surface-low px-2 py-1 text-[11px] text-ink-primary"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={memContent}
+                          onChange={(e) => setMemContent(e.target.value)}
+                          placeholder="Verified fact, constraint, or failed approach for this project..."
+                          className="flex-1 min-w-0 rounded-md border border-outline-variant bg-surface-low px-2 py-1 text-[11px] text-ink-primary"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveMemory()}
+                          disabled={memBusy || !memTitle.trim() || !memContent.trim()}
+                          className="rounded-md border border-primary/45 bg-primary-container/35 px-2.5 py-1 text-[11px] font-semibold text-primary disabled:opacity-50"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+
+                    {memoryLoading ? (
+                      <div className="text-ink-secondary py-2 flex items-center gap-1.5">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading scoped memory...
+                      </div>
+                    ) : memoryItems.length === 0 ? (
+                      <div className="text-ink-secondary py-2">
+                        No scoped memory saved for this project yet.
+                      </div>
+                    ) : (
+                      memoryItems.map((mem) => (
+                        <div
+                          key={mem.id}
+                          className="rounded-lg border border-outline-variant bg-surface px-3 py-2 flex items-start justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex flex-col gap-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono-code text-ink-secondary">
+                              <span>{mem.category}</span>
+                              {mem.sourceAgent && <span>· {mem.sourceAgent}</span>}
+                            </div>
+                            <div className="font-semibold text-ink-primary break-words">{mem.title}</div>
+                            <div className="text-ink-secondary break-words">{mem.content}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMemory(mem.id)}
+                            disabled={memBusy}
+                            aria-label={`Delete memory ${mem.title}`}
+                            className="p-1 text-ink-secondary hover:text-error shrink-0"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'audit' && (
+              <div className="flex flex-col gap-2">
+                {auditLoading ? (
+                  <div className="text-ink-secondary py-2 flex items-center gap-1.5">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading usage &amp; audit trail...
+                  </div>
+                ) : (
+                  <>
+                    {usageSummary && (
+                      <div className="rounded-lg border border-outline-variant bg-surface p-2.5 flex flex-col gap-1.5">
+                        <div className="text-[11px] font-semibold text-ink-primary">
+                          Provider Usage Accounting
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono-code tabular-nums">
+                          <div>
+                            <div className="text-ink-secondary text-[10px]">Requests</div>
+                            <div className="text-ink-primary font-semibold">
+                              {usageSummary.totalSucceeded}/{usageSummary.totalRequests} ok
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-ink-secondary text-[10px]">Retries / Fallback</div>
+                            <div className="text-ink-primary font-semibold">
+                              {usageSummary.totalRetries} / {usageSummary.totalFallbackCalls}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-ink-secondary text-[10px]">Quota Pauses</div>
+                            <div className="text-ink-primary font-semibold">
+                              {usageSummary.totalQuotaPauses}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-ink-secondary text-[10px]">Tokens</div>
+                            <div className="text-ink-primary font-semibold">
+                              {usageSummary.totalTokens}
+                            </div>
+                          </div>
+                        </div>
+                        {usageSummary.byAgent.length > 0 && (
+                          <div className="flex flex-col gap-1 pt-1 border-t border-outline-variant/60">
+                            {usageSummary.byAgent.map((a) => (
+                              <div
+                                key={a.agentId}
+                                className="flex items-center justify-between gap-2 text-[10px] font-mono-code text-ink-secondary"
+                              >
+                                <span className="text-ink-primary font-medium">{a.agentId}</span>
+                                <span>
+                                  {a.succeeded}/{a.requests} ok · avg {a.avgDurationMs}ms
+                                  {a.lastErrorCode ? ` · ${a.lastErrorCode}` : ''}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {auditEvents.length === 0 ? (
+                      <div className="text-ink-secondary py-2">
+                        No audit trail entries recorded for this run yet.
+                      </div>
+                    ) : (
+                      auditEvents.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="rounded-lg border border-outline-variant bg-surface px-3 py-2 flex flex-col gap-0.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono-code text-ink-secondary">
+                            <span>
+                              {ev.action}
+                              {ev.agentId ? ` · ${ev.agentId}` : ''}
+                            </span>
+                            <span>{ev.outcome}</span>
+                          </div>
+                          <div className="text-ink-primary break-words">{ev.summary}</div>
+                          <div className="text-[10px] font-mono-code text-ink-secondary">
+                            {ev.actorType}: {ev.actorId}
+                            {ev.target ? ` · ${ev.target}` : ''}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </>
+                )}
+              </div>
+            )}
 
             {activeTab === 'summary' &&
               (activeRun?.finalSummary ? (

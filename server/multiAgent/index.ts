@@ -5,5 +5,7 @@ export * from './contextBuilder.ts';
 export * from './toolBroker.ts';
 export * from './geminiAdapter.ts';
 export * from './resumableRunner.ts';
+export * from './retryPolicy.ts';
+export * from './durableWorker.ts';
 export * from './orchestrator.ts';
 export * from './router.ts';

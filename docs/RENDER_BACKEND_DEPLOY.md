@@ -7,10 +7,15 @@ This repository includes a ready-to-deploy Render Blueprint (`render.yaml`) and 
 1. Push this repository to GitHub.
 2. Open the **Render Dashboard** and select **New → Blueprint** (or **New → Web Service**).
 3. Choose this repository—Render automatically reads `render.yaml`:
-   - **Build Command:** `npm install --include=dev && npm run build`
-   - **Start Command:** `npm start`
-   - **Health Check Path:** `/api/ai/health`
+   - **Build Command:** `bun install --frozen-lockfile && bun run build` *(matches `.github/workflows/ci.yml` and `bun.lock`)*
+   - **Start Command:** `bun run start`
+   - **Health / Readiness Check Path:** `/api/ai/ready` *(returns `503` in production if PostgreSQL is unreachable or missing)*
 4. Set the **Environment Variables** in Render:
+   - **Durable PostgreSQL (required in production by default):**
+     - `REA_REQUIRE_DURABLE_STORE`: `"true"` *(prevents silent fallback to volatile in-memory storage; set `REA_ALLOW_MEMORY_STORE=true` only for temporary non-durable testing)*
+     - `SQL_HOST`, `SQL_PORT` (`5432`), `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`, `SQL_SSL` (`true` for managed Render PostgreSQL)
+     - Optional: `SQL_ADMIN_USER` / `SQL_ADMIN_PASSWORD` if startup migrations require elevated DDL privileges.
+     - Startup automatically runs idempotent migrations (`001_multi_agent.sql` through `008_safe_git_changesets.sql`) and records SHA-256 checksums in `schema_migrations` before accepting traffic.
    - `GEMINI_API_KEY`: Your Gemini API key *(keep private—never put it in client code, Git, or the APK).*
    - *(Optional dedicated per-agent keys — fall back to `GEMINI_API_KEY` when unset)*:
      - `GEMINI_LEAD_API_KEY`
@@ -23,9 +28,11 @@ This repository includes a ready-to-deploy Render Blueprint (`render.yaml`) and 
      https://localhost,capacitor://localhost
      ```
    - `REA_AI_RATE_LIMIT_PER_MIN`: *(Optional, defaults to `30`)* Per-IP requests/min limit for `/api/ai/step` and multi-agent run creation/resume.
-5. Deploy and verify `https://<your-service>.onrender.com/api/ai/health` returns `{ "ok": true, "configured": true, "model": "gemini-3.5-flash-lite", "toolCount": 40, "multiAgent": { "agentCount": 5, "unlimitedRunDuration": true, ... } }`.
+5. Deploy and verify:
+   - `GET https://<your-service>.onrender.com/api/ai/ready` returns `{ "ok": true, "storageMode": "postgres", "durable": true, "dbReady": true, "schemaVersion": "008_safe_git_changesets" }`.
+   - `GET https://<your-service>.onrender.com/api/ai/health` returns `{ "ok": true, "configured": true, "model": "gemini-3.5-flash-lite", "toolCount": 40, "multiAgent": { "agentCount": 5, "storageMode": "postgres", "durable": true, "unlimitedRunDuration": true, ... } }`.
 
-> **Persistence Note:** The default server store is in-memory (`durable: false`) and does not survive Render restarts or redeploys. For durable multi-hour run checkpoints across restarts, apply `server/multiAgent/store/migrations/001_multi_agent.sql` to a PostgreSQL database and attach a Postgres `MultiAgentStore` implementation.
+> **Persistence Guarantee:** In production (`NODE_ENV=production` or `REA_REQUIRE_DURABLE_STORE=true`), the server **fails closed** instead of silently falling back to `InMemoryMultiAgentStore` whenever `SQL_*` variables are missing or migrations fail. In-memory mode is permitted only in development/test or when `REA_ALLOW_MEMORY_STORE=true` is explicitly configured.
 
 ## 2. Connect the Standalone Android APK
 
@@ -36,7 +43,7 @@ The GitHub Actions workflow (`.github/workflows/android-apk.yml`) automatically 
    ```text
    https://apk-inspector-rea-backend.onrender.com
    ```
-3. Push a new version tag (e.g., `v2.0.40`) or run the **Public Android Release** workflow.
+3. Push a new version tag (e.g., `v2.0.51`) or run the **Public Android Release** workflow.
 
 ### Security Guarantees
 - `GEMINI_API_KEY` and all optional `GEMINI_*_API_KEY` role keys are read strictly on the Render server from `process.env`.

@@ -1,12 +1,16 @@
 import {
   ApprovalService,
   CORE_AGENT_IDS,
+  DEFAULT_APPROVAL_TTL_MS,
   DEFAULT_RUN_BUDGET,
   aggregateRunTiming,
   claimNextReadyTasks,
   createEmptyRunTimingSummary,
   createEmptyTaskTiming,
+  evaluateIndependentReviewerGate,
   formatDuration,
+  getAgentDefinition,
+  isHumanApproverId,
   isTerminalRunStatus,
   isTerminalTaskStatus,
   recordTaskCompleted,
@@ -21,6 +25,9 @@ import {
   type AgentId,
   type AgentMessage,
   type ApprovalRecord,
+  type AuditAction,
+  type AuditActorType,
+  type AuditOutcome,
   type CheckpointRecord,
   type EvidenceRecord,
   type LeadPlan,
@@ -37,6 +44,7 @@ import {
   type AgentTurnInvocationOutput,
 } from './geminiAdapter.ts';
 import { AgentMessageBus } from './messageBus.ts';
+import { ProviderHealthTracker } from './providerHealth.ts';
 import { ResumableRunner } from './resumableRunner.ts';
 import { CentralToolBroker, type ServerToolExecutor } from './toolBroker.ts';
 import {
@@ -181,6 +189,7 @@ export class MultiAgentOrchestrator {
   readonly evidenceStore: EvidenceStore;
   readonly toolBroker: CentralToolBroker;
   readonly resumableRunner: ResumableRunner;
+  readonly providerHealth: ProviderHealthTracker;
 
   private readonly agentInvoker: AgentTurnInvoker;
   private readonly modelName: string;
@@ -200,6 +209,7 @@ export class MultiAgentOrchestrator {
       opts.serverToolExecutor,
     );
     this.resumableRunner = new ResumableRunner(this.store);
+    this.providerHealth = new ProviderHealthTracker();
     this.agentInvoker = opts.agentInvoker ?? invokeAgentTurn;
     this.modelName = opts.modelName ?? REA_AI_MODEL;
     this.workerId = opts.workerId ?? 'rea_orchestrator_1';
@@ -208,6 +218,41 @@ export class MultiAgentOrchestrator {
   private nextId(prefix: string): string {
     this.seq += 1;
     return `${prefix}_${Date.now()}_${this.seq}`;
+  }
+
+  private async recordAudit(input: {
+    ownerId: string;
+    projectId?: string | null;
+    runId?: string | null;
+    taskId?: string | null;
+    agentId?: AgentId | null;
+    actorType: AuditActorType;
+    actorId: string;
+    action: AuditAction;
+    target?: string | null;
+    outcome: AuditOutcome;
+    summary: string;
+    metadata?: Record<string, unknown>;
+    nowIso?: string;
+  }): Promise<void> {
+    await this.store
+      .appendAuditEvent({
+        id: this.nextId('aud'),
+        ownerId: input.ownerId,
+        projectId: input.projectId ?? null,
+        runId: input.runId ?? null,
+        taskId: input.taskId ?? null,
+        agentId: input.agentId ?? null,
+        actorType: input.actorType,
+        actorId: input.actorId,
+        action: input.action,
+        target: input.target ?? null,
+        outcome: input.outcome,
+        summary: safeSnippet(input.summary, 500),
+        metadata: input.metadata ?? {},
+        createdAt: input.nowIso ?? new Date().toISOString(),
+      })
+      .catch(() => {});
   }
 
   async createRun(input: {
@@ -276,6 +321,19 @@ export class MultiAgentOrchestrator {
       },
       createdAt: nowIso,
     });
+    await this.recordAudit({
+      ownerId: saved.ownerId,
+      projectId: saved.projectId,
+      runId: saved.id,
+      actorType: 'user',
+      actorId: saved.ownerId,
+      action: 'run_created',
+      target: saved.projectId,
+      outcome: 'ok',
+      summary: `Started ${saved.agentMode} run with autonomy level ${saved.autonomyLevel} (${selection.selectedAgents.join(', ')}).`,
+      metadata: { selectedAgents: selection.selectedAgents, autonomyLevel: saved.autonomyLevel },
+      nowIso,
+    });
 
     return {
       ok: true,
@@ -287,18 +345,33 @@ export class MultiAgentOrchestrator {
 
   private buildDeterministicPlan(run: RunRecord, selectedAgents: readonly AgentId[]): LeadPlan {
     const tasks: LeadPlan['tasks'] = [];
-    const wantsMutation = run.autonomyLevel >= 2 && /\b(fix|patch|edit|update|refactor|implement|add|remove)\b/i.test(run.userRequest);
+    // Whenever the user grants Autonomy Level 2+ (Scoped Edit / Supervised Action),
+    // Developer AI is permitted to edit supported working-copy formats when desired;
+    // server toolPolicy still strictly enforces path, format, scope, and approval guards.
+    const allowDeveloperEdits = run.autonomyLevel >= 2;
+    const isParallelTeam = selectedAgents.length >= 3;
 
     if (selectedAgents.includes('developer')) {
+      if (isParallelTeam && selectedAgents.includes('lead')) {
+        tasks.push({
+          taskId: 'task_lead_overview',
+          agent: 'lead',
+          title: 'Coordinate Overview & Plan',
+          objective: `Gather active project overview (call list_projects/get_active_project_overview when available) and outline a clear execution checklist for: ${run.userRequest}`,
+          dependsOn: [],
+          priority: 'high',
+          readOnly: true,
+        });
+      }
       tasks.push({
         taskId: 'task_dev_inspect',
         agent: 'developer',
-        title: wantsMutation ? 'Investigate & Prepare Changes' : 'Inspect Project & Findings',
+        title: allowDeveloperEdits ? 'Inspect & Apply Requested Edits' : 'Inspect Project & Findings',
         objective: run.userRequest,
         dependsOn: [],
         priority: 'high',
-        readOnly: !wantsMutation,
-        requiresApproval: wantsMutation && run.autonomyLevel === 3,
+        readOnly: !allowDeveloperEdits,
+        requiresApproval: allowDeveloperEdits && run.autonomyLevel === 3,
       });
     } else {
       tasks.push({
@@ -317,7 +390,7 @@ export class MultiAgentOrchestrator {
         taskId: 'task_research',
         agent: 'research',
         title: 'Technical & Compatibility Research',
-        objective: `Research Android SDK/API compatibility and constraints relevant to: ${run.userRequest.slice(0, 300)}`,
+        objective: `Inspect project metadata/manifest/packers if available and research Android SDK/API compatibility and constraints relevant to: ${run.userRequest.slice(0, 300)}`,
         dependsOn: [],
         priority: 'normal',
         readOnly: true,
@@ -330,8 +403,10 @@ export class MultiAgentOrchestrator {
         taskId: 'task_review',
         agent: 'reviewer',
         title: 'Independent Review & Challenge',
-        objective: 'Independently verify findings, diffs, side effects, and missing checks.',
-        dependsOn: [devId],
+        objective: `Independently inspect project artifacts, manifest/permissions, security posture, and any findings or diffs for: ${run.userRequest.slice(0, 300)}`,
+        // In parallel team mode, Reviewer audits independently right alongside all other agents.
+        // If Developer applies real working-copy edits, a follow-up re-review task is queued dynamically.
+        dependsOn: isParallelTeam ? [] : [devId],
         priority: 'high',
         readOnly: true,
       });
@@ -343,8 +418,8 @@ export class MultiAgentOrchestrator {
         taskId: 'task_testing',
         agent: 'testing',
         title: 'Verification & Test Evidence',
-        objective: 'Plan and execute available checks and report truthful PASSED/FAILED/NOT_RUN status.',
-        dependsOn: reviewId ? [devId, reviewId] : [devId],
+        objective: `Run available diagnostics/preflight tools (run_self_diagnostics, run_rebuild_preflight) and report truthful PASSED/FAILED/NOT_RUN verification status for: ${run.userRequest.slice(0, 300)}`,
+        dependsOn: isParallelTeam ? [] : reviewId ? [devId, reviewId] : [devId],
         priority: 'normal',
         readOnly: true,
       });
@@ -354,6 +429,9 @@ export class MultiAgentOrchestrator {
       runId: run.id,
       goal: run.userRequest.slice(0, 500),
       projectId: run.projectId,
+      version: 1,
+      parentVersion: null,
+      revisionReason: null,
       tasks,
     };
   }
@@ -442,6 +520,29 @@ export class MultiAgentOrchestrator {
       }));
 
       await this.store.upsertTasks(taskRecords);
+      if (run.projectId) {
+        await this.store
+          .upsertTaskMemory({
+            id: this.nextId('mem'),
+            ownerId: run.ownerId,
+            projectId: run.projectId,
+            runId: run.id,
+            taskId: null,
+            category: 'plan_revision',
+            title: `Plan v${validatedPlan.plan.version ?? 1}`,
+            content: safeSnippet(
+              `Scheduled ${taskRecords.length} task(s): ${taskRecords.map((t) => `${t.assignedAgent}:${t.title}`).join('; ')}`,
+              1200,
+            ),
+            evidenceIds: [],
+            sourceAgent: 'lead',
+            status: 'active',
+            expiresAt: null,
+            createdAt: startNow,
+            updatedAt: startNow,
+          })
+          .catch(() => {});
+      }
       run = await this.setRunStatus(run, 'EXECUTING', startNow);
       await this.resumableRunner.saveCheckpoint(run.id, { phase: 'EXECUTING' }, startNow);
     }
@@ -526,6 +627,20 @@ export class MultiAgentOrchestrator {
       const allTasks = await this.store.listTasks(run.id);
       const failedTasks = allTasks.filter((t) => t.status === 'FAILED');
       const allEvidence = await this.evidenceStore.listByRun(run.id, 200);
+      const runEvents = await this.store.listEvents(run.id, undefined, 500);
+      const gateEvents = runEvents.filter((e) => e.eventType === 'REVIEW_GATE_EVALUATED');
+      const latestGate = gateEvents.length > 0 ? gateEvents[gateEvents.length - 1]! : null;
+      if (latestGate && latestGate.safePayload?.['allowed'] === false) {
+        const outcome = String(latestGate.safePayload?.['outcome'] ?? 'blocked_insufficient_evidence');
+        const reasons = Array.isArray(latestGate.safePayload?.['reasons'])
+          ? latestGate.safePayload['reasons'].map(String).join('; ')
+          : '';
+        const reasonMsg = `Independent Reviewer Gate returned ${outcome}${reasons ? `: ${reasons}` : ''}`;
+        partialReasons.push(reasonMsg);
+        if (reasons && !unresolvedIssues.includes(reasons)) {
+          unresolvedIssues.push(reasons);
+        }
+      }
 
       for (const f of failedTasks) {
         partialReasons.push(`Task "${f.title}" (${f.assignedAgent}) failed: ${f.lastError ?? 'unknown error'}`);
@@ -601,15 +716,40 @@ export class MultiAgentOrchestrator {
       safePayload: { title: task.title, attempt: startedTiming.attemptCount },
       createdAt: startIso,
     });
+    await this.recordAudit({
+      ownerId: run.ownerId,
+      projectId: run.projectId,
+      runId: run.id,
+      taskId: task.taskId,
+      agentId: task.assignedAgent,
+      actorType: 'system',
+      actorId: 'orchestrator',
+      action: 'agent_assigned',
+      target: task.taskId,
+      outcome: 'ok',
+      summary: `Assigned "${task.title}" to ${task.assignedAgent} (attempt ${startedTiming.attemptCount}).`,
+      nowIso: startIso,
+    });
 
     const evidenceRecords = await this.evidenceStore.listByRun(run.id, 100);
     const inboxMessages = await this.messageBus.getInbox(run.id, task.assignedAgent, { limit: 30 });
+    const memoryRecords = run.projectId
+      ? await this.store
+          .listTaskMemory({
+            ownerId: run.ownerId,
+            projectId: run.projectId,
+            limit: 25,
+            nowIso: startIso,
+          })
+          .catch(() => [])
+      : [];
     const ctx = buildAgentTurnContext({
       agentId: task.assignedAgent,
       run,
       task: runningTask,
       evidenceRecords,
       inboxMessages,
+      memoryRecords,
     });
 
     await this.store.appendEvent({
@@ -628,81 +768,449 @@ export class MultiAgentOrchestrator {
       createdAt: startIso,
     });
 
-    const invocation = await this.agentInvoker({
-      agentId: task.assignedAgent,
-      inputText: ctx.contextText,
-      perCallTimeoutMs: run.budget.perCallTimeoutMs,
-    });
+    const agentDef = getAgentDefinition(task.assignedAgent);
+    const maxRounds = Math.max(1, Math.min(agentDef.maxToolRounds, run.budget.maxAgentTurnsPerTask));
+    const workingSteps: unknown[] = [
+      {
+        type: 'user_input',
+        content: [{ type: 'text', text: ctx.contextText }],
+      },
+    ];
 
-    const finishIso = new Date().toISOString();
+    let finalModel = this.modelName;
+    let finalCredentialSource = 'shared_fallback';
+    let finalAllowedToolsCount = 0;
+    let finalText = '';
+    let lastInvocationDurationMs = 0;
+    let appliedEditCount = 0;
+    let toolCallsExecuted = 0;
+    const seenToolResults: Array<{ name: string; ok: boolean; summary: string }> = [];
+    const clientToolTimeoutMs = Math.max(15_000, Math.min(120_000, run.budget.perCallTimeoutMs * 2));
 
-    if (!invocation.ok) {
-      if (invocation.error.pauseForQuota) {
-        const pausedTiming = recordTaskPaused(runningTask.timing, finishIso);
+    for (let round = 0; round < maxRounds; round += 1) {
+      const invocation = await this.agentInvoker({
+        agentId: task.assignedAgent,
+        inputText: ctx.contextText,
+        inputSteps: round === 0 ? undefined : workingSteps,
+        perCallTimeoutMs: run.budget.perCallTimeoutMs,
+      });
+
+      const roundFinishIso = new Date().toISOString();
+
+      if (!invocation.ok) {
+        const legacyFail = invocation as unknown as {
+          code?: string;
+          message?: string;
+          status?: number;
+          pauseForQuota?: boolean;
+          retryAfterSeconds?: number | null;
+        };
+        const invErr = invocation.error;
+        const errCode = invErr?.code ?? legacyFail.code ?? 'PROVIDER_ERROR';
+        const errStatus = invErr?.status ?? legacyFail.status ?? 500;
+        const errMessage = invErr?.message ?? legacyFail.message ?? `Provider error (${errCode})`;
+        const errQuotaPaused =
+          invErr?.pauseForQuota ??
+          legacyFail.pauseForQuota ??
+          /RESOURCE_EXHAUSTED|RATE_LIMITED/i.test(errCode);
+        const errRetryAfter = invErr?.retryAfterSeconds ?? legacyFail.retryAfterSeconds ?? null;
+        const failDurationMs = typeof invocation.durationMs === 'number' ? invocation.durationMs : 0;
+        const failModel = invocation.model ?? this.modelName;
+        const failSource = invocation.credentialSource ?? 'shared_fallback';
+        this.providerHealth.recordOutcome({
+          agentId: task.assignedAgent,
+          ok: false,
+          model: failModel,
+          durationMs: failDurationMs,
+          retryCount: invocation.retryCount ?? 0,
+          usedFallbackModel: invocation.usedFallbackModel ?? false,
+          errorCode: errCode,
+          quotaPaused: errQuotaPaused,
+          retryAfterSeconds: errRetryAfter,
+          nowMs: Date.parse(roundFinishIso),
+        });
+        await this.store
+          .recordProviderUsage({
+            id: this.nextId('use'),
+            ownerId: run.ownerId,
+            runId: run.id,
+            taskId: task.taskId,
+            agentId: task.assignedAgent,
+            provider: 'gemini',
+            model: failModel,
+            credentialSource: failSource,
+            ok: false,
+            errorCode: errCode,
+            httpStatus: errStatus,
+            retryCount: invocation.retryCount ?? 0,
+            usedFallbackModel: invocation.usedFallbackModel ?? false,
+            durationMs: failDurationMs,
+            inputTokens: null,
+            outputTokens: null,
+            totalTokens: null,
+            quotaPaused: errQuotaPaused,
+            retryAfterSeconds: errRetryAfter,
+            createdAt: roundFinishIso,
+          })
+          .catch(() => {});
+
+        if (errQuotaPaused) {
+          await this.recordAudit({
+            ownerId: run.ownerId,
+            projectId: run.projectId,
+            runId: run.id,
+            taskId: task.taskId,
+            agentId: task.assignedAgent,
+            actorType: 'agent',
+            actorId: task.assignedAgent,
+            action: 'quota_paused',
+            target: failModel,
+            outcome: 'paused',
+            summary: `${task.assignedAgent} paused on provider quota (${errRetryAfter ?? 60}s cooldown).`,
+            nowIso: roundFinishIso,
+          });
+          const pausedTiming = recordTaskPaused(runningTask.timing, roundFinishIso);
+          await this.store.updateTask(run.id, task.taskId, {
+            status: 'READY',
+            timing: pausedTiming,
+            lastError: errMessage,
+            updatedAt: roundFinishIso,
+          });
+          await this.store.appendEvent({
+            id: this.nextId('evt'),
+            runId: run.id,
+            taskId: task.taskId,
+            agentId: task.assignedAgent,
+            eventType: 'AGENT_QUOTA_PAUSE',
+            safePayload: {
+              message: errMessage,
+              retryAfterSeconds: errRetryAfter,
+            },
+            createdAt: roundFinishIso,
+          });
+          return {
+            quotaPaused: {
+              retryAfterSeconds: errRetryAfter,
+              message: errMessage,
+            },
+          };
+        }
+
+        // If earlier tool rounds already produced real progress, finish with a truthful partial summary
+        if (toolCallsExecuted > 0) {
+          finalText =
+            finalText ||
+            `Completed ${toolCallsExecuted} tool call(s) before pausing on provider error: ${errMessage}`;
+          break;
+        }
+
+        const failedTiming = recordTaskCompleted(runningTask.timing, roundFinishIso);
         await this.store.updateTask(run.id, task.taskId, {
-          status: 'READY',
-          timing: pausedTiming,
-          lastError: invocation.error.message,
-          updatedAt: finishIso,
+          status: 'FAILED',
+          timing: failedTiming,
+          lastError: errMessage,
+          updatedAt: roundFinishIso,
         });
         await this.store.appendEvent({
           id: this.nextId('evt'),
           runId: run.id,
           taskId: task.taskId,
           agentId: task.assignedAgent,
-          eventType: 'AGENT_QUOTA_PAUSE',
+          eventType: 'TASK_FAILED',
           safePayload: {
-            message: invocation.error.message,
-            retryAfterSeconds: invocation.error.retryAfterSeconds,
+            error: errMessage,
+            code: errCode,
+            durationMs: failedTiming.activeDurationMs,
           },
-          createdAt: finishIso,
+          createdAt: roundFinishIso,
         });
-        return {
-          quotaPaused: {
-            retryAfterSeconds: invocation.error.retryAfterSeconds,
-            message: invocation.error.message,
-          },
-        };
+        if (run.projectId) {
+          await this.store
+            .upsertTaskMemory({
+              id: this.nextId('mem'),
+              ownerId: run.ownerId,
+              projectId: run.projectId,
+              runId: run.id,
+              taskId: task.taskId,
+              category: 'failed_approach',
+              title: `Failed: ${task.title}`,
+              content: safeSnippet(`${task.assignedAgent} failed (${errCode}): ${errMessage}`, 1000),
+              evidenceIds: [],
+              sourceAgent: task.assignedAgent,
+              status: 'active',
+              expiresAt: null,
+              createdAt: roundFinishIso,
+              updatedAt: roundFinishIso,
+            })
+            .catch(() => {});
+        }
+        return { partialReason: `${task.assignedAgent} task "${task.title}" failed: ${errMessage}` };
       }
 
-      const failedTiming = recordTaskCompleted(runningTask.timing, finishIso);
-      await this.store.updateTask(run.id, task.taskId, {
-        status: 'FAILED',
-        timing: failedTiming,
-        lastError: invocation.error.message,
-        updatedAt: finishIso,
-      });
-      await this.store.appendEvent({
-        id: this.nextId('evt'),
-        runId: run.id,
-        taskId: task.taskId,
+      finalModel = invocation.model;
+      finalCredentialSource = invocation.credentialSource;
+      finalAllowedToolsCount = Array.isArray(invocation.allowedToolsSent)
+        ? invocation.allowedToolsSent.length
+        : 0;
+      lastInvocationDurationMs += invocation.durationMs;
+      this.providerHealth.recordOutcome({
         agentId: task.assignedAgent,
-        eventType: 'TASK_FAILED',
-        safePayload: {
-          error: invocation.error.message,
-          code: invocation.error.code,
-          durationMs: failedTiming.activeDurationMs,
+        ok: true,
+        model: invocation.model,
+        durationMs: invocation.durationMs,
+        retryCount: invocation.retryCount ?? 0,
+        usedFallbackModel: invocation.usedFallbackModel ?? false,
+        inputTokens: invocation.usage?.inputTokens ?? null,
+        outputTokens: invocation.usage?.outputTokens ?? null,
+        totalTokens: invocation.usage?.totalTokens ?? null,
+        nowMs: Date.parse(roundFinishIso),
+      });
+      await this.store
+        .recordProviderUsage({
+          id: this.nextId('use'),
+          ownerId: run.ownerId,
+          runId: run.id,
+          taskId: task.taskId,
+          agentId: task.assignedAgent,
+          provider: 'gemini',
+          model: invocation.model,
+          credentialSource: invocation.credentialSource,
+          ok: true,
+          errorCode: null,
+          httpStatus: 200,
+          retryCount: invocation.retryCount ?? 0,
+          usedFallbackModel: invocation.usedFallbackModel ?? false,
+          durationMs: invocation.durationMs,
+          inputTokens: invocation.usage?.inputTokens ?? null,
+          outputTokens: invocation.usage?.outputTokens ?? null,
+          totalTokens: invocation.usage?.totalTokens ?? null,
+          quotaPaused: false,
+          retryAfterSeconds: null,
+          createdAt: roundFinishIso,
+        })
+        .catch(() => {});
+      if (invocation.text && invocation.text.trim().length > 0) {
+        finalText = invocation.text.trim();
+      }
+
+      const steps = Array.isArray(invocation.steps) ? invocation.steps : [];
+      if (steps.length > 0) {
+        workingSteps.push(...steps);
+      }
+
+      const preExecutedCallIds = new Set<string>();
+      const preExecutedNamesWithoutId = new Set<string>();
+      for (const s of steps) {
+        if (!s || typeof s !== 'object') continue;
+        const rec = s as Record<string, unknown>;
+        if (rec['type'] === 'function_result') {
+          if (typeof rec['call_id'] === 'string' && rec['call_id'].length > 0) {
+            preExecutedCallIds.add(rec['call_id']);
+          } else if (typeof rec['name'] === 'string' && rec['name'].length > 0) {
+            preExecutedNamesWithoutId.add(rec['name']);
+          }
+        }
+      }
+
+      // Identify executable function_call steps returned by Gemini that need broker execution
+      const functionCalls = steps.filter(
+        (s): s is Record<string, unknown> & { type: 'function_call'; id: string; name: string } => {
+          if (!s || typeof s !== 'object') return false;
+          const rec = s as Record<string, unknown>;
+          if (rec['type'] !== 'function_call') return false;
+          if (typeof rec['id'] !== 'string' || rec['id'].length === 0) return false;
+          if (typeof rec['name'] !== 'string' || rec['name'].length === 0) return false;
+          return !preExecutedCallIds.has(rec['id']);
         },
-        createdAt: finishIso,
+      );
+      const executableIds = new Set(functionCalls.map((c) => c.id));
+
+      // Stream thoughts and any passive/pre-executed tool steps into the live event log
+      const passiveSteps = steps.filter((s) => {
+        if (!s || typeof s !== 'object') return false;
+        const rec = s as Record<string, unknown>;
+        if (rec['type'] === 'thought') return true;
+        if (rec['type'] === 'function_result') return true;
+        if (rec['type'] === 'function_call') {
+          const id = typeof rec['id'] === 'string' ? rec['id'] : '';
+          if (id && executableIds.has(id)) return false;
+          return !id || preExecutedCallIds.has(id) || (typeof rec['name'] === 'string' && preExecutedNamesWithoutId.has(rec['name']));
+        }
+        return false;
       });
-      return { partialReason: `${task.assignedAgent} task "${task.title}" failed: ${invocation.error.message}` };
+      const liveEvents = extractLiveStepEvents(passiveSteps);
+      for (const stepEvt of liveEvents) {
+        await this.store.appendEvent({
+          id: this.nextId('evt'),
+          runId: run.id,
+          taskId: task.taskId,
+          agentId: task.assignedAgent,
+          eventType: stepEvt.eventType,
+          safePayload: stepEvt.safePayload,
+          createdAt: roundFinishIso,
+        });
+      }
+
+      if (functionCalls.length === 0) {
+        break;
+      }
+
+      const resultSteps: unknown[] = [];
+
+      for (const call of functionCalls) {
+        const callIso = new Date().toISOString();
+        const callId = call.id;
+        const toolName = call.name;
+        const rawArgs = call['arguments'] ?? call['args'];
+        const callArgs =
+          rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+            ? (rawArgs as Record<string, unknown>)
+            : {};
+
+        await this.store.appendEvent({
+          id: this.nextId('evt'),
+          runId: run.id,
+          taskId: task.taskId,
+          agentId: task.assignedAgent,
+          eventType: 'AGENT_TOOL_CALL',
+          safePayload: {
+            toolName,
+            argumentsPreview: safeSnippet(callArgs, 2400),
+          },
+          createdAt: callIso,
+        });
+
+        const brokerRes = await this.toolBroker.invoke({
+          ownerId: run.ownerId,
+          runId: run.id,
+          taskId: task.taskId,
+          agentId: task.assignedAgent,
+          toolName,
+          arguments: callArgs,
+          requireEditApproval: run.autonomyLevel === 3,
+          nowIso: callIso,
+        });
+
+        let toolPayload: { ok: boolean; summary: string; data?: unknown; error?: string; code?: string; approvalRequired?: boolean; approvalId?: string };
+
+        if (brokerRes.status === 'EXECUTED') {
+          toolPayload = {
+            ok: brokerRes.ok,
+            summary: brokerRes.summary,
+            data: brokerRes.result,
+          };
+        } else if (brokerRes.status === 'PENDING_CLIENT_EXECUTION') {
+          const waited = await this.toolBroker.waitForClientToolResult(
+            brokerRes.requestId,
+            clientToolTimeoutMs,
+          );
+          toolPayload = {
+            ok: waited.ok,
+            summary: waited.summary,
+            data: waited.result,
+            ...(waited.error ? { error: waited.error } : {}),
+          };
+        } else if (brokerRes.status === 'APPROVAL_REQUIRED') {
+          toolPayload = {
+            ok: false,
+            approvalRequired: true,
+            approvalId: brokerRes.approvalId,
+            summary: `Awaiting user approval for ${toolName}: ${brokerRes.actionSummary}`,
+            error: brokerRes.reason,
+          };
+        } else {
+          toolPayload = {
+            ok: false,
+            code: brokerRes.code,
+            summary: `Tool denied (${brokerRes.code}): ${brokerRes.reason}`,
+            error: brokerRes.reason,
+          };
+        }
+
+        toolCallsExecuted += 1;
+        seenToolResults.push({ name: toolName, ok: toolPayload.ok, summary: toolPayload.summary });
+        if (
+          toolPayload.ok &&
+          (toolName === 'write_working_copy_file' ||
+            toolName === 'patch_working_copy_file' ||
+            toolName === 'restore_working_copy_revision')
+        ) {
+          appliedEditCount += 1;
+          await this.recordAudit({
+            ownerId: run.ownerId,
+            projectId: run.projectId,
+            runId: run.id,
+            taskId: task.taskId,
+            agentId: task.assignedAgent,
+            actorType: 'agent',
+            actorId: task.assignedAgent,
+            action: 'file_changed',
+            target: typeof callArgs['path'] === 'string' ? callArgs['path'] : toolName,
+            outcome: 'ok',
+            summary: toolPayload.summary,
+            nowIso: new Date().toISOString(),
+          });
+        }
+        if (toolName === 'run_self_diagnostics' || toolName === 'run_rebuild_preflight') {
+          await this.recordAudit({
+            ownerId: run.ownerId,
+            projectId: run.projectId,
+            runId: run.id,
+            taskId: task.taskId,
+            agentId: task.assignedAgent,
+            actorType: 'agent',
+            actorId: task.assignedAgent,
+            action: 'test_executed',
+            target: toolName,
+            outcome: toolPayload.ok ? 'ok' : 'failed',
+            summary: toolPayload.summary,
+            nowIso: new Date().toISOString(),
+          });
+        }
+
+        await this.store.appendEvent({
+          id: this.nextId('evt'),
+          runId: run.id,
+          taskId: task.taskId,
+          agentId: task.assignedAgent,
+          eventType: 'AGENT_TOOL_RESULT',
+          safePayload: {
+            toolName,
+            ok: toolPayload.ok,
+            summary: safeSnippet(toolPayload.summary, 400),
+            resultPreview: safeSnippet(toolPayload.data ?? toolPayload.error ?? toolPayload.summary, 2400),
+          },
+          createdAt: new Date().toISOString(),
+        });
+
+        resultSteps.push({
+          type: 'function_result',
+          call_id: callId,
+          name: toolName,
+          result: JSON.stringify(toolPayload),
+        });
+
+        // Update task heartbeat so live timers stay accurate during long tool sequences
+        const hbIso = new Date().toISOString();
+        await this.store.updateTask(run.id, task.taskId, {
+          timing: { ...runningTask.timing, lastHeartbeatAt: hbIso },
+          updatedAt: hbIso,
+        });
+      }
+
+      workingSteps.push(...resultSteps);
     }
 
+    const finishIso = new Date().toISOString();
     const doneTiming = recordTaskCompleted(runningTask.timing, finishIso);
-    const text = invocation.text || `${task.assignedAgent} completed task "${task.title}".`;
-
-    const stepEvents = extractLiveStepEvents(invocation.steps);
-    for (const stepEvt of stepEvents) {
-      await this.store.appendEvent({
-        id: this.nextId('evt'),
-        runId: run.id,
-        taskId: task.taskId,
-        agentId: task.assignedAgent,
-        eventType: stepEvt.eventType,
-        safePayload: stepEvt.safePayload,
-        createdAt: finishIso,
-      });
-    }
+    const text =
+      finalText ||
+      (seenToolResults.length > 0
+        ? `Executed ${seenToolResults.length} tool call(s):\n${seenToolResults
+            .slice(0, 12)
+            .map((r) => `- ${r.name}: ${r.summary}`)
+            .join('\n')}`
+        : `${task.assignedAgent} completed task "${task.title}".`);
 
     await this.store.appendEvent({
       id: this.nextId('evt'),
@@ -712,12 +1220,12 @@ export class MultiAgentOrchestrator {
       eventType: 'AGENT_CODE_OUTPUT',
       safePayload: {
         title: task.title,
-        model: invocation.model,
-        credentialSource: invocation.credentialSource,
-        durationMs: invocation.durationMs,
-        toolsAvailableCount: Array.isArray(invocation.allowedToolsSent)
-          ? invocation.allowedToolsSent.length
-          : 0,
+        model: finalModel,
+        credentialSource: finalCredentialSource,
+        durationMs: lastInvocationDurationMs,
+        toolsAvailableCount: finalAllowedToolsCount,
+        toolsExecutedCount: toolCallsExecuted,
+        appliedEditCount,
         output: safeSnippet(text, 6000),
       },
       createdAt: finishIso,
@@ -738,7 +1246,7 @@ export class MultiAgentOrchestrator {
       sourceTool: null,
       sourceReference: run.projectId,
       summary: text.slice(0, 600),
-      payload: { text, model: invocation.model, durationMs: invocation.durationMs },
+      payload: { text, model: finalModel, durationMs: lastInvocationDurationMs, appliedEditCount },
       confidence: task.assignedAgent === 'developer' ? 'MEDIUM' : 'HIGH',
       nowIso: finishIso,
     });
@@ -755,7 +1263,9 @@ export class MultiAgentOrchestrator {
             ? 'TEST_RESULT'
             : task.assignedAgent === 'research'
               ? 'RESEARCH_RESULT'
-              : 'TASK_COMPLETED',
+              : appliedEditCount > 0
+                ? 'CHANGE_APPLIED'
+                : 'TASK_COMPLETED',
       payload: { summary: text.slice(0, 1200) },
       nowIso: finishIso,
     });
@@ -775,15 +1285,110 @@ export class MultiAgentOrchestrator {
         title: task.title,
         activeDurationMs: doneTiming.activeDurationMs,
         queueWaitMs: doneTiming.queueWaitMs,
+        toolsExecutedCount: toolCallsExecuted,
+        appliedEditCount,
       },
       createdAt: finishIso,
     });
 
-    // Review loop handling
+    // When Developer actually applies working-copy edits during a parallel run,
+    // queue targeted post-edit review & verification tasks so diffs are independently verified.
+    if (task.assignedAgent === 'developer' && appliedEditCount > 0 && task.taskId === 'task_dev_inspect') {
+      const existingTasks = await this.store.listTasks(run.id);
+      const followUps: TaskRecord[] = [];
+      if (run.preferences.includeIndependentReview && !existingTasks.some((t) => t.taskId === 'task_post_edit_review')) {
+        followUps.push({
+          taskId: 'task_post_edit_review',
+          runId: run.id,
+          projectId: run.projectId,
+          title: 'Re-Review Applied Edits',
+          objective: `Independently verify the ${appliedEditCount} working-copy edit(s) just saved by Developer AI.`,
+          assignedAgent: 'reviewer',
+          priority: 'high',
+          dependsOn: [task.taskId],
+          status: 'READY',
+          inputEvidenceIds: [],
+          outputEvidenceIds: [],
+          createdAt: finishIso,
+          updatedAt: finishIso,
+          attemptCount: 0,
+          maxAttempts: run.budget.maxTaskAttempts,
+          timeoutAt: null,
+          requiresApproval: false,
+          readOnly: true,
+          timing: createEmptyTaskTiming(finishIso),
+        });
+      }
+      if (run.preferences.runAvailableTests && !existingTasks.some((t) => t.taskId === 'task_post_edit_test')) {
+        followUps.push({
+          taskId: 'task_post_edit_test',
+          runId: run.id,
+          projectId: run.projectId,
+          title: 'Verify Applied Edits',
+          objective: `Run rebuild preflight and diagnostics against the ${appliedEditCount} working-copy edit(s) just saved by Developer AI.`,
+          assignedAgent: 'testing',
+          priority: 'normal',
+          dependsOn: [task.taskId],
+          status: 'READY',
+          inputEvidenceIds: [],
+          outputEvidenceIds: [],
+          createdAt: finishIso,
+          updatedAt: finishIso,
+          attemptCount: 0,
+          maxAttempts: run.budget.maxTaskAttempts,
+          timeoutAt: null,
+          requiresApproval: false,
+          readOnly: true,
+          timing: createEmptyTaskTiming(finishIso),
+        });
+      }
+      if (followUps.length > 0) {
+        await this.store.upsertTasks(followUps);
+      }
+    }
+
+    // Review loop handling with Independent Reviewer Gate evaluation
     if (task.assignedAgent === 'reviewer') {
       const parsed = tryParseJson(text);
       const revCheck = parsed ? validateReviewResult(parsed) : null;
       if (revCheck?.ok) {
+        const runEvidence = await this.evidenceStore.listByRun(run.id, 120);
+        const gate = evaluateIndependentReviewerGate({
+          reviewerAgent: 'reviewer',
+          authorAgent: 'developer',
+          review: revCheck.value,
+          evidenceRecords: runEvidence,
+        });
+        await this.store.appendEvent({
+          id: this.nextId('evt'),
+          runId: run.id,
+          taskId: task.taskId,
+          agentId: 'reviewer',
+          eventType: 'REVIEW_GATE_EVALUATED',
+          safePayload: {
+            outcome: gate.outcome,
+            allowed: gate.allowed,
+            requiresNewReview: gate.requiresNewReview,
+            hasDirectArtifactOrDiffEvidence: gate.hasDirectArtifactOrDiffEvidence,
+            conditions: gate.conditions,
+            reasons: gate.reasons,
+          },
+          createdAt: finishIso,
+        });
+        await this.messageBus.publish({
+          runId: run.id,
+          taskId: task.taskId,
+          fromAgent: 'reviewer',
+          toAgent: 'lead',
+          messageType: gate.allowed ? 'REVIEW_PASSED' : 'REVIEW_REJECTED',
+          payload: {
+            summary: `[${gate.outcome}] ${revCheck.value.summary}`.slice(0, 1200),
+            outcome: gate.outcome,
+            conditions: gate.conditions,
+            reasons: gate.reasons,
+          },
+          nowIso: finishIso,
+        });
         if (revCheck.value.decision === 'REQUEST_CHANGES') {
           const used = this.reviewCyclesByRun.get(run.id) ?? 0;
           if (used < run.budget.maxReviewCycles) {
@@ -857,6 +1462,8 @@ export class MultiAgentOrchestrator {
             unresolvedIssue: revCheck.value.summary,
           };
         }
+        // Finalization checks the latest REVIEW_GATE_EVALUATED event so a parallel
+        // pre-edit review lacking diffs does not override a subsequent post-edit review.
       }
     }
 
@@ -888,22 +1495,59 @@ export class MultiAgentOrchestrator {
     approvalId: string;
     userId: string;
     nowIso?: string;
+    ttlMs?: number;
   }) {
+    const nowIso = input.nowIso ?? new Date().toISOString();
     const run = await this.store.getRun(input.runId, input.ownerId);
     if (!run) return { ok: false as const, reason: 'Run not found or unauthorized.' };
-    const res = this.approvals.approve(input.approvalId, input.userId, input.nowIso);
-    if (!res.ok) return res;
-    await this.store.upsertApproval(res.approval);
+    if (!isHumanApproverId(input.userId)) {
+      return {
+        ok: false as const,
+        reason: 'Only a verified human user can approve actions; AI agents cannot grant approval.',
+      };
+    }
+    const nowMs = Date.parse(nowIso);
+    const expiresAt = Number.isFinite(nowMs)
+      ? new Date(nowMs + (input.ttlMs ?? DEFAULT_APPROVAL_TTL_MS)).toISOString()
+      : null;
+    const res = await this.store.decideApprovalAtomic({
+      approvalId: input.approvalId,
+      runId: run.id,
+      status: 'APPROVED',
+      approvedByUser: input.userId.trim(),
+      nowIso,
+      expiresAt,
+    });
+    if (!res.ok) return { ok: false as const, reason: res.reason };
+    this.approvals.syncRecord(res.approval);
     await this.store.appendEvent({
       id: this.nextId('evt'),
       runId: run.id,
       taskId: res.approval.taskId,
       agentId: null,
       eventType: 'APPROVAL_GRANTED',
-      safePayload: { approvalId: res.approval.id, toolName: res.approval.toolName },
-      createdAt: input.nowIso ?? new Date().toISOString(),
+      safePayload: {
+        approvalId: res.approval.id,
+        toolName: res.approval.toolName,
+        expiresAt: res.approval.expiresAt ?? null,
+      },
+      createdAt: nowIso,
     });
-    return res;
+    await this.recordAudit({
+      ownerId: run.ownerId,
+      projectId: run.projectId,
+      runId: run.id,
+      taskId: res.approval.taskId,
+      actorType: 'user',
+      actorId: input.userId.trim(),
+      action: 'approval_granted',
+      target: res.approval.toolName ?? res.approval.id,
+      outcome: 'ok',
+      summary: `Approved action "${res.approval.actionSummary}".`,
+      metadata: { approvalId: res.approval.id, expiresAt: res.approval.expiresAt ?? null },
+      nowIso,
+    });
+    return { ok: true as const, approval: res.approval };
   }
 
   async rejectAction(input: {
@@ -913,11 +1557,24 @@ export class MultiAgentOrchestrator {
     userId: string;
     nowIso?: string;
   }) {
+    const nowIso = input.nowIso ?? new Date().toISOString();
     const run = await this.store.getRun(input.runId, input.ownerId);
     if (!run) return { ok: false as const, reason: 'Run not found or unauthorized.' };
-    const res = this.approvals.reject(input.approvalId, input.userId, input.nowIso);
-    if (!res.ok) return res;
-    await this.store.upsertApproval(res.approval);
+    if (!isHumanApproverId(input.userId)) {
+      return {
+        ok: false as const,
+        reason: 'Only a human user can record an approval rejection.',
+      };
+    }
+    const res = await this.store.decideApprovalAtomic({
+      approvalId: input.approvalId,
+      runId: run.id,
+      status: 'REJECTED',
+      approvedByUser: input.userId.trim(),
+      nowIso,
+    });
+    if (!res.ok) return { ok: false as const, reason: res.reason };
+    this.approvals.syncRecord(res.approval);
     await this.store.appendEvent({
       id: this.nextId('evt'),
       runId: run.id,
@@ -925,9 +1582,23 @@ export class MultiAgentOrchestrator {
       agentId: null,
       eventType: 'APPROVAL_REJECTED',
       safePayload: { approvalId: res.approval.id, toolName: res.approval.toolName },
-      createdAt: input.nowIso ?? new Date().toISOString(),
+      createdAt: nowIso,
     });
-    return res;
+    await this.recordAudit({
+      ownerId: run.ownerId,
+      projectId: run.projectId,
+      runId: run.id,
+      taskId: res.approval.taskId,
+      actorType: 'user',
+      actorId: input.userId.trim(),
+      action: 'approval_rejected',
+      target: res.approval.toolName ?? res.approval.id,
+      outcome: 'denied',
+      summary: `Rejected action "${res.approval.actionSummary}".`,
+      metadata: { approvalId: res.approval.id },
+      nowIso,
+    });
+    return { ok: true as const, approval: res.approval };
   }
 
   async cancelRun(input: { ownerId: string; runId: string; nowIso?: string }) {
@@ -937,6 +1608,7 @@ export class MultiAgentOrchestrator {
     if (isTerminalRunStatus(run.status)) {
       return { ok: false as const, reason: `Run is already ${run.status}.` };
     }
+    await this.toolBroker.cancelPendingForRunAsync(run.id, nowIso);
     const tasks = await this.store.listTasks(run.id);
     for (const t of tasks) {
       if (!isTerminalTaskStatus(t.status)) {
@@ -950,6 +1622,18 @@ export class MultiAgentOrchestrator {
     const timing = aggregateRunTiming(run.id, run.createdAt, nowIso, updatedTasks, nowIso);
     await this.store.updateRun(run.id, { timing, updatedAt: nowIso });
     const cancelled = await this.setRunStatus(run, 'CANCELLED', nowIso);
+    await this.recordAudit({
+      ownerId: run.ownerId,
+      projectId: run.projectId,
+      runId: run.id,
+      actorType: 'user',
+      actorId: run.ownerId,
+      action: 'run_cancelled',
+      target: run.id,
+      outcome: 'cancelled',
+      summary: `Cancelled run "${run.id}".`,
+      nowIso,
+    });
     return { ok: true as const, run: cancelled };
   }
 
@@ -968,6 +1652,20 @@ export class MultiAgentOrchestrator {
       maxAttempts: nextMaxAttempts,
       lastError: undefined,
       updatedAt: nowIso,
+    });
+    await this.recordAudit({
+      ownerId: run.ownerId,
+      projectId: run.projectId,
+      runId: run.id,
+      taskId: task.taskId,
+      agentId: task.assignedAgent,
+      actorType: 'user',
+      actorId: run.ownerId,
+      action: 'task_retried',
+      target: task.taskId,
+      outcome: 'ok',
+      summary: `Retried failed task "${task.title}" (${task.assignedAgent}).`,
+      nowIso,
     });
     return { ok: true as const, task: updated! };
   }

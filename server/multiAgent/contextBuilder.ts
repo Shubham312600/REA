@@ -4,6 +4,7 @@ import {
   type AgentMessage,
   type EvidenceRecord,
   type RunRecord,
+  type TaskMemoryRecord,
   type TaskRecord,
 } from '../../src/features/ai/multiAgent/index.ts';
 import { redactForPersistence } from './store/index.ts';
@@ -14,6 +15,7 @@ export interface BuildContextInput {
   task: TaskRecord;
   evidenceRecords: readonly EvidenceRecord[];
   inboxMessages: readonly AgentMessage[];
+  memoryRecords?: readonly TaskMemoryRecord[];
   priorSummary?: string;
   budgetCharsOverride?: number;
 }
@@ -22,6 +24,7 @@ export interface BuiltAgentContext {
   contextText: string;
   includedEvidenceIds: string[];
   includedMessageIds: string[];
+  includedMemoryIds: string[];
   truncatedCount: number;
   charCount: number;
   hasDirectArtifactEvidence: boolean;
@@ -44,6 +47,11 @@ function formatMessageLine(msg: AgentMessage): string {
       ? msg.payload.summary
       : JSON.stringify(msg.payload);
   return `- [${msg.messageId} | ${msg.fromAgent} -> ${msg.toAgent} | ${msg.messageType}] ${summary.slice(0, 600)}`;
+}
+
+function formatMemoryLine(mem: TaskMemoryRecord): string {
+  const refs = mem.evidenceIds.length > 0 ? ` | refs:${mem.evidenceIds.slice(0, 4).join(',')}` : '';
+  return `- [${mem.category} | ${mem.title}${refs}] ${mem.content.slice(0, 450)}`;
 }
 
 /**
@@ -157,6 +165,53 @@ export function buildAgentTurnContext(input: BuildContextInput): BuiltAgentConte
     }
   }
 
+  // Defensively filter scoped memory strictly to matching ownerId + projectId + active + non-expired
+  const expectedProjectId = input.run.projectId ?? '';
+  const nowMs = Date.now();
+  const scopedMemory = (input.memoryRecords ?? []).filter((m) => {
+    if (!expectedProjectId) return false;
+    if (m.ownerId !== input.run.ownerId) return false;
+    if (m.projectId !== expectedProjectId) return false;
+    if (m.status !== 'active') return false;
+    if (m.expiresAt) {
+      const exp = Date.parse(m.expiresAt);
+      if (Number.isFinite(exp) && exp <= nowMs) return false;
+    }
+    return true;
+  });
+
+  const includedMemoryIds: string[] = [];
+  if (scopedMemory.length > 0) {
+    const priorityRank = (cat: TaskMemoryRecord['category']) => {
+      if (cat === 'constraint' || cat === 'project_fact') return 0;
+      if (cat === 'failed_approach' || cat === 'plan_revision') return 1;
+      if (cat === 'challenge' || cat === 'resolution') return 2;
+      if (cat === 'open_question' || cat === 'assumption') return 3;
+      return 4;
+    };
+    const sortedMemory = [...scopedMemory].sort((a, b) => priorityRank(a.category) - priorityRank(b.category));
+    const memHeader = '\n## Scoped Project Memory';
+    if (usedChars + memHeader.length < maxChars) {
+      const lines = [memHeader];
+      usedChars += memHeader.length;
+      for (const mem of sortedMemory) {
+        const line = `\n${redactForPersistence(formatMemoryLine(mem))}`;
+        if (usedChars + line.length > maxChars) {
+          truncatedCount += 1;
+          continue;
+        }
+        lines.push(line);
+        usedChars += line.length;
+        includedMemoryIds.push(mem.id);
+      }
+      if (includedMemoryIds.length > 0) {
+        sections.push(lines.join(''));
+      }
+    } else {
+      truncatedCount += sortedMemory.length;
+    }
+  }
+
   if (truncatedCount > 0) {
     const note = `\n\n_Note: ${truncatedCount} older or lower-priority item(s) omitted to stay within context budget._`;
     if (usedChars + note.length <= maxChars + 120) {
@@ -169,6 +224,7 @@ export function buildAgentTurnContext(input: BuildContextInput): BuiltAgentConte
     contextText,
     includedEvidenceIds,
     includedMessageIds,
+    includedMemoryIds,
     truncatedCount,
     charCount: contextText.length,
     hasDirectArtifactEvidence,

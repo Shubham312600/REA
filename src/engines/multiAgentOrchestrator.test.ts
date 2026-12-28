@@ -52,6 +52,18 @@ describe('Multi-Agent Batch 10: Orchestrator Core & Review/Testing Loops', () =>
     assert.equal(created.ok, true);
     if (!created.ok) return;
 
+    await orch.evidenceStore.record({
+      runId: created.run.id,
+      taskId: null,
+      agentId: 'reviewer',
+      evidenceType: 'ARTIFACT_READ',
+      sourceTool: 'read_working_copy_file',
+      sourceReference: 'AndroidManifest.xml',
+      summary: 'Direct read of AndroidManifest.xml before review approval.',
+      payload: { path: 'AndroidManifest.xml' },
+      confidence: 'HIGH',
+    });
+
     const executed = await orch.executeRun({ ownerId: 'owner_1', runId: created.run.id });
     assert.equal(executed.ok, true);
     if (!executed.ok) return;

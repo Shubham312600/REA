@@ -15,6 +15,12 @@ import {
 import { useAppState } from '../state/AppStateContext';
 import { CAPABILITY_IDS, type CapabilityDescriptor, type ExecutionMode } from '../features/localExecution/executionContracts';
 import { resolveCapabilityMatrix } from '../features/localExecution/capabilityResolver';
+import {
+  buildAuthoritativeCapabilityReport,
+  deriveShizukuLifecycleState,
+  sanitizePluginDiagnosticsReport,
+  type ExecutionModeTier,
+} from '../features/localExecution/androidReliability';
 import { buildConsentPrompt, type ConsentPrompt } from '../features/localExecution/executionCoordinator';
 import { localExecutionSessionStore } from '../features/localExecution/executionSessionStore';
 import {
@@ -23,6 +29,7 @@ import {
 } from '../features/localExecution/resourcePolicy';
 import { validateBoundTargetApp, type BoundTargetApp } from '../features/localExecution/targetAppBinding';
 import { getActiveNativeProvider } from '../core/providers';
+import { APP_BUILD_INFO } from '../core/security';
 
 const UNAVAILABLE_RESOURCE_SNAPSHOT: DeviceResourceSnapshot = {
   sdkInt: null,
@@ -71,6 +78,7 @@ export function LocalExecutionScreen({ projectId }: { projectId?: string }) {
   const [binding, setBinding] = useState<BoundTargetApp | null>(null);
   const [capabilities, setCapabilities] = useState<ReadonlyArray<CapabilityDescriptor>>([]);
   const [effectiveMode, setEffectiveMode] = useState<ExecutionMode>('STANDARD');
+  const [modeTier, setModeTier] = useState<ExecutionModeTier>('STANDARD_ANDROID');
   const [pendingConsent, setPendingConsent] = useState<ConsentPrompt | null>(null);
   const [pendingSwitchPackage, setPendingSwitchPackage] = useState<string | null>(null);
   const [lastCheckedIso, setLastCheckedIso] = useState<string | null>(null);
@@ -99,7 +107,20 @@ export function LocalExecutionScreen({ projectId }: { projectId?: string }) {
         selectedTargetPackage: targetPkg,
         nowIso: checkedAt,
       });
+      const authReport = buildAuthoritativeCapabilityReport({
+        matrix,
+        shizuku: deriveShizukuLifecycleState({ bridgeAvailable, status: null, nowIso: checkedAt }),
+        pluginDiagnostics: sanitizePluginDiagnosticsReport({
+          androidApiLevel: null,
+          appVersion: `${APP_BUILD_INFO.versionName} (${APP_BUILD_INFO.versionCode})`,
+          bridgeConnected: bridgeAvailable,
+          checkedAtIso: checkedAt,
+          plugins: [],
+        }),
+        generatedAtIso: checkedAt,
+      });
       setEffectiveMode(matrix.effectiveMode);
+      setModeTier(authReport.modeTier);
       setCapabilities(CAPABILITY_IDS.map((id) => matrix.capabilities[id]));
       setLastCheckedIso(checkedAt);
     },
@@ -315,7 +336,7 @@ export function LocalExecutionScreen({ projectId }: { projectId?: string }) {
               : 'Running in a browser sandbox. Shizuku, MediaProjection, Accessibility, and live device telemetry cannot execute here and are reported honestly as unavailable.'}
           </span>
           <span className="font-mono-code text-ink-primary whitespace-nowrap">
-            Effective mode: {effectiveMode}
+            Effective mode: {effectiveMode} · Tier: {modeTier}
           </span>
         </div>
 

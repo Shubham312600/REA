@@ -27,6 +27,7 @@ import { inspectCapabilities } from '../core/capabilities';
 import { downloadTextFile, formatByteSize, formatTimeMs } from '../core/format';
 import { APP_BUILD_INFO } from '../core/security';
 import { buildLocalDiagnosticBundle } from '../engines/reliabilityEngine';
+import { buildPluginDiagnosticsFromRegistry } from '../features/localExecution/androidReliability';
 import {
   buildTestingLabReportExport,
   runTestingLabSuite,
@@ -137,6 +138,15 @@ export function DiagnosticsScreen({
   }, [activeTab, refreshStorage, refreshPluginHealth]);
 
   const pluginSummary = useMemo(() => summarizePluginHealth(pluginHealth), [pluginHealth]);
+  const sanitizedPluginDiagnostics = useMemo(
+    () =>
+      buildPluginDiagnosticsFromRegistry({
+        registry: pluginHealth,
+        androidApiLevel: null,
+        appVersion: `${APP_BUILD_INFO.versionName} (${APP_BUILD_INFO.versionCode})`,
+      }),
+    [pluginHealth],
+  );
 
   const handleRetryPlugin = async (pluginId: ReaNativePluginId) => {
     setRetryingPluginId(pluginId);
@@ -515,6 +525,17 @@ export function DiagnosticsScreen({
               </button>
             </div>
 
+            <div className="rounded-xl border border-outline-variant bg-surface-low px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] font-mono-code text-ink-secondary">
+              <span>app={sanitizedPluginDiagnostics.appVersion}</span>
+              <span>
+                api={sanitizedPluginDiagnostics.androidApiLevel ?? 'n/a'}
+              </span>
+              <span>
+                bridge={sanitizedPluginDiagnostics.bridgeConnected ? 'connected' : 'disconnected'}
+              </span>
+              <span>deviceIds=excluded</span>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               {REA_NATIVE_PLUGIN_IDS.map((pluginId) => {
                 const health = pluginHealth?.plugins[pluginId];
@@ -548,6 +569,20 @@ export function DiagnosticsScreen({
                         reason={health.reasonCode}
                       </div>
                     )}
+                    {(() => {
+                      const diag = sanitizedPluginDiagnostics.plugins.find((d) => d.pluginId === pluginId);
+                      if (!diag) return null;
+                      return (
+                        <div className="text-[10px] font-mono-code text-ink-secondary flex flex-wrap gap-x-3 gap-y-0.5">
+                          <span>registered={diag.registered ? 'yes' : 'no'}</span>
+                          <span>perm={diag.permissionState}</span>
+                          {diag.lastSuccessfulInvocationIso && (
+                            <span>lastOk={diag.lastSuccessfulInvocationIso.slice(11, 19)}Z</span>
+                          )}
+                          {diag.lastError && <span className="text-error">lastErr={diag.lastError}</span>}
+                        </div>
+                      );
+                    })()}
                     {health && health.supportedOperations.length > 0 && (
                       <div className="flex flex-wrap gap-1">
                         {health.supportedOperations.map((op) => (

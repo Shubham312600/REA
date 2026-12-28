@@ -69,7 +69,7 @@ export async function computeArgumentsDigest(
     .join('');
 }
 
-function isHumanApproverId(userId: string): boolean {
+export function isHumanApproverId(userId: string): boolean {
   const cleaned = userId.trim();
   if (!cleaned) return false;
   if (isRegisteredAgentId(cleaned.toLowerCase())) return false;
@@ -89,6 +89,8 @@ export interface RequestApprovalInput {
   arguments: Record<string, unknown>;
   actionType: string;
   actionSummary: string;
+  workspaceId?: string | null;
+  ttlMs?: number;
   nowIso?: string;
 }
 
@@ -113,6 +115,11 @@ export class ApprovalService {
 
   async requestApproval(input: RequestApprovalInput): Promise<ApprovalRecord> {
     const nowIso = input.nowIso ?? new Date().toISOString();
+    const nowMs = Date.parse(nowIso);
+    const ttlMs = input.ttlMs ?? DEFAULT_APPROVAL_TTL_MS;
+    const expiresAt = Number.isFinite(nowMs)
+      ? new Date(nowMs + ttlMs).toISOString()
+      : new Date(Date.now() + ttlMs).toISOString();
     const argumentsDigest = await computeArgumentsDigest(input.toolName, input.arguments);
     this.seq += 1;
     const id = `appr_${Date.now()}_${this.seq}`;
@@ -127,11 +134,29 @@ export class ApprovalService {
       approvedByUser: null,
       toolName: input.toolName,
       argumentsDigest,
+      workspaceId: input.workspaceId ?? null,
+      expiresAt,
+      consumedAt: null,
       createdAt: nowIso,
       decidedAt: null,
     };
     this.records.set(id, record);
     return cloneRecord(record);
+  }
+
+  /**
+   * Mirrors an already-persisted approval record into the local cache without
+   * overriding consumed/terminal state.
+   */
+  syncRecord(record: ApprovalRecord): void {
+    const existing = this.records.get(record.id);
+    if (existing && this.consumedIds.has(record.id) && !record.consumedAt) {
+      return;
+    }
+    this.records.set(record.id, cloneRecord(record));
+    if (record.consumedAt) {
+      this.consumedIds.add(record.id);
+    }
   }
 
   approve(
@@ -156,9 +181,13 @@ export class ApprovalService {
       rec.decidedAt = nowIso;
       return { ok: false, reason: `Approval "${approvalId}" has expired.` };
     }
+    const nowMs = Date.parse(nowIso);
     rec.status = 'APPROVED';
     rec.approvedByUser = userId.trim();
     rec.decidedAt = nowIso;
+    if (Number.isFinite(nowMs)) {
+      rec.expiresAt = new Date(nowMs + ttlMs).toISOString();
+    }
     return { ok: true, approval: cloneRecord(rec) };
   }
 
@@ -189,16 +218,23 @@ export class ApprovalService {
     taskId: string | null;
     toolName: string;
     argumentsDigest: string;
+    workspaceId?: string | null;
     nowIso?: string;
     ttlMs?: number;
   }): ApprovalRecord | null {
     const nowIso = query.nowIso ?? new Date().toISOString();
     const ttlMs = query.ttlMs ?? DEFAULT_APPROVAL_TTL_MS;
     for (const rec of this.records.values()) {
-      if (this.consumedIds.has(rec.id)) continue;
+      if (this.consumedIds.has(rec.id) || rec.consumedAt) continue;
       if (rec.status !== 'APPROVED') continue;
       if (this.isExpired(rec, nowIso, ttlMs)) {
         rec.status = 'EXPIRED';
+        continue;
+      }
+      if (
+        query.workspaceId !== undefined &&
+        (rec.workspaceId ?? null) !== (query.workspaceId ?? null)
+      ) {
         continue;
       }
       if (
@@ -213,12 +249,13 @@ export class ApprovalService {
     return null;
   }
 
-  consumeApproval(approvalId: string): boolean {
+  consumeApproval(approvalId: string, nowIso: string = new Date().toISOString()): boolean {
     const rec = this.records.get(approvalId);
-    if (!rec || rec.status !== 'APPROVED' || this.consumedIds.has(approvalId)) {
+    if (!rec || rec.status !== 'APPROVED' || this.consumedIds.has(approvalId) || rec.consumedAt) {
       return false;
     }
     this.consumedIds.add(approvalId);
+    rec.consumedAt = nowIso;
     return true;
   }
 
@@ -228,9 +265,12 @@ export class ApprovalService {
   ): number {
     let count = 0;
     for (const rec of this.records.values()) {
-      if (rec.status === 'PENDING' && this.isExpired(rec, nowIso, ttlMs)) {
+      if (
+        (rec.status === 'PENDING' || (rec.status === 'APPROVED' && !rec.consumedAt)) &&
+        this.isExpired(rec, nowIso, ttlMs)
+      ) {
         rec.status = 'EXPIRED';
-        rec.decidedAt = nowIso;
+        rec.decidedAt = rec.decidedAt ?? nowIso;
         count += 1;
       }
     }
@@ -249,9 +289,14 @@ export class ApprovalService {
   }
 
   private isExpired(rec: ApprovalRecord, nowIso: string, ttlMs: number): boolean {
-    const baseMs = Date.parse(rec.decidedAt ?? rec.createdAt);
     const nowMs = Date.parse(nowIso);
-    if (!Number.isFinite(baseMs) || !Number.isFinite(nowMs)) return false;
+    if (!Number.isFinite(nowMs)) return false;
+    if (rec.expiresAt) {
+      const expiresMs = Date.parse(rec.expiresAt);
+      if (Number.isFinite(expiresMs)) return nowMs > expiresMs;
+    }
+    const baseMs = Date.parse(rec.decidedAt ?? rec.createdAt);
+    if (!Number.isFinite(baseMs)) return false;
     return nowMs - baseMs > ttlMs;
   }
 }

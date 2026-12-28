@@ -10,14 +10,23 @@ import type {
   AgentId,
   AgentMessage,
   ApprovalRecord,
+  AuditEventRecord,
   AutonomyLevel,
   CheckpointRecord,
   EvidenceRecord,
   AgentMode,
+  JobStatus,
+  JobType,
+  ProviderHealthState,
+  ProviderUsageRecord,
+  ProviderUsageSummary,
   RunPreferences,
   RunRecord,
   RunTimingSummary,
+  TaskMemoryCategory,
+  TaskMemoryRecord,
   TaskRecord,
+  ToolRequestStatus,
 } from './types.ts';
 
 export interface MultiAgentStoreInfoClient {
@@ -59,8 +68,39 @@ export interface PendingClientToolRequestClient {
   ownerId: string;
   toolName: string;
   arguments: Record<string, unknown>;
+  status?: ToolRequestStatus;
+  workspaceId?: string | null;
+  requiredCapability?: string | null;
+  targetSessionId?: string | null;
+  schemaVersion?: number;
+  attemptCount?: number;
+  progressPercent?: number | null;
+  progressMessage?: string | null;
+  deliveredAt?: string | null;
+  acknowledgedAt?: string | null;
+  startedAt?: string | null;
+  lastHeartbeatAt?: string | null;
   createdAt: string;
   expiresAtMs: number;
+}
+
+export interface MultiAgentJobView {
+  id: string;
+  runId: string;
+  jobType: JobType;
+  status: JobStatus;
+  currentAgent: AgentId | null;
+  currentStep: string | null;
+  attemptCount: number;
+  maxAttempts: number;
+  nextAttemptAt: string;
+  leaseOwner: string | null;
+  heartbeatAt: string | null;
+  checkpointId: string | null;
+  cancelRequested: boolean;
+  lastError: string | null;
+  updatedAt: string;
+  completedAt: string | null;
 }
 
 export interface MultiAgentRunSnapshot {
@@ -74,6 +114,7 @@ export interface MultiAgentRunSnapshot {
   latestCheckpoint: CheckpointRecord | null;
   storeInfo: MultiAgentStoreInfoClient;
   pendingClientTools: PendingClientToolRequestClient[];
+  latestJob?: MultiAgentJobView | null;
   executing?: boolean;
 }
 
@@ -124,20 +165,42 @@ const XRW_HEADER_VALUE = 'REA-MultiAgent';
  * Typed REST client for /api/ai/runs with in-memory session token storage
  * (never persists bearer tokens to localStorage or sessionStorage).
  */
+function generateEphemeralSessionId(): string {
+  const bytes = new Uint8Array(8);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `cli_${hex}`;
+}
+
 export class MultiAgentApiClient {
   private readonly baseUrl?: string;
   private readonly fetchImpl: typeof fetch;
   private readonly defaultHeaders: Record<string, string>;
   private readonly getAuthToken?: () => Promise<string | null>;
   private sessionToken: string | null;
+  private readonly clientSessionId: string;
 
-  constructor(opts: MultiAgentClientOptions = {}) {
+  constructor(opts: MultiAgentClientOptions & { clientSessionId?: string } = {}) {
     this.baseUrl = opts.baseUrl;
     this.fetchImpl =
       opts.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     this.defaultHeaders = { ...(opts.defaultHeaders ?? {}) };
     this.getAuthToken = opts.getAuthToken;
     this.sessionToken = opts.initialSessionToken ?? null;
+    this.clientSessionId =
+      opts.clientSessionId && opts.clientSessionId.trim().length > 0
+        ? opts.clientSessionId.trim()
+        : generateEphemeralSessionId();
+  }
+
+  getClientSessionId(): string {
+    return this.clientSessionId;
   }
 
   setSessionToken(token: string | null) {
@@ -380,11 +443,85 @@ export class MultiAgentApiClient {
   async listPendingClientTools(
     runId: string,
     signal?: AbortSignal,
+    opts?: { sessionId?: string; reconnect?: boolean },
   ): Promise<{ ok: true; runId: string; requests: PendingClientToolRequestClient[] }> {
-    return this.requestJson(`/api/ai/runs/${encodeURIComponent(runId)}/client-tools`, {
-      method: 'GET',
-      signal,
-    });
+    const params = new URLSearchParams();
+    const sid = opts?.sessionId ?? this.clientSessionId;
+    if (sid) params.set('sessionId', sid);
+    if (opts?.reconnect) params.set('reconnect', 'true');
+    const qs = params.toString();
+    return this.requestJson(
+      `/api/ai/runs/${encodeURIComponent(runId)}/client-tools${qs ? `?${qs}` : ''}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  async acknowledgeClientTool(
+    runId: string,
+    requestId: string,
+    payload: { nonce: string; sessionId?: string; workspaceId?: string | null },
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; request: Record<string, unknown>; deduplicated: boolean }> {
+    return this.requestJson(
+      `/api/ai/runs/${encodeURIComponent(runId)}/client-tools/${encodeURIComponent(requestId)}/ack`,
+      {
+        method: 'POST',
+        body: {
+          nonce: payload.nonce,
+          sessionId: payload.sessionId ?? this.clientSessionId,
+          ...(payload.workspaceId !== undefined ? { workspaceId: payload.workspaceId } : {}),
+        },
+        signal,
+      },
+    );
+  }
+
+  async reportClientToolProgress(
+    runId: string,
+    requestId: string,
+    payload: {
+      nonce: string;
+      status: 'running' | 'result_pending' | 'waiting_for_device' | 'waiting_for_permission';
+      sessionId?: string;
+      progressPercent?: number;
+      message?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; request: Record<string, unknown>; deduplicated: boolean }> {
+    return this.requestJson(
+      `/api/ai/runs/${encodeURIComponent(runId)}/client-tools/${encodeURIComponent(requestId)}/progress`,
+      {
+        method: 'POST',
+        body: {
+          nonce: payload.nonce,
+          status: payload.status,
+          sessionId: payload.sessionId ?? this.clientSessionId,
+          ...(payload.progressPercent !== undefined
+            ? { progressPercent: payload.progressPercent }
+            : {}),
+          ...(payload.message !== undefined ? { message: payload.message } : {}),
+        },
+        signal,
+      },
+    );
+  }
+
+  async cancelClientTool(
+    runId: string,
+    requestId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; request: Record<string, unknown> }> {
+    return this.requestJson(
+      `/api/ai/runs/${encodeURIComponent(runId)}/client-tools/${encodeURIComponent(requestId)}/cancel`,
+      {
+        method: 'POST',
+        body: {},
+        signal,
+      },
+    );
   }
 
   async submitClientToolResult(
@@ -398,17 +535,160 @@ export class MultiAgentApiClient {
       error?: string;
       sourceReference?: string;
       durationMs?: number;
+      sessionId?: string;
+      toolVersion?: string;
+      deviceContext?: Record<string, unknown>;
+      evidenceRefs?: string[];
+      resultIdempotencyKey?: string;
+      submittedAt?: string;
     },
     signal?: AbortSignal,
-  ): Promise<{ ok: true; evidenceId: string | null; summary: string; result: unknown }> {
+  ): Promise<{
+    ok: true;
+    evidenceId: string | null;
+    summary: string;
+    result: unknown;
+    receiptId?: string;
+    deduplicated?: boolean;
+  }> {
     return this.requestJson(
       `/api/ai/runs/${encodeURIComponent(runId)}/client-tools/${encodeURIComponent(requestId)}/result`,
       {
         method: 'POST',
-        body: payload,
+        body: {
+          ...payload,
+          sessionId: payload.sessionId ?? this.clientSessionId,
+        },
         signal,
       },
     );
+  }
+
+  async getRunChallenges(
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    ok: true;
+    runId: string;
+    challenges: AgentMessage[];
+    memory: TaskMemoryRecord[];
+  }> {
+    return this.requestJson(`/api/ai/runs/${encodeURIComponent(runId)}/challenges`, {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  async listProjectMemory(
+    projectId: string,
+    opts?: { category?: TaskMemoryCategory; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; projectId: string; items: TaskMemoryRecord[] }> {
+    const params = new URLSearchParams({ projectId });
+    if (opts?.category) params.set('category', opts.category);
+    if (opts?.limit) params.set('limit', String(opts.limit));
+    return this.requestJson(`/api/ai/memory?${params.toString()}`, {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  async saveProjectMemory(
+    input: {
+      id?: string;
+      projectId: string;
+      category: TaskMemoryCategory;
+      title: string;
+      content: string;
+      evidenceIds?: string[];
+      expiresAt?: string | null;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; item: TaskMemoryRecord }> {
+    return this.requestJson('/api/ai/memory', {
+      method: 'POST',
+      body: input,
+      signal,
+    });
+  }
+
+  async deleteProjectMemory(
+    memoryId: string,
+    projectId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; deleted: boolean; id: string }> {
+    return this.requestJson(
+      `/api/ai/memory/${encodeURIComponent(memoryId)}?projectId=${encodeURIComponent(projectId)}`,
+      { method: 'DELETE', signal },
+    );
+  }
+
+  async getProviderHealth(signal?: AbortSignal): Promise<{
+    ok: true;
+    model: string;
+    fallbackModel: string | null;
+    usingSharedFallback: boolean;
+    quotaDisclosure: string;
+    agents: Array<{
+      agentId: AgentId;
+      state: ProviderHealthState;
+      available: boolean;
+      source: 'role_key' | 'shared_fallback' | 'missing';
+      model: string;
+      fallbackModel: string | null;
+      requests: number;
+      succeeded: number;
+      failed: number;
+      retries: number;
+      quotaPauses: number;
+      fallbackCalls: number;
+      avgLatencyMs: number;
+      inputTokens: number;
+      outputTokens: number;
+      totalTokens: number;
+      lastErrorCode: string | null;
+      cooldownUntilIso: string | null;
+      quotaNote: string | null;
+    }>;
+  }> {
+    return this.requestJson('/api/ai/provider-health', { method: 'GET', signal });
+  }
+
+  async getRunUsage(
+    runId: string,
+    limit = 100,
+    signal?: AbortSignal,
+  ): Promise<{
+    ok: true;
+    runId: string;
+    summary: ProviderUsageSummary;
+    records: ProviderUsageRecord[];
+  }> {
+    return this.requestJson(
+      `/api/ai/runs/${encodeURIComponent(runId)}/usage?limit=${encodeURIComponent(String(limit))}`,
+      { method: 'GET', signal },
+    );
+  }
+
+  async getRunAudit(
+    runId: string,
+    limit = 100,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; runId: string; events: AuditEventRecord[] }> {
+    return this.requestJson(
+      `/api/ai/runs/${encodeURIComponent(runId)}/audit?limit=${encodeURIComponent(String(limit))}`,
+      { method: 'GET', signal },
+    );
+  }
+
+  async listAuditTrail(
+    limit = 100,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; events: AuditEventRecord[] }> {
+    return this.requestJson(`/api/ai/audit?limit=${encodeURIComponent(String(limit))}`, {
+      method: 'GET',
+      signal,
+    });
   }
 }
 
@@ -418,9 +698,38 @@ export interface DrainClientToolsOutcome {
   skipped: number;
 }
 
+const SERIAL_CLIENT_MUTATING_TOOLS = new Set<string>([
+  'select_project',
+  'run_artifact_extraction',
+  'run_decompilation',
+  'sync_live_update_preview',
+  'write_working_copy_file',
+  'patch_working_copy_file',
+  'restore_working_copy_revision',
+]);
+
+function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableDeliveryError(err: unknown): boolean {
+  if (err instanceof AiApiError) {
+    if (err.status === 429 || (typeof err.status === 'number' && err.status >= 500)) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
 /**
- * Fetches pending client_indexeddb tool requests for a run, executes them
- * locally via the provided runner, and submits nonce-verified results back.
+ * Fetches pending client_indexeddb/Android tool requests for a run:
+ * 1. Validates expiry, workspace binding, and required capabilities.
+ * 2. Acknowledges receipt BEFORE executing.
+ * 3. Reports running and result_pending progress transitions.
+ * 4. Executes read-only requests in parallel and mutating requests sequentially.
+ * 5. Submits nonce-verified results with idempotency key and bounded retries.
  */
 export async function drainPendingClientTools(params: {
   client: MultiAgentApiClient;
@@ -428,14 +737,27 @@ export async function drainPendingClientTools(params: {
   toolRunner: LocalToolRunnerFn;
   handledIds?: Set<string>;
   signal?: AbortSignal;
+  activeWorkspaceId?: string | null;
+  availableCapabilities?: ReadonlySet<string>;
+  toolVersion?: string;
+  deviceContext?: Record<string, unknown>;
+  maxResultRetries?: number;
+  retryDelayMs?: number;
+  nowMs?: () => number;
 }): Promise<DrainClientToolsOutcome> {
   const { client, runId, toolRunner, signal } = params;
   const handled = params.handledIds ?? new Set<string>();
+  const nowMsFn = params.nowMs ?? (() => Date.now());
+  const maxResultRetries = Math.max(0, Math.min(5, params.maxResultRetries ?? 2));
+  const retryDelayMs = Math.max(0, params.retryDelayMs ?? 150);
   const { requests } = await client.listPendingClientTools(runId, signal);
 
   let executed = 0;
   let failed = 0;
   let skipped = 0;
+
+  const readOnlyBatch: PendingClientToolRequestClient[] = [];
+  const serialBatch: PendingClientToolRequestClient[] = [];
 
   for (const req of requests) {
     if (signal?.aborted) break;
@@ -443,46 +765,173 @@ export async function drainPendingClientTools(params: {
       skipped += 1;
       continue;
     }
-    handled.add(req.requestId);
+    // Never silently execute expired requests
+    if (Number.isFinite(req.expiresAtMs) && nowMsFn() > req.expiresAtMs) {
+      handled.add(req.requestId);
+      skipped += 1;
+      continue;
+    }
+    // Check workspace match before acknowledging/executing
+    if (
+      params.activeWorkspaceId !== undefined &&
+      req.workspaceId &&
+      req.workspaceId !== params.activeWorkspaceId
+    ) {
+      handled.add(req.requestId);
+      skipped += 1;
+      continue;
+    }
+    // Report waiting_for_permission if a required native capability is unavailable
+    if (
+      params.availableCapabilities &&
+      req.requiredCapability &&
+      !params.availableCapabilities.has(req.requiredCapability)
+    ) {
+      if (typeof client.reportClientToolProgress === 'function') {
+        await client
+          .reportClientToolProgress(
+            runId,
+            req.requestId,
+            {
+              nonce: req.nonce,
+              status: 'waiting_for_permission',
+              message: `Waiting for device capability: ${req.requiredCapability}`,
+            },
+            signal,
+          )
+          .catch(() => {});
+      }
+      skipped += 1;
+      continue;
+    }
 
-    const startedMs = Date.now();
+    handled.add(req.requestId);
+    if (SERIAL_CLIENT_MUTATING_TOOLS.has(req.toolName)) {
+      serialBatch.push(req);
+    } else {
+      readOnlyBatch.push(req);
+    }
+  }
+
+  const submitWithRetry = async (
+    req: PendingClientToolRequestClient,
+    payload: Parameters<MultiAgentApiClient['submitClientToolResult']>[2],
+  ) => {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= maxResultRetries; attempt += 1) {
+      try {
+        await client.submitClientToolResult(runId, req.requestId, payload, signal);
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (attempt >= maxResultRetries || signal?.aborted || !isRetryableDeliveryError(err)) {
+          throw err;
+        }
+        await sleepMs(retryDelayMs * (attempt + 1));
+      }
+    }
+    throw lastErr;
+  };
+
+  const runSingle = async (req: PendingClientToolRequestClient) => {
+    if (signal?.aborted) return;
+    const sessionId =
+      typeof client.getClientSessionId === 'function' ? client.getClientSessionId() : undefined;
+    const resultIdempotencyKey = `res_${req.requestId}_${req.nonce.slice(0, 8)}`;
+
+    // Acknowledge receipt before executing
+    if (typeof client.acknowledgeClientTool === 'function') {
+      try {
+        await client.acknowledgeClientTool(
+          runId,
+          req.requestId,
+          {
+            nonce: req.nonce,
+            ...(sessionId ? { sessionId } : {}),
+            ...(params.activeWorkspaceId !== undefined
+              ? { workspaceId: params.activeWorkspaceId }
+              : {}),
+          },
+          signal,
+        );
+      } catch (err) {
+        if (err instanceof AiApiError && (err.status === 403 || err.status === 404 || err.status === 409)) {
+          skipped += 1;
+          return;
+        }
+      }
+    }
+
+    if (typeof client.reportClientToolProgress === 'function') {
+      await client
+        .reportClientToolProgress(
+          runId,
+          req.requestId,
+          { nonce: req.nonce, status: 'running', progressPercent: 10 },
+          signal,
+        )
+        .catch(() => {});
+    }
+
+    const startedMs = nowMsFn();
     try {
       const outcome = await toolRunner(req.toolName, req.arguments, signal);
-      const durationMs = Math.max(0, Date.now() - startedMs);
-      await client.submitClientToolResult(
-        runId,
-        req.requestId,
-        {
-          nonce: req.nonce,
-          ok: outcome.ok,
-          summary: redactPotentialSecrets(outcome.summary),
-          result: outcome.data,
-          sourceReference: outcome.sourceReference,
-          durationMs,
-        },
-        signal,
-      );
+      const durationMs = Math.max(0, nowMsFn() - startedMs);
+
+      if (typeof client.reportClientToolProgress === 'function') {
+        await client
+          .reportClientToolProgress(
+            runId,
+            req.requestId,
+            { nonce: req.nonce, status: 'result_pending', progressPercent: 95 },
+            signal,
+          )
+          .catch(() => {});
+      }
+
+      await submitWithRetry(req, {
+        nonce: req.nonce,
+        ok: outcome.ok,
+        summary: redactPotentialSecrets(outcome.summary),
+        result: outcome.data,
+        sourceReference: outcome.sourceReference,
+        durationMs,
+        ...(sessionId ? { sessionId } : {}),
+        ...(params.toolVersion ? { toolVersion: params.toolVersion } : {}),
+        ...(params.deviceContext ? { deviceContext: params.deviceContext } : {}),
+        evidenceRefs: outcome.sourceReference ? [outcome.sourceReference] : [],
+        resultIdempotencyKey,
+        submittedAt: new Date(nowMsFn()).toISOString(),
+      });
       if (outcome.ok) executed += 1;
       else failed += 1;
     } catch (err) {
-      const durationMs = Math.max(0, Date.now() - startedMs);
+      const durationMs = Math.max(0, nowMsFn() - startedMs);
       const safeErr = redactPotentialSecrets(
         err instanceof Error ? err.message : 'Local tool execution failed.',
       );
-      await client.submitClientToolResult(
-        runId,
-        req.requestId,
-        {
-          nonce: req.nonce,
-          ok: false,
-          summary: `${req.toolName} failed: ${safeErr}`,
-          error: safeErr,
-          durationMs,
-        },
-        signal,
-      );
+      await submitWithRetry(req, {
+        nonce: req.nonce,
+        ok: false,
+        summary: `${req.toolName} failed: ${safeErr}`,
+        error: safeErr,
+        durationMs,
+        ...(sessionId ? { sessionId } : {}),
+        ...(params.toolVersion ? { toolVersion: params.toolVersion } : {}),
+        ...(params.deviceContext ? { deviceContext: params.deviceContext } : {}),
+        resultIdempotencyKey,
+        submittedAt: new Date(nowMsFn()).toISOString(),
+      });
       failed += 1;
     }
+  };
+
+  if (readOnlyBatch.length > 0) {
+    await Promise.all(readOnlyBatch.map((req) => runSingle(req)));
+  }
+  for (const req of serialBatch) {
+    if (signal?.aborted) break;
+    await runSingle(req);
   }
 
   return { executed, failed, skipped };
@@ -492,6 +941,9 @@ export interface MultiAgentPollerOptions {
   client: MultiAgentApiClient;
   runId: string;
   toolRunner?: LocalToolRunnerFn;
+  activeWorkspaceId?: string | null;
+  availableCapabilities?: ReadonlySet<string>;
+  toolVersion?: string;
   activeIntervalMs?: number;
   pausedIntervalMs?: number;
   autoResume?: boolean;
@@ -559,6 +1011,10 @@ export function startMultiAgentPoller(opts: MultiAgentPollerOptions): MultiAgent
           toolRunner: opts.toolRunner,
           handledIds: handledToolIds,
           signal: opts.signal,
+          activeWorkspaceId: opts.activeWorkspaceId,
+          availableCapabilities: opts.availableCapabilities,
+          toolVersion: opts.toolVersion,
+          nowMs,
         });
       }
 

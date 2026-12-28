@@ -1,18 +1,216 @@
-# REA v2.0.40 — Fix Vertical Scrolling in Live Agent Inspector
+# REA v2.0.51 — Batch 10: Release Readiness, Truthfulness Tests & Documentation Sync
 
-Fixes the flexbox card-compression bug inside the Live Agent Inspector drawer so every AI output, tool call, message, and code block renders at full height and scrolls smoothly up and down on mobile touch and desktop.
+- **App version:** `2.0.51`
+- **Version code:** `153`
+- **Release tag:** `v2.0.51`
+- **Release decision:** **`NO-GO`** (all 10 in-container spec batches complete; external CI Kotlin compilation, dependency audit, owner git commit/tag, and physical Android 12–16 device acceptance gates remain pending)
+
+## Summary
+- Added `src/engines/batch10ReleaseReadiness.test.ts` verifying all Spec Section 11–12 invariants: strictly 5 core agents (no standalone Security Agent), `maxRunDurationMs: null`, all 8 ordered SQL migrations (`001`–`008`), zero `DATABASE_URL` references, authoritative `bun.lock`, preserved Android application ID `com.aistudio.apkinspector.vkmqtr`, zero Web Storage writes in auth/control-room modules, truthfulness gates across Git/findings/Shizuku/diagnostics/bundles, and `NO-GO` release status.
+- Added `docs/REA_SPEC_COMPLETION_MATRIX.md` documenting all 10 completed batches (`v2.0.42`–`v2.0.51`), migrations `001`–`008`, guardrails, and remaining external gates.
+- Synced `docs/RENDER_BACKEND_DEPLOY.md` with migrations `001`–`008`, live `/api/ai/ready` schema version `008_safe_git_changesets`, and optional `REA_AI_FALLBACK_MODEL` env var reference (no values).
+- Bumped all 20 version-parity files to `2.0.51` (`versionCode: 153`).
+
+---
+
+# REA v2.0.50 — Batch 9: P1/P2 Product Features
+
+- **App version:** `2.0.50`
+- **Version code:** `152`
+- **Release tag:** `v2.0.50`
+- **Release decision:** **`NO-GO`** (external CI Kotlin compilation & physical Android 12–16 device acceptance gates remain pending)
+
+## Summary
+- Added **Project Intelligence Graph** (`src/features/analysis/projectIntelligenceGraph.ts`) reusing existing manifest/decompiler/finding outputs with explicit `EXTRACTED` vs `INFERRED` edge provenance, BFS path exploration, incremental upserts, filtering, and inspector target mapping.
+- Added **Investigation Workspace** (`src/features/analysis/investigationWorkspace.ts`) covering evidence-linked finding exports (Markdown, JSON, escaped printable HTML; never labeling heuristics as confirmed vulnerabilities), unified project search across 9 artifact scopes, all 8 smart investigation templates with no-guarantee disclaimers, secret-excluding reproducible investigation bundle preview/export, and project history timeline with run comparison.
+- Added **Agent Analytics & Heartbeat Watchdog** (`src/features/analysis/agentAnalytics.ts`) preventing stale agents from appearing stuck thinking and computing usage/latency/error/retry dashboards with explicit estimate flags and zero invented costs.
+- Mounted `InvestigationToolkitCard` inside `AdvancedToolsScreen` Capabilities tab to expose the graph summary, live unified search, smart templates, and reproducible bundle export.
+- Added `src/engines/batch9ProductFeatures.test.ts` covering all Batch 9 modules.
+
+---
+
+# REA v2.0.49 — Batch 8: Android Reliability, Shizuku Lifecycle & Diagnostics Hardening
+
+- **App version:** `2.0.49`
+- **Version code:** `151`
+- **Release tag:** `v2.0.49`
+- **Release decision:** **`NO-GO`** (external CI Kotlin compilation & physical Android 12–16 device acceptance gates remain pending)
+
+## Summary
+- Added `src/features/localExecution/androidReliability.ts` implementing:
+  - Unified 6-state Shizuku lifecycle state machine (`not installed`, `not running`, `permission required`, `connected`, `disconnected`, `unsupported`) with transitions for initial check, grant, denial, service death/restart, reboot, revocation, reconnect, version incompatibility, timeout, and cancellation.
+  - Native plugin diagnostics contract and sanitizer stripping sensitive device identifiers (IMEI, ANDROID_ID, serial, MAC, SSID, BSSID, tokens/secrets) while preserving API level, app version, bridge status, registration, supported methods, permission state, last success, and redacted last error.
+  - Authoritative combined capability report clearly separating Standard Android, Shizuku ADB-authorized, and Shizuku Root-authorized tiers without equating library installation with runtime authorization.
+  - APK import/workspace integrity evaluator covering large APKs, split-set coherence, duplicate SHA-256 detection, low storage, corrupt archives, SAF revocation, interrupted extraction/process-death cleanup, atomic promotion, and source-APK preservation.
+  - Package installation confirmation summary (explicit confirmation, `PackageInstaller` only, never silent install on ordinary Android, cancellation vs failure distinction) and lifecycle/memory/battery guardrails.
+- Surfaced 6-state Shizuku lifecycle status in `ShizukuStatusPanel`, authoritative mode tier in `LocalExecutionScreen`, and sanitized plugin diagnostics summary in `DiagnosticsScreen` Native Plugins tab.
+- Added `src/engines/androidReliability.test.ts` covering all Batch 8 contracts.
+- Release decision remains `NO-GO` pending external hardware, CI, and audit gates.
+
+---
+
+# REA v2.0.48 — Batch 7: Safe GitHub & Code-Modification Hardening
+
+- **App version:** `2.0.48`
+- **Version code:** `150`
+- **Release tag:** `v2.0.48`
+- **Release decision:** **`NO-GO`** (external CI Kotlin compilation & physical Android 12–16 device acceptance gates remain pending)
+
+## Summary
+- Added pure shared workflow engine (`src/features/git/safeGitWorkflow.ts`) enforcing all 12 spec Git workflow states (`created`, `editing`, `validation`, `review`, `awaiting_approval`, `ready_to_push`, `pushed`, `validation_failed`, `review_rejected`, `approval_denied`, `conflict`, `rolled_back`), strict transition guards, truthful status labels, path/binary/oversized/secret/lockfile/generated/destructive patch checks, secret-redacted unified diff generation, and non-destructive rollback planning.
+- Added additive Cloud SQL migration `008_safe_git_changesets.sql` and Drizzle table `ai_code_changesets` with owner-scoped persistence across PostgreSQL and in-memory stores.
+- Hardened `server/githubService.ts` with strict host validation, `redirect: 'error'`, request timeout, and upstream error secret redaction.
+- Extended `server/gitService.ts` and `server.ts` with isolated task branch creation (`POST /api/git/branch`), unified diff & patch safety inspection (`GET /api/git/diff`), safe conflict-checked rollback (`POST /api/git/rollback`), and a deterministic patch safety gate before pushing.
+- Added owner-scoped changeset API endpoints (`GET/POST /api/ai/changesets`, `GET /api/ai/changesets/:changesetId`, `POST /api/ai/changesets/:changesetId/transition`) with immutable audit trail events.
+- Upgraded `GitRepositoryManagerCard` with **New Task Branch**, **Inspect Diff & Safety**, **Rollback**, safety finding callouts, unified diff preview, and pushed commit SHA display.
+
+---
+
+# REA v2.0.47 — Batch 6: Provider Health, Usage Accounting & Audit Trail
+
+Release Summary: Completed Batch 6 (P1) of the REA specification by adding secret-free per-agent provider health tracking with isolated quota cooldowns, request/token/latency/retry/fallback usage accounting (`ai_provider_usage`), explicitly configured fallback model support (`REA_AI_FALLBACK_MODEL`), clear billing-quota disclosure, and an owner-scoped immutable audit trail (`ai_audit_events`) surfaced in a compact **Audit** tab inside the Control Room.
+
+## Release Metadata
+
+- **App version:** `2.0.47`
+- **Version code:** `149`
+- **Release tag:** `v2.0.47`
+- **Previous version:** `2.0.46` (`148`)
+- **Application ID:** `com.aistudio.apkinspector.vkmqtr`
+
+---
+
+## What's New in v2.0.47
+
+- Added durable `ai_provider_usage` and `ai_audit_events` tables via `src/db/schema.ts` and idempotent migration `007_provider_usage_and_audit.sql` (applied to live Cloud SQL and recorded in `schema_migrations`).
+- Added `server/multiAgent/providerHealth.ts` tracking per-agent health (`healthy | degraded | quota_paused | unavailable`), isolated quota cooldowns, retries, latency, token totals, fallback calls, bounded backoff, and explicit disclosure that separate API keys do not guarantee separate billing quotas.
+- Upgraded `server/multiAgent/geminiAdapter.ts` to extract token usage metadata, count retries, and fall back only to an explicitly configured compatible model (`REA_AI_FALLBACK_MODEL`) on transient upstream outages without exposing key values.
+- Wired usage accounting and audit events (`run_created`, `agent_assigned`, `approval_granted`, `approval_rejected`, `file_changed`, `test_executed`, `quota_paused`, `run_cancelled`, `task_retried`) across `InMemoryMultiAgentStore`, `PostgresMultiAgentStore`, `MultiAgentOrchestrator`, new owner-scoped `/api/ai/provider-health`, `/api/ai/runs/:runId/usage`, `/api/ai/runs/:runId/audit`, and `/api/ai/audit` routes, `MultiAgentApiClient`, and a compact **Audit** tab in `MultiAgentControlRoom`.
+- Added unit tests in `src/engines/multiAgentProviderUsageAndAudit.test.ts` covering shared-quota disclosure, per-agent cooldown isolation, explicit fallback handling, token extraction, usage aggregation, redacted owner-isolated audit events, and migration `007` invariants.
+
+---
+
+# REA v2.0.46 — Batch 5: Multi-Agent Collaboration, Challenge Protocol & Scoped Memory
+
+Release Summary: Completed Batch 5 (P1) of the REA specification by upgrading multi-agent collaboration with versioned plans and tool-allowlist validation, evidence-weighted disagreement resolution (never majority vote), a deterministic Independent Reviewer Gate across all four authoritative outcomes (`approved`, `approved_with_conditions`, `changes_requested`, `blocked_insufficient_evidence`), and strictly owner+project-scoped durable task memory (`ai_task_memory`).
+
+## Release Metadata
+
+- **App version:** `2.0.46`
+- **Version code:** `148`
+- **Release tag:** `v2.0.46`
+- **Previous version:** `2.0.45` (`147`)
+- **Application ID:** `com.aistudio.apkinspector.vkmqtr`
+
+---
+
+## What's New in v2.0.46
+
+- Added durable `ai_task_memory` table via `src/db/schema.ts` and idempotent migration `006_collaboration_and_memory.sql` (applied to live Cloud SQL and recorded in `schema_migrations`), indexed by `(owner_id, project_id, updated_at)`, `(owner_id, project_id, category)`, `(run_id, category)`, and `(expires_at)`.
+- Extended `MESSAGE_TYPES` with `PROPOSAL`, `QUESTION`, `CHALLENGE`, `DISAGREEMENT_OPENED`, `DISAGREEMENT_RESOLVED`, `TOOL_REQUESTED`, `TOOL_RESULT`, `REVIEW_PASSED`, `REVIEW_REJECTED`, and `TASK_BLOCKED`, plus optional versioned plan fields and task `inputs`/`expectedOutputs`/`requiredTools`/`riskLevel`/`acceptanceCriteria`.
+- Added `src/features/ai/multiAgent/challengeProtocol.ts` implementing evidence-weighted `resolveDisagreementByEvidence` and the deterministic `evaluateIndependentReviewerGate` blocking self-review, changed patch hashes, and evidence-free approvals.
+- Wired secret-redacted, owner+project-isolated memory into `InMemoryMultiAgentStore`, `PostgresMultiAgentStore`, `buildAgentTurnContext`, `MultiAgentOrchestrator` (`plan_revision`, `failed_approach`, and review-gate messages), owner-scoped `/api/ai/memory` and `/api/ai/runs/:runId/challenges` endpoints, `MultiAgentApiClient`, and a compact **Memory** tab inside `MultiAgentControlRoom`.
+- Added unit tests in `src/engines/multiAgentCollaborationAndMemory.test.ts` covering plan validation, evidence-weighted disagreement resolution, all 4 Reviewer Gate outcomes, memory isolation/redaction/expiry, context filtering, and migration `006` invariants.
+
+---
+
+# REA v2.0.45 — Batch 4: Reliable Android ↔ Backend Tool Protocol
+
+Release Summary: Completed Batch 4 (P0) of the REA specification by upgrading client/Android tool execution to a durable, session-bound lifecycle (`queued → delivered → acknowledged → running → result_pending → completed`, plus `waiting_for_device` / `waiting_for_permission`), with reconnect nonce rotation, idempotent acknowledgement/progress/result deduplication, linked evidence provenance, capability/workspace gating, safe single-request cancellation, and a "Waiting for Android device" panel in the Control Room.
+
+## Release Metadata
+
+- **App version:** `2.0.45`
+- **Version code:** `147`
+- **Release tag:** `v2.0.45`
+- **Previous version:** `2.0.44` (`146`)
+- **Application ID:** `com.aistudio.apkinspector.vkmqtr`
+
+---
+
+## What's New in v2.0.45
+
+- Extended `ai_tool_requests` and `ai_tool_receipts` via `src/db/schema.ts` and idempotent migration `005_client_tool_protocol.sql` with lifecycle timestamps (`delivered_at`, `acknowledged_at`, `started_at`, `last_heartbeat_at`), `workspace_id`, `progress_percent`, `progress_message`, `tool_version`, `device_context_json`, `evidence_refs_json`, `client_session_id`, `result_idempotency_key`, and `submitted_at` (applied to live Cloud SQL and recorded in `schema_migrations`).
+- Upgraded `CentralToolBroker`, `InMemoryMultiAgentStore`, and `PostgresMultiAgentStore` with store-backed delivery + reconnect nonce rotation, atomic acknowledgement, progress/wait-state updates, session/workspace mismatch protection, single-request cancellation, idempotent result retry deduplication, and `evidenceId` linking on immutable receipts.
+- Added `/ack`, `/progress`, and `/cancel` routes under `/api/ai/runs/:runId/client-tools/:requestId/*` and upgraded `MultiAgentApiClient` and `drainPendingClientTools` to validate expiry/workspace/capabilities, acknowledge before running, report progress, and retry result delivery safely.
+- Added a "Waiting for Android device" status panel with per-request progress and Cancel action in `MultiAgentControlRoom`, plus unit tests in `src/engines/multiAgentClientToolProtocol.test.ts`.
+
+---
+
+# REA v2.0.44 — Batch 3: Durable Background Worker, Leases & Recovery
+
+Release Summary: Completed Batch 3 (P0) of the REA specification by replacing fire-and-forget route promises with a PostgreSQL-backed durable job queue (`ai_jobs`), transactional `FOR UPDATE SKIP LOCKED` worker claiming, heartbeat lease renewal, wait-state lease release, exponential backoff with jitter, dead-letter handling, crash recovery, graceful `SIGTERM`/`SIGINT` shutdown, and live worker job status in the UI.
+
+## Release Metadata
+
+- **App version:** `2.0.44`
+- **Version code:** `146`
+- **Release tag:** `v2.0.44`
+- **Previous version:** `2.0.43` (`145`)
+- **Application ID:** `com.aistudio.apkinspector.vkmqtr`
+
+---
+
+## What's New in v2.0.44
+
+- Added durable `ai_jobs` table via `src/db/schema.ts` and idempotent migration `004_worker_jobs_and_leases.sql` (applied to live Cloud SQL and recorded in `schema_migrations`).
+- Implemented `server/multiAgent/durableWorker.ts` and `server/multiAgent/retryPolicy.ts` with atomic claiming, lease heartbeats, expired-lease recovery, retry classification, bounded jittered backoff, dead-lettering, and graceful drain/release shutdown hooks in `server.ts`.
+- Wired `POST /api/ai/runs`, `/resume`, and `/cancel` through durable jobs, added owner-scoped `GET /api/ai/runs/:runId/jobs`, and exposed `latestJob` in `MultiAgentControlRoom`.
+- Added `src/engines/multiAgentDurableWorker.test.ts` verifying backoff, concurrent claim exclusion, crash recovery, dead-lettering, quota `retry_wait`, cancellation, and SQL migration invariants.
+
+---
+
+# REA v2.0.43 — Batch 2: Persistent Approvals & Durable Tool Request Tables
+
+Release Summary: Completed Batch 2 (P0) of the REA specification by persisting approvals with workspace scoping and expiration, enforcing atomic single-use conditional approval consumption, storing SHA-256 nonce-hashed tool requests with immutable receipts, deriving tool budgets from durable storage, and recovering stale state on startup.
+
+## Release Metadata
+
+- **App version:** `2.0.43`
+- **Version code:** `145`
+- **Release tag:** `v2.0.43`
+- **Previous version:** `2.0.42` (`144`)
+- **Application ID:** `com.aistudio.apkinspector.vkmqtr`
+
+---
+
+## What's New in v2.0.43
+
+- Added `workspace_id` and `expires_at` to `ai_approvals`, plus durable `ai_tool_requests` and `ai_tool_receipts` tables via `src/db/schema.ts` and idempotent migration `003_approvals_and_tool_requests.sql` (applied to live Cloud SQL and recorded in `schema_migrations`).
+- Implemented atomic conditional `decideApprovalAtomic`, `findValidApproval`, `consumeApprovalAtomic`, and `expireStaleApprovals` in both PostgreSQL and in-memory stores to prevent double-consumption, expired execution, and argument tampering across restarts.
+- Implemented persistent tool request tracking with SHA-256 `nonce_hash` + `timingSafeEqual` verification, transactional single-completion `completeToolRequestAtomic` writing immutable `ai_tool_receipts` rows, store-derived tool budgets, and startup `recoverPendingState()`.
+- Added `src/engines/multiAgentDurableApprovalsAndTools.test.ts` covering restarts, concurrent approval races, nonce/owner/replay defenses, budget persistence, expiry recovery, and SQL migration invariants.
+
+---
+
+# REA v2.0.42 — Batch 1: Durable Production Persistence & Automated Migrations
+
+Hardens production persistence so PostgreSQL cannot silently fall back to volatile memory, automates checksum-verified schema migrations at startup, adds `/api/ai/ready` readiness checks, and aligns `render.yaml` with `bun.lock`.
 
 ## Build Information
 - **Android package:** Capacitor-based Android application (`com.aistudio.apkinspector.vkmqtr`)
-- **App version:** `2.0.40`
-- **Version code:** `142`
-- **Release tag:** `v2.0.40`
+- **App version:** `2.0.42`
+- **Version code:** `144`
+- **Release tag:** `v2.0.42`
 - **APK:** Signed release build (`app-release.apk`, published automatically to GitHub Releases when a new version is pushed to `main`, on stable `vX.Y.Z` tags, or via manual dispatch)
 
 ## Installation
 Download `app-release.apk` from GitHub Releases and install it on your Android device, or deploy the web/API server to Render using `render.yaml` (`docs/RENDER_BACKEND_DEPLOY.md`).
 
-## What's New in v2.0.40
+## What's New in v2.0.42
+
+- **Fail-Closed Production Store (`server/multiAgent/store/index.ts`, `src/db/migrations.ts`):** Refuses silent fallback to `InMemoryMultiAgentStore` in production (`NODE_ENV=production` or `REA_REQUIRE_DURABLE_STORE=true`) unless `REA_ALLOW_MEMORY_STORE=true` is explicitly configured.
+- **Automated Checksum-Verified Migrations (`src/db/migrations.ts`, `src/db/schema.ts`, `002_schema_migrations.sql`):** Tracks applied SQL migrations and SHA-256 checksums in `schema_migrations`, skips already-applied versions idempotently, aborts on schema drift, and runs before accepting traffic.
+- **Readiness Endpoint & Safe Diagnostics (`server.ts`, `server/multiAgent/router.ts`):** Adds `GET /api/ai/ready` (returns `200` when ready or `503` when durable storage is missing/unreachable) and exposes safe `storageMode`, `durable`, `durableRequired`, and missing env var names without revealing credentials.
+- **Render Blueprint & Lockfile Parity (`render.yaml`, `.env.example`, `docs/RENDER_BACKEND_DEPLOY.md`):** Aligns Render builds with `bun.lock` (`bun install --frozen-lockfile`), targets `/api/ai/ready`, sets `REA_REQUIRE_DURABLE_STORE: "true"`, and declares discrete `SQL_*` placeholders (zero `DATABASE_URL`).
+
+### Previous (v2.0.41)
+
+- **Real Multi-Turn Tool Execution & Working-Copy Edits (`orchestrator.ts`, `toolBroker.ts`, `geminiAdapter.ts`):** Executes Gemini `function_call` steps live through the policy-enforced tool broker, awaits browser IndexedDB results via `waitForClientToolResult`, streams thoughts/calls/results into the Live Inspector Drawer, replays sanitized `function_result` steps back to the model, and queues independent post-edit review and verification tasks whenever Developer AI modifies working-copy files.
+- **Simultaneous 5-Agent Execution (`agentRegistry.ts`, `orchestrator.ts`, `multiAgentClient.ts`, `MultiAgentControlRoom.tsx`):** Raises `maxConcurrentAgents` to `5`, schedules `lead`, `developer`, `research`, `reviewer`, and `testing` concurrently with `dependsOn: []` in `Multi · 5-Agent Parallel` mode, expands `research` with full read-only APK inspection tools, drains read-only browser tools concurrently (`Promise.all`) while keeping mutating tools sequential, and defaults to `Multi · 5-Agent Parallel` at `2 · Scoped Edit` autonomy.
+- **Session Auth & Mobile Sign-In Fix (`server.ts`, `firebase.ts`, `MultiAgentControlRoom.tsx`):** Always returns an in-memory bearer `sessionToken` on run creation (with `Partitioned` cookies) so embedded/mobile browsers never hit `"Valid session required"` 401 polling failures, adds `getRedirectResult` and `browserPopupRedirectResolver` support, and translates Firebase popup/domain errors into clear actionable guidance.
+
+### Previous (v2.0.40)
 
 - **Live Inspector Scroll Fix (`AgentLiveInspectorDrawer.tsx`):** Replaced the shrinking `flex-col` feed layout with a block `space-y-2.5` scroll container (`overscroll-contain`, `touch-pan-y`, `shrink-0` on every card) and removed nested vertical scroll traps inside `<pre>` blocks so long AI replies and code outputs scroll freely from top to bottom.
 

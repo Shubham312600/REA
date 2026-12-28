@@ -43,6 +43,7 @@ import {
   summarizeSecurityPosture,
 } from '../engines/securityPostureEngine';
 import { useAppState } from '../state/AppStateContext';
+import { InvestigationToolkitCard } from '../components/analysis/InvestigationToolkitCard';
 import {
   ConfirmDialog,
   EmptyState,
@@ -480,6 +481,11 @@ export function AdvancedToolsScreen({
                 );
               })}
             </div>
+            <InvestigationToolkitCard
+              project={project}
+              extraction={extraction}
+              decompilerData={decompilerData}
+            />
           </div>
         )}
 

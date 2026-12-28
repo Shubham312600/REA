@@ -45,7 +45,9 @@ import {
 } from './server/githubService.ts';
 import {
   GIT_PROVIDERS,
+  buildWorkspaceChangesetPreview,
   cloneRepository,
+  createTaskBranchFromWorkspace,
   deleteGitProviderToken,
   getGitProviderSession,
   getWorkspaceFromSession,
@@ -62,6 +64,7 @@ import {
   pushWorkspaceChanges,
   redactGitError,
   removeWorkspaceFromSession,
+  rollbackWorkspaceChanges,
   sanitizeGitFilePath,
   saveGitProviderToken,
   saveWorkspaceToSession,
@@ -71,12 +74,19 @@ import {
   type GitProviderUser,
 } from './server/gitService.ts';
 import {
+  DurableJobWorker,
   MultiAgentOrchestrator,
   buildMultiAgentHealthPayload,
   createMultiAgentRouter,
   type ResolvedCallerIdentity,
 } from './server/multiAgent/index.ts';
 import { isSqlConfigured } from './src/db/index.ts';
+import {
+  checkDatabaseReadiness,
+  isDurableStoreRequired,
+  runDatabaseMigrations,
+  shouldRunAutoMigrations,
+} from './src/db/migrations.ts';
 import { getOrCreateUser } from './src/db/users.ts';
 import { verifyFirebaseBearerToken } from './src/middleware/auth.ts';
 
@@ -245,6 +255,7 @@ async function startServer() {
     httpOnly: true,
     secure: true,
     sameSite: 'none' as const,
+    partitioned: true,
     path: '/',
   };
 
@@ -252,6 +263,7 @@ async function startServer() {
     httpOnly: true,
     secure: true,
     sameSite: 'none' as const,
+    partitioned: true,
     path: '/auth/callback',
   };
 
@@ -313,7 +325,47 @@ async function startServer() {
     next();
   });
 
+  let startupSchemaVersion: string | null = null;
+  if (isSqlConfigured()) {
+    if (shouldRunAutoMigrations()) {
+      try {
+        const migResult = await runDatabaseMigrations();
+        startupSchemaVersion = migResult.currentVersion;
+        if (migResult.applied.length > 0) {
+          console.log(
+            `Database migrations applied: ${migResult.applied.join(', ')} (version=${startupSchemaVersion})`,
+          );
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'Unknown migration error';
+        if (isDurableStoreRequired()) {
+          throw new Error(`Startup aborted: database migration failed (${detail}).`);
+        }
+        console.error('Database migration warning (non-production):', detail);
+      }
+    } else {
+      const readiness = await checkDatabaseReadiness();
+      startupSchemaVersion = readiness.schemaVersion;
+      if (!readiness.ok && isDurableStoreRequired()) {
+        throw new Error(`Startup aborted: ${readiness.message}`);
+      }
+    }
+  } else if (isDurableStoreRequired()) {
+    // createMultiAgentStore() below will fail closed with missing SQL_* variable names
+  }
+
   const multiAgentOrchestrator = new MultiAgentOrchestrator();
+  const multiAgentWorker = new DurableJobWorker(multiAgentOrchestrator);
+  void multiAgentOrchestrator.toolBroker
+    .recoverPendingState()
+    .then(() => multiAgentWorker.start())
+    .catch((err) => {
+      console.warn(
+        'Multi-agent pending state recovery warning:',
+        err instanceof Error ? err.message : 'Unknown recovery error',
+      );
+      void multiAgentWorker.start();
+    });
 
   function hashSessionId(sid: string): string {
     return crypto.createHash('sha256').update(sid).digest('hex').slice(0, 24);
@@ -387,7 +439,9 @@ async function startServer() {
         userId: `human:sess:${hashed.slice(0, 12)}`,
         authSource: opts.isNative ? 'session_bearer' : 'session_cookie',
       },
-      ...(opts.isNative ? { sessionToken: sid } : {}),
+      // Always provide the in-memory session token so embedded iframes / mobile browsers
+      // that partition or drop third-party cookies can keep polling cleanly via Bearer header.
+      sessionToken: sid,
     };
   }
 
@@ -418,6 +472,16 @@ async function startServer() {
     next();
   });
 
+  app.get('/api/ai/ready', async (_req, res) => {
+    const report = await checkDatabaseReadiness();
+    res.status(report.ok ? 200 : 503).json({
+      ...report,
+      ...(report.schemaVersion === null && startupSchemaVersion
+        ? { schemaVersion: startupSchemaVersion }
+        : {}),
+    });
+  });
+
   app.get('/api/ai/health', (req, res) => {
     const multiAgent = buildMultiAgentHealthPayload(multiAgentOrchestrator);
     const configured = Boolean(process.env.GEMINI_API_KEY?.trim()) || multiAgent.anyAvailable;
@@ -427,7 +491,11 @@ async function startServer() {
       configured,
       model: REA_AI_MODEL,
       toolCount: REA_AGENT_TOOL_DECLARATIONS.length,
-      multiAgent: { ...multiAgent, hasSession },
+      multiAgent: {
+        ...multiAgent,
+        hasSession,
+        ...(startupSchemaVersion ? { schemaVersion: startupSchemaVersion } : {}),
+      },
     });
   });
 
@@ -435,6 +503,7 @@ async function startServer() {
     '/api/ai',
     createMultiAgentRouter({
       orchestrator: multiAgentOrchestrator,
+      worker: multiAgentWorker,
       resolveCaller: resolveMultiAgentCaller,
       issueSession: issueMultiAgentSession,
       isTrustedOrigin: isTrustedMutationOrigin,
@@ -1248,6 +1317,10 @@ async function startServer() {
     }
     if (body.action === 'delete') {
       const existing = ws.files.get(safePath);
+      if (existing && !ws.baseSnapshot?.has(safePath) && existing.remoteSha && !existing.dirty) {
+        if (!ws.baseSnapshot) ws.baseSnapshot = new Map();
+        ws.baseSnapshot.set(safePath, { content: existing.content, remoteSha: existing.remoteSha });
+      }
       if (existing?.remoteSha) {
         ws.deletedPaths.add(safePath);
       }
@@ -1269,6 +1342,10 @@ async function startServer() {
     if (!existing && ws.files.size >= 300) {
       res.status(400).json({ ok: false, code: 'WORKSPACE_FILE_LIMIT', message: 'Workspace file limit reached (300 files).' });
       return;
+    }
+    if (existing && !ws.baseSnapshot?.has(safePath) && existing.remoteSha && !existing.dirty) {
+      if (!ws.baseSnapshot) ws.baseSnapshot = new Map();
+      ws.baseSnapshot.set(safePath, { content: existing.content, remoteSha: existing.remoteSha });
     }
     ws.files.set(safePath, {
       path: safePath,
@@ -1503,6 +1580,115 @@ async function startServer() {
     }
   });
 
+  app.post('/api/git/branch', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      repoKey?: unknown;
+      taskId?: unknown;
+      branchName?: unknown;
+      createRemoteRef?: unknown;
+    };
+    const repoKey = typeof body.repoKey === 'string' ? body.repoKey.trim() : '';
+    const sid = extractSessionId(req);
+    const ws = getWorkspaceFromSession(sid, repoKey);
+    if (!ws) {
+      res.status(404).json({ ok: false, code: 'REPO_NOT_CLONED', message: 'Cloned repository not found.' });
+      return;
+    }
+    const taskId =
+      typeof body.taskId === 'string' && body.taskId.trim()
+        ? body.taskId.trim().slice(0, 64)
+        : `task-${Date.now().toString(36)}`;
+    const branchName = typeof body.branchName === 'string' ? body.branchName.trim() : undefined;
+    if (branchName && !isValidGitBranch(branchName)) {
+      res.status(400).json({ ok: false, code: 'INVALID_BRANCH', message: 'Invalid task branch name.' });
+      return;
+    }
+    const auth = resolveGitProviderAuth(sid, ws.provider);
+    try {
+      const { taskWorkspace, taskBranch, remoteCreated } = await createTaskBranchFromWorkspace({
+        workspace: ws,
+        taskId,
+        branchName,
+        token: auth?.token,
+        createRemoteRef: Boolean(body.createRemoteRef),
+      });
+      if (sid) saveWorkspaceToSession(sid, taskWorkspace);
+      res.json({
+        ok: true,
+        repo: summarizeWorkspace(taskWorkspace),
+        baseBranch: ws.branch,
+        baseCommitSha: ws.headCommitSha,
+        taskBranch,
+        remoteCreated,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        code: 'GIT_BRANCH_ERROR',
+        message: redactGitError(err, 'Failed to create isolated task branch.'),
+      });
+    }
+  });
+
+  app.get('/api/git/diff', (req, res) => {
+    const repoKey = typeof req.query['repoKey'] === 'string' ? req.query['repoKey'].trim() : '';
+    const sid = extractSessionId(req);
+    const ws = getWorkspaceFromSession(sid, repoKey);
+    if (!ws) {
+      res.status(404).json({ ok: false, code: 'REPO_NOT_CLONED', message: 'Cloned repository not found.' });
+      return;
+    }
+    const preview = buildWorkspaceChangesetPreview(ws);
+    res.json({
+      ok: true,
+      repo: summarizeWorkspace(ws),
+      baseCommitSha: preview.baseCommitSha,
+      baseBranch: preview.baseBranch,
+      taskBranch: preview.taskBranch,
+      addedPaths: preview.addedPaths,
+      modifiedPaths: preview.modifiedPaths,
+      deletedPaths: preview.deletedPaths,
+      safetyReport: preview.safetyReport,
+      unifiedDiff: preview.unifiedDiff,
+      rollbackAvailable: preview.snapshots.length > 0,
+    });
+  });
+
+  app.post('/api/git/rollback', (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { repoKey?: unknown };
+    const repoKey = typeof body.repoKey === 'string' ? body.repoKey.trim() : '';
+    const sid = extractSessionId(req);
+    const ws = getWorkspaceFromSession(sid, repoKey);
+    if (!ws) {
+      res.status(404).json({ ok: false, code: 'REPO_NOT_CLONED', message: 'Cloned repository not found.' });
+      return;
+    }
+    const result = rollbackWorkspaceChanges(ws);
+    if (!result.ok) {
+      res.status(409).json({
+        ok: false,
+        code: 'ROLLBACK_CONFLICT',
+        message: 'Rollback stopped to preserve edits made after the changeset started.',
+        conflicts: result.plan.conflicts,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      restoredCount: result.plan.restoreEntries.length,
+      deletedAddedCount: result.plan.deletePaths.length,
+      repo: result.summary,
+    });
+  });
+
   app.post('/api/git/remove', (req, res) => {
     if (!isTrustedMutationOrigin(req)) {
       res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
@@ -1537,8 +1723,32 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`REA server listening on http://0.0.0.0:${PORT} (model=${REA_AI_MODEL})`);
+  });
+
+  let shuttingDown = false;
+  const handleGracefulShutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}: draining durable worker and closing HTTP server...`);
+    await multiAgentWorker.stop().catch((err) => {
+      console.warn(
+        'DurableJobWorker shutdown warning:',
+        err instanceof Error ? err.message : 'Unknown error',
+      );
+    });
+    await new Promise<void>((resolveClose) => {
+      httpServer.close(() => resolveClose());
+    });
+    process.exit(0);
+  };
+
+  process.once('SIGTERM', () => {
+    void handleGracefulShutdown('SIGTERM');
+  });
+  process.once('SIGINT', () => {
+    void handleGracefulShutdown('SIGINT');
   });
 }
 

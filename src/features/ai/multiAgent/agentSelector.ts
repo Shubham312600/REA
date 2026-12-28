@@ -15,7 +15,7 @@ export interface AgentSelectionDecision {
   suggestedPhases: string[];
 }
 
-const EDIT_OR_FIX_RE = /\b(fix|patch|edit|refactor|modify|change|update|implement|add|remove|export|push|rebuild|rewrite)\b/i;
+const EDIT_OR_FIX_RE = /\b(fix|patch|edit|refactor|modify|change|update|implement|add|remove|delete|rename|replace|customize|adjust|disable|enable|write|create|override|revert|restore|export|push|rebuild|rewrite)\b|\b(turn\s+(?:on|off)|make\s+(?:it|this|the)|set\s+\S+\s+to)\b/i;
 const RESEARCH_RE = /\b(compatibility|android\s+\d+|api\s+\d+|sdk\s+\d+|deprecated|documentation|docs|library|migration|compare\s+approach|best\s+practice|behavior|behaviour|support)\b/i;
 const AUDIT_OR_COMPLEX_RE = /\b(audit|security|permission|packer|vulnerability|defect|root\s*cause|deep|complete|thorough|analyze\s+all|inspect\s+all|call\s*graph|native|sqlite|verify|test|review)\b/i;
 

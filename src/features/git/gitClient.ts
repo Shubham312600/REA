@@ -350,6 +350,100 @@ export async function removeClonedGitRepo(repoKey: string): Promise<boolean> {
   return Boolean(data.removed);
 }
 
+export interface GitTaskBranchResponse {
+  repo: ClonedRepoSummary;
+  baseBranch: string;
+  baseCommitSha: string;
+  taskBranch: string;
+  remoteCreated: boolean;
+}
+
+export interface GitWorkspaceDiffResponse {
+  repo: ClonedRepoSummary;
+  baseCommitSha: string;
+  baseBranch: string;
+  taskBranch: string;
+  addedPaths: string[];
+  modifiedPaths: string[];
+  deletedPaths: string[];
+  safetyReport: {
+    safeToApply: boolean;
+    requiresExtraApproval: boolean;
+    totalBytes: number;
+    addedCount: number;
+    modifiedCount: number;
+    deletedCount: number;
+    lockfilePaths: string[];
+    generatedPaths: string[];
+    deletedPaths: string[];
+    findings: Array<{
+      code: string;
+      severity: 'block' | 'warn';
+      path: string;
+      message: string;
+    }>;
+    checkedAt: string;
+  };
+  unifiedDiff: string;
+  rollbackAvailable: boolean;
+}
+
+export interface GitRollbackResponse {
+  restoredCount: number;
+  deletedAddedCount: number;
+  repo: ClonedRepoSummary;
+}
+
+export async function createGitTaskBranch(params: {
+  repoKey: string;
+  taskId?: string;
+  branchName?: string;
+  createRemoteRef?: boolean;
+}): Promise<GitTaskBranchResponse> {
+  const endpoint = resolveAiApiUrl('/api/git/branch');
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildGitHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(params),
+  });
+  const data = await readGitJson<GitTaskBranchResponse>(res, endpoint);
+  if (!res.ok || !data.repo) {
+    throw new Error(data.message || 'Failed to create isolated task branch.');
+  }
+  return data;
+}
+
+export async function fetchGitWorkspaceDiff(repoKey: string): Promise<GitWorkspaceDiffResponse> {
+  const query = new URLSearchParams({ repoKey });
+  const endpoint = resolveAiApiUrl(`/api/git/diff?${query.toString()}`);
+  const res = await fetch(endpoint, {
+    credentials: 'include',
+    cache: 'no-store',
+    headers: buildGitHeaders(),
+  });
+  const data = await readGitJson<GitWorkspaceDiffResponse>(res, endpoint);
+  if (!res.ok || !data.repo) {
+    throw new Error(data.message || 'Failed to generate unified diff.');
+  }
+  return data;
+}
+
+export async function rollbackGitWorkspace(repoKey: string): Promise<GitRollbackResponse> {
+  const endpoint = resolveAiApiUrl('/api/git/rollback');
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildGitHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ repoKey }),
+  });
+  const data = await readGitJson<GitRollbackResponse>(res, endpoint);
+  if (!res.ok || !data.repo) {
+    throw new Error(data.message || 'Failed to roll back workspace edits.');
+  }
+  return data;
+}
+
 export interface GitBulkPushFile {
   path: string;
   content: string;

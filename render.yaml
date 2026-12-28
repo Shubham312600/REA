@@ -3,12 +3,28 @@ services:
     name: apk-inspector-rea-backend
     runtime: node
     plan: free
-    buildCommand: npm install --include=dev && npm run build
-    startCommand: npm start
-    healthCheckPath: /api/ai/health
+    buildCommand: bun install --frozen-lockfile && bun run build
+    startCommand: bun run start
+    healthCheckPath: /api/ai/ready
     envVars:
       - key: NODE_ENV
         value: production
+      - key: REA_REQUIRE_DURABLE_STORE
+        value: "true"
+      - key: REA_ALLOW_MEMORY_STORE
+        value: "false"
+      - key: SQL_HOST
+        sync: false
+      - key: SQL_PORT
+        value: "5432"
+      - key: SQL_USER
+        sync: false
+      - key: SQL_PASSWORD
+        sync: false
+      - key: SQL_DB_NAME
+        sync: false
+      - key: SQL_SSL
+        value: "true"
       - key: GEMINI_API_KEY
         sync: false
       - key: REA_ALLOWED_ORIGINS
@@ -21,4 +37,5 @@ services:
         sync: false
       - key: GITHUB_CLIENT_SECRET
         sync: false
+
 

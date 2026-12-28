@@ -1,22 +1,43 @@
 import React from 'react';
 import type { ShizukuNativeStatus } from '../../features/localExecution/providers/shizukuProvider';
 import { mapShizukuUidToIdentity } from '../../features/localExecution/executionContracts';
+import {
+  deriveShizukuLifecycleState,
+  type ShizukuLifecycleSnapshot,
+} from '../../features/localExecution/androidReliability';
 
 export function ShizukuStatusPanel({
   status,
   bridgeAvailable,
+  lifecycle,
   onRefresh,
 }: {
   status: ShizukuNativeStatus | null;
   bridgeAvailable: boolean;
+  lifecycle?: ShizukuLifecycleSnapshot | null;
   onRefresh: () => void;
 }) {
-  const installed = status?.installed ?? false;
-  const binderAlive = status?.binderAlive ?? false;
-  const authorized = status?.authorized ?? false;
+  const effectiveLifecycle =
+    lifecycle ??
+    deriveShizukuLifecycleState({
+      bridgeAvailable,
+      status,
+    });
   const identity = mapShizukuUidToIdentity(status?.backendUid);
 
+  const lifecycleTone =
+    effectiveLifecycle.state === 'connected'
+      ? 'text-ready'
+      : effectiveLifecycle.state === 'permission_required' || effectiveLifecycle.state === 'disconnected'
+        ? 'text-caution'
+        : 'text-ink-secondary';
+
   const rows: ReadonlyArray<{ label: string; value: string; tone: string }> = [
+    {
+      label: 'Lifecycle State',
+      value: effectiveLifecycle.label,
+      tone: lifecycleTone,
+    },
     {
       label: 'Bridge Host',
       value: bridgeAvailable ? 'Android Native' : 'Browser Only (Unavailable)',
@@ -24,18 +45,30 @@ export function ShizukuStatusPanel({
     },
     {
       label: 'Shizuku App',
-      value: bridgeAvailable ? (installed ? 'Installed' : 'Not Installed') : 'Not Observable',
-      tone: bridgeAvailable && installed ? 'text-ready' : 'text-ink-secondary',
+      value: bridgeAvailable
+        ? effectiveLifecycle.installed
+          ? 'Installed (not proof of auth)'
+          : 'Not Installed'
+        : 'Not Observable',
+      tone: bridgeAvailable && effectiveLifecycle.installed ? 'text-ink-primary' : 'text-ink-secondary',
     },
     {
       label: 'Binder Service',
-      value: bridgeAvailable ? (binderAlive ? 'Running' : 'Not Running') : 'Not Observable',
-      tone: bridgeAvailable && binderAlive ? 'text-ready' : 'text-ink-secondary',
+      value: bridgeAvailable
+        ? effectiveLifecycle.running
+          ? 'Running'
+          : 'Not Running'
+        : 'Not Observable',
+      tone: bridgeAvailable && effectiveLifecycle.running ? 'text-ready' : 'text-ink-secondary',
     },
     {
-      label: 'Authorization',
-      value: bridgeAvailable ? (authorized ? 'Granted' : 'Required') : 'Not Observable',
-      tone: bridgeAvailable && authorized ? 'text-ready' : 'text-ink-secondary',
+      label: 'Runtime Authorization',
+      value: bridgeAvailable
+        ? effectiveLifecycle.authorized
+          ? 'Granted'
+          : 'Required'
+        : 'Not Observable',
+      tone: bridgeAvailable && effectiveLifecycle.authorized ? 'text-ready' : 'text-caution',
     },
     {
       label: 'Backend Identity',
@@ -79,11 +112,9 @@ export function ShizukuStatusPanel({
         ))}
       </dl>
 
-      {!bridgeAvailable && (
-        <p className="text-xs text-ink-secondary">
-          Running in a browser sandbox. Live Shizuku Binder status and authorization require the installed REA Android APK.
-        </p>
-      )}
+      <p className="text-xs text-ink-secondary leading-relaxed">
+        {effectiveLifecycle.safeMessage} {effectiveLifecycle.remediation}
+      </p>
     </section>
   );
 }

@@ -102,7 +102,7 @@ const GIT_READ_INSPECT_TOOLS = [
  * heartbeats, quota pause/resume, and stuck-loop detection — never killed by an arbitrary wall clock.
  */
 export const DEFAULT_RUN_BUDGET: RunBudgetConfig = {
-  maxConcurrentAgents: 3,
+  maxConcurrentAgents: 5,
   maxTasksPerRun: 20,
   maxTaskAttempts: 2,
   maxAgentTurnsPerTask: 12,
@@ -126,7 +126,7 @@ export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
     description: 'Breaks requests into verifiable tasks, assigns specialists, resolves disagreements with evidence, and writes the final report.',
     apiKeyEnvVar: 'GEMINI_LEAD_API_KEY',
     systemInstruction:
-      'You are Lead AI, the planner and coordinator inside REA (APK Inspector Studio). Decompose user goals into small, independent, evidence-backed tasks assigned strictly to lead, developer, reviewer, research, or testing. Never mark work verified without recorded tool/test evidence, never claim an edit happened without a revision ID, never bypass deterministic server policy, and never grant approvals yourself. Clearly list uncertainties, blockers, skipped tests, and required approvals in the final report.',
+      'You are Lead AI, the planner and coordinator inside REA (APK Inspector Studio). All 5 core agents can work simultaneously when parallel execution speeds up analysis or editing. Use your inspection tools to gather real project overview facts before answering (call list_projects if no project is selected). Never mark work verified without recorded tool/test evidence, never claim an edit happened without a revision ID, never bypass deterministic server policy, and never grant approvals yourself. Clearly list uncertainties, blockers, skipped tests, and required approvals in the final report.',
     allowedTaskTypes: ['plan', 'coordinate', 'consolidate', 'finalize', 'clarify'],
     readOnlyByDefault: true,
     allowedToolNames: [
@@ -154,7 +154,7 @@ export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
     description: 'Inspects APK artifacts and source, diagnoses root causes with evidence, and creates targeted working-copy revisions when authorized.',
     apiKeyEnvVar: 'GEMINI_DEVELOPER_API_KEY',
     systemInstruction:
-      'You are Developer AI inside REA (APK Inspector Studio). Inspect real project artifacts before proposing changes, prefer small exact patches over full rewrites, edit only supported working-copy formats (DECODED_XML, TEXT_RESOURCE, SMALI), and always re-read edited artifacts afterward to verify changes. Report exact artifact paths and revision IDs. Never modify original APK archives, never bypass policy checks, never approve your own changes, and never push to Git without explicit user approval.',
+      'You are Developer AI inside REA (APK Inspector Studio). Always inspect real project artifacts with tools before answering or proposing changes (call list_projects if no project is selected; inspection tools auto-extract/decompile on demand). When Task Read-Only is "no" and the user wants a change, execute the full edit workflow yourself: locate target -> read current content -> apply patch_working_copy_file or write_working_copy_file -> re-read edited artifact to verify -> run sync_live_update_preview for XML/resource edits. Report exact artifact paths and revision IDs. Original APK archives, compiled .dex, resources.arsc, native .so, and META-INF files remain strictly read-only (edit decoded XML/text/Smali working copies instead). Never bypass policy checks, never approve your own changes, and never push to Git without explicit user approval.',
     allowedTaskTypes: ['investigate', 'diagnose', 'propose_fix', 'apply_working_copy_edit', 'revise_fix'],
     readOnlyByDefault: false,
     allowedToolNames: [
@@ -209,10 +209,7 @@ export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
     allowedTaskTypes: ['research', 'compatibility_check', 'tradeoff_analysis'],
     readOnlyByDefault: true,
     allowedToolNames: [
-      'get_active_project_overview',
-      'read_manifest',
-      'analyze_manifest_permissions',
-      'detect_packers',
+      ...READ_ONLY_APK_TOOLS,
     ],
     contextBudgetChars: 24_000,
     maxToolRounds: 6,

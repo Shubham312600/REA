@@ -14,25 +14,33 @@ import {
   Save,
   Trash2,
   AlertTriangle,
+  FileDiff,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   GIT_PROVIDER_LABELS,
   cloneGitRepository,
   connectGitProvider,
+  createGitTaskBranch,
   disconnectGitProvider,
   fetchGitStatus,
+  fetchGitWorkspaceDiff,
   fetchProviderRepos,
   listClonedGitFiles,
   pullGitRepository,
   pushClonedGitChanges,
   readClonedGitFile,
   removeClonedGitRepo,
+  rollbackGitWorkspace,
   writeClonedGitFile,
   type ClonedFileSummary,
   type ClonedRepoSummary,
   type GitProvider,
   type GitProviderStatus,
   type GitRepoSummary,
+  type GitWorkspaceDiffResponse,
 } from '../../features/git/gitClient';
 
 interface GitRepositoryManagerCardProps {
@@ -71,6 +79,9 @@ export const GitRepositoryManagerCard: React.FC<GitRepositoryManagerCardProps> =
   const [editorDirtyLocal, setEditorDirtyLocal] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
   const [commitMessage, setCommitMessage] = useState('Update files from APK Inspector Studio (REA)');
+  const [diffPreview, setDiffPreview] = useState<GitWorkspaceDiffResponse | null>(null);
+  const [lastPushSha, setLastPushSha] = useState<string | null>(null);
+  const [lastPushUrl, setLastPushUrl] = useState<string | null>(null);
 
   const activeStatus = providerStatus[activeProvider];
   const selectedRepo = clonedRepos.find((r) => r.repoKey === selectedRepoKey) ?? null;
@@ -246,8 +257,70 @@ export const GitRepositoryManagerCard: React.FC<GitRepositoryManagerCardProps> =
       onMessage?.(
         `Pushed ${res.pushedFiles.length + res.deletedFiles.length} change(s) (${res.commitSha.slice(0, 7) || 'ok'}).`,
       );
+      if (res.commitSha) {
+        setLastPushSha(res.commitSha);
+        setLastPushUrl(res.commitUrl || null);
+      }
+      setDiffPreview(null);
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : 'Push failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCreateTaskBranch = async (repoKey: string) => {
+    setBusyAction(`branch:${repoKey}`);
+    setErrorText(null);
+    try {
+      const res = await createGitTaskBranch({ repoKey });
+      setClonedRepos((prev) => {
+        const filtered = prev.filter((r) => r.repoKey !== res.repo.repoKey);
+        return [res.repo, ...filtered];
+      });
+      setSelectedRepoKey(res.repo.repoKey);
+      setDiffPreview(null);
+      onMessage?.(
+        `Created isolated task branch ${res.taskBranch} from ${res.baseBranch} (${res.baseCommitSha ? res.baseCommitSha.slice(0, 7) : 'base'}).`,
+      );
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'Failed to create isolated task branch.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleInspectDiff = async (repoKey: string) => {
+    setBusyAction(`diff:${repoKey}`);
+    setErrorText(null);
+    try {
+      const preview = await fetchGitWorkspaceDiff(repoKey);
+      setDiffPreview(preview);
+      onMessage?.(
+        `Loaded diff preview: +${preview.addedPaths.length} ~${preview.modifiedPaths.length} -${preview.deletedPaths.length} (${preview.safetyReport.safeToApply ? 'safety check passed' : 'blocked findings'}).`,
+      );
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'Failed to inspect diff and safety.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRollback = async (repoKey: string) => {
+    setBusyAction(`rollback:${repoKey}`);
+    setErrorText(null);
+    try {
+      const res = await rollbackGitWorkspace(repoKey);
+      setClonedRepos((prev) => prev.map((r) => (r.repoKey === repoKey ? res.repo : r)));
+      if (selectedRepoKey === repoKey) {
+        await loadFilesForRepo(repoKey);
+      }
+      setDiffPreview(null);
+      onMessage?.(
+        `Rolled back cleanly (${res.restoredCount} restored, ${res.deletedAddedCount} added file(s) removed).`,
+      );
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'Rollback blocked to protect newer edits.');
     } finally {
       setBusyAction(null);
     }
@@ -743,6 +816,108 @@ export const GitRepositoryManagerCard: React.FC<GitRepositoryManagerCardProps> =
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-outline-variant/60">
+            <button
+              type="button"
+              onClick={() => void handleCreateTaskBranch(selectedRepo.repoKey)}
+              disabled={busyAction === `branch:${selectedRepo.repoKey}`}
+              className="rounded-md border border-outline-variant bg-surface-low px-2.5 py-1.5 text-[11px] font-semibold text-ink-primary hover:border-primary/50 flex items-center gap-1 disabled:opacity-45"
+            >
+              <GitBranch className="h-3 w-3" />
+              New Task Branch
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleInspectDiff(selectedRepo.repoKey)}
+              disabled={busyAction === `diff:${selectedRepo.repoKey}`}
+              className="rounded-md border border-outline-variant bg-surface-low px-2.5 py-1.5 text-[11px] font-semibold text-ink-primary hover:border-primary/50 flex items-center gap-1 disabled:opacity-45"
+            >
+              <FileDiff className="h-3 w-3" />
+              Inspect Diff &amp; Safety
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleRollback(selectedRepo.repoKey)}
+              disabled={
+                busyAction === `rollback:${selectedRepo.repoKey}` ||
+                selectedRepo.dirtyCount + selectedRepo.deletedCount === 0
+              }
+              className="rounded-md border border-outline-variant bg-surface-low px-2.5 py-1.5 text-[11px] font-semibold text-ink-secondary hover:text-error hover:border-error/50 flex items-center gap-1 disabled:opacity-45"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Rollback
+            </button>
+            {lastPushSha && (
+              <span className="text-[11px] font-mono-code text-ready ml-auto truncate">
+                Pushed SHA:{' '}
+                {lastPushUrl ? (
+                  <a
+                    href={lastPushUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline hover:opacity-80"
+                  >
+                    {lastPushSha.slice(0, 7)}
+                  </a>
+                ) : (
+                  lastPushSha.slice(0, 7)
+                )}
+              </span>
+            )}
+          </div>
+
+          {diffPreview && (
+            <div className="rounded-lg border border-outline-variant bg-surface-low p-2.5 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] font-semibold text-ink-primary flex items-center gap-1.5">
+                  {diffPreview.safetyReport.safeToApply ? (
+                    <ShieldCheck className="h-3.5 w-3.5 text-ready shrink-0" />
+                  ) : (
+                    <ShieldAlert className="h-3.5 w-3.5 text-error shrink-0" />
+                  )}
+                  <span>
+                    {diffPreview.safetyReport.safeToApply
+                      ? 'Patch safety passed — applied in isolated workspace'
+                      : 'Push blocked by patch safety policy'}
+                  </span>
+                </div>
+                <span className="text-[10px] font-mono-code text-ink-secondary">
+                  {diffPreview.baseBranch} → {diffPreview.taskBranch} · base{' '}
+                  {diffPreview.baseCommitSha ? diffPreview.baseCommitSha.slice(0, 7) : 'empty'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-3 text-[11px] font-mono-code text-ink-secondary">
+                <span>+{diffPreview.addedPaths.length} added</span>
+                <span>~{diffPreview.modifiedPaths.length} modified</span>
+                <span>-{diffPreview.deletedPaths.length} deleted</span>
+                <span>Rollback: {diffPreview.rollbackAvailable ? 'available' : 'none'}</span>
+              </div>
+              {diffPreview.safetyReport.findings.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  {diffPreview.safetyReport.findings.map((f, idx) => (
+                    <div
+                      key={`${f.code}:${f.path}:${idx}`}
+                      className={`text-[11px] rounded px-2 py-1 border ${
+                        f.severity === 'block'
+                          ? 'border-error/40 bg-error/10 text-error'
+                          : 'border-amber-500/40 bg-amber-500/10 text-ink-primary'
+                      }`}
+                    >
+                      <span className="font-mono-code font-semibold">{f.path}</span>: {f.message}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {diffPreview.unifiedDiff ? (
+                <pre className="max-h-52 overflow-auto rounded border border-outline-variant/60 bg-surface p-2 text-[11px] font-mono-code text-ink-primary whitespace-pre">
+                  {diffPreview.unifiedDiff}
+                </pre>
+              ) : (
+                <div className="text-[11px] text-ink-secondary">No pending file diffs.</div>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row gap-2 pt-1 border-t border-outline-variant/60">
             <input
               type="text"
@@ -757,7 +932,8 @@ export const GitRepositoryManagerCard: React.FC<GitRepositoryManagerCardProps> =
               onClick={() => void handlePush(selectedRepo.repoKey)}
               disabled={
                 busyAction === `push:${selectedRepo.repoKey}` ||
-                selectedRepo.dirtyCount + selectedRepo.deletedCount === 0
+                selectedRepo.dirtyCount + selectedRepo.deletedCount === 0 ||
+                (diffPreview !== null && !diffPreview.safetyReport.safeToApply)
               }
               className="rounded-lg bg-primary text-on-primary px-4 py-2 text-xs font-semibold hover:opacity-90 disabled:opacity-45 flex items-center justify-center gap-1.5 shrink-0"
             >

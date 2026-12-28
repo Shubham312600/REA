@@ -3,6 +3,8 @@ import { redactPotentialSecrets } from '../../../src/features/ai/reaAgentTools.t
 const SENSITIVE_KEY_PATTERN =
   /(api[_-]?key|token|secret|password|authorization|cookie|private[_-]?key|^pat$)/i;
 
+const SAFE_NUMERIC_COUNT_KEYS = new Set(['inputTokens', 'outputTokens', 'totalTokens']);
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -23,7 +25,9 @@ export function redactForPersistence<T>(value: T): T {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(input)) {
         if (v === undefined || typeof v === 'function') continue;
-        out[k] = SENSITIVE_KEY_PATTERN.test(k) ? '[REDACTED]' : walk(v, depth + 1);
+        const isSafeNumericTelemetry =
+          SAFE_NUMERIC_COUNT_KEYS.has(k) && typeof v === 'number' && Number.isFinite(v);
+        out[k] = SENSITIVE_KEY_PATTERN.test(k) && !isSafeNumericTelemetry ? '[REDACTED]' : walk(v, depth + 1);
       }
       return out;
     }
