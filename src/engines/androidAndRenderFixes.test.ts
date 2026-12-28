@@ -17,7 +17,7 @@ interface InjectorMod {
   ) => string;
 }
 
-describe('Android invalid-package & Render deploy SSL fixes (v2.0.55)', () => {
+describe('Android invalid-package & Render deploy SSL fixes (v2.0.56)', () => {
   it('configures release signing with V1/V2/V3 schemes and disables unguarded R8 minification', async () => {
     const mod = (await import('../../scripts/configure-android-release.mjs')) as ConfigureReleaseMod;
     const block = mod.buildSigningGradleBlock('pkcs12');
@@ -73,16 +73,33 @@ android {
     );
   });
 
-  it('respects SQL_SSL dynamically in src/db/index.ts and drizzle.config.ts without DATABASE_URL', () => {
+  it('supports strict TLS by default and internal Render self-signed TLS without DATABASE_URL', async () => {
+    const { resolvePgSslConfig } = await import('../db/index.ts');
     const dbIndexSrc = fs.readFileSync('src/db/index.ts', 'utf8');
     const drizzleSrc = fs.readFileSync('src/db/drizzle.config.ts', 'utf8');
+    const renderYaml = fs.readFileSync('render.yaml', 'utf8');
 
     assert.equal(/ssl:\s*false/.test(dbIndexSrc), false);
     assert.equal(/ssl:\s*false/.test(drizzleSrc), false);
-    assert.match(dbIndexSrc, /process\.env\['SQL_SSL'\]\s*===\s*'true'\s*\?\s*\{\s*rejectUnauthorized:\s*true\s*\}\s*:\s*false/);
-    assert.match(drizzleSrc, /process\.env\.SQL_SSL\s*===\s*'true'\s*\?\s*\{\s*rejectUnauthorized:\s*true\s*\}\s*:\s*false/);
+    assert.deepEqual(resolvePgSslConfig({ SQL_SSL: 'true' }), { rejectUnauthorized: true });
+    assert.deepEqual(
+      resolvePgSslConfig({ SQL_SSL: 'true', SQL_SSL_REJECT_UNAUTHORIZED: 'false' }),
+      { rejectUnauthorized: false },
+    );
+    assert.deepEqual(resolvePgSslConfig({ SQL_SSL: 'require' }), { rejectUnauthorized: false });
+    assert.equal(resolvePgSslConfig({ SQL_SSL: 'false' }), false);
+    assert.equal(resolvePgSslConfig({}), false);
+
     assert.equal(dbIndexSrc.includes('DATABASE_URL'), false);
+    assert.equal(drizzleSrc.includes('DATABASE_URL'), false);
+    assert.equal(renderYaml.includes('DATABASE_URL'), false);
     assert.equal(/SELECT\s+1/i.test(dbIndexSrc), false);
+
+    assert.match(renderYaml, /databases:/);
+    assert.match(renderYaml, /name:\s*apk-inspector-rea-db/);
+    assert.match(renderYaml, /fromDatabase:/);
+    assert.match(renderYaml, /key:\s*REA_AUTO_MIGRATE[\s\S]*value:\s*"true"/);
+    assert.match(renderYaml, /key:\s*SQL_SSL_REJECT_UNAUTHORIZED[\s\S]*value:\s*"false"/);
   });
 
   it('surfaces only safe PostgreSQL error codes without leaking secrets in readiness checks', async () => {

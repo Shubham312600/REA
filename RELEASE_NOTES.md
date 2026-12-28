@@ -1,3 +1,19 @@
+# REA v2.0.56 — Render Managed PostgreSQL Blueprint & Internal TLS Support
+
+- **App version:** `2.0.56`
+- **Version code:** `158`
+- **Release tag:** `v2.0.56`
+- **Date:** 2026-12-28
+
+## Changes
+
+- Added a managed Render PostgreSQL database (`apk-inspector-rea-db`, `plan: free`) to `render.yaml` and wired `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, and `SQL_DB_NAME` automatically via `fromDatabase` (no `DATABASE_URL`).
+- Enabled `REA_AUTO_MIGRATE: "true"` in `render.yaml` so fresh Render Postgres databases automatically run migrations `001`–`008` on boot.
+- Added `resolvePgSslConfig()` in `src/db/index.ts` (reused in `src/db/migrations.ts` and matched in `src/db/drizzle.config.ts`) to keep strict CA verification (`rejectUnauthorized: true`) by default while supporting Render internal Postgres self-signed TLS via `SQL_SSL_REJECT_UNAUTHORIZED=false` or `SQL_SSL=require`.
+- Updated `docs/RENDER_BACKEND_DEPLOY.md` with Blueprint and manual Render Postgres setup steps.
+
+---
+
 # REA v2.0.55 — AI Timeout Guards & Retry Recovery
 
 - **App version:** `2.0.55`

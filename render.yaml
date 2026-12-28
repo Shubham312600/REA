@@ -13,18 +13,32 @@ services:
         value: "true"
       - key: REA_ALLOW_MEMORY_STORE
         value: "false"
+      - key: REA_AUTO_MIGRATE
+        value: "true"
       - key: SQL_HOST
-        sync: false
+        fromDatabase:
+          name: apk-inspector-rea-db
+          property: host
       - key: SQL_PORT
-        value: "5432"
+        fromDatabase:
+          name: apk-inspector-rea-db
+          property: port
       - key: SQL_USER
-        sync: false
+        fromDatabase:
+          name: apk-inspector-rea-db
+          property: user
       - key: SQL_PASSWORD
-        sync: false
+        fromDatabase:
+          name: apk-inspector-rea-db
+          property: password
       - key: SQL_DB_NAME
-        sync: false
+        fromDatabase:
+          name: apk-inspector-rea-db
+          property: database
       - key: SQL_SSL
         value: "true"
+      - key: SQL_SSL_REJECT_UNAUTHORIZED
+        value: "false"
       - key: GEMINI_API_KEY
         sync: false
       - key: REA_ALLOWED_ORIGINS
@@ -38,4 +52,8 @@ services:
       - key: GITHUB_CLIENT_SECRET
         sync: false
 
-
+databases:
+  - name: apk-inspector-rea-db
+    databaseName: rea_db
+    user: rea_user
+    plan: free

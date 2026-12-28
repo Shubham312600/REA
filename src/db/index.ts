@@ -18,6 +18,21 @@ export function isSqlConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
   );
 }
 
+export function resolvePgSslConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): false | { rejectUnauthorized: boolean } {
+  const mode = env['SQL_SSL']?.trim().toLowerCase();
+  if (mode === 'require') {
+    return { rejectUnauthorized: false };
+  }
+  if (mode === 'true') {
+    return env['SQL_SSL_REJECT_UNAUTHORIZED']?.trim().toLowerCase() === 'false'
+      ? { rejectUnauthorized: false }
+      : { rejectUnauthorized: true };
+  }
+  return false;
+}
+
 function createPool(): pg.Pool {
   const pool = new Pool({
     host: process.env['SQL_HOST']?.trim(),
@@ -28,7 +43,7 @@ function createPool(): pg.Pool {
     max: 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
-    ssl: process.env['SQL_SSL'] === 'true' ? { rejectUnauthorized: true } : false,
+    ssl: resolvePgSslConfig(),
   });
 
   pool.on('error', (err) => {

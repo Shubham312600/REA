@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
-import { isSqlConfigured } from './index.ts';
+import { isSqlConfigured, resolvePgSslConfig } from './index.ts';
 
 const { Pool } = pg;
 
@@ -146,7 +146,7 @@ function createTransientAdminPool(env: NodeJS.ProcessEnv = process.env): pg.Pool
     port: Number(env['SQL_PORT'] || 5432),
     max: 1,
     connectionTimeoutMillis: 10_000,
-    ssl: env['SQL_SSL'] === 'true' ? { rejectUnauthorized: true } : false,
+    ssl: resolvePgSslConfig(env),
   });
 }
 
@@ -246,7 +246,7 @@ export async function checkDatabaseReadiness(
         port: Number(env['SQL_PORT'] || 5432),
         max: 1,
         connectionTimeoutMillis: 5_000,
-        ssl: env['SQL_SSL'] === 'true' ? { rejectUnauthorized: true } : false,
+        ssl: resolvePgSslConfig(env),
       });
       try {
         await pool.query('SELECT 1');
