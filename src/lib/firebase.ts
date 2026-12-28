@@ -9,14 +9,96 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length > 0 ? getApps()[0]! : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
-export function formatFirebaseAuthError(err: unknown): string {
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+void testConnection();
+
+export function isCapacitorAndroidOrigin(originOverride?: string, isDevOverride?: boolean): boolean {
+  const origin =
+    originOverride ?? (typeof window !== 'undefined' ? window.location.origin : '');
+  if (!origin) return false;
+  const meta = import.meta as unknown as { env?: { DEV?: boolean } };
+  const isDev = isDevOverride ?? Boolean(meta.env?.DEV);
+  return (
+    origin === 'https://localhost' ||
+    (origin === 'http://localhost' && !isDev) ||
+    origin === 'capacitor://localhost'
+  );
+}
+
+const ANDROID_SIGN_IN_UNAVAILABLE_MESSAGE =
+  'Google Sign-In popup is web-only and cannot complete inside the standalone Android APK WebView. All 5 AI agents work directly here using your server session.';
+
+export function formatFirebaseAuthError(err: unknown, hostnameOverride?: string): string {
   const code =
     err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
       ? (err as { code: string }).code
@@ -26,8 +108,13 @@ export function formatFirebaseAuthError(err: unknown): string {
       return 'Sign-in window was closed before completing. You can still run the AI team right away without signing in.';
     case 'auth/popup-blocked':
       return 'Your browser blocked the Google sign-in popup. Allow popups for this site — or start AI runs directly without signing in.';
-    case 'auth/unauthorized-domain':
-      return 'This app URL is not yet in Firebase Authorized Domains. Add it in Firebase Console → Authentication → Settings → Authorized domains. You can still run AI tasks now without signing in.';
+    case 'auth/unauthorized-domain': {
+      const host =
+        hostnameOverride ??
+        (typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '');
+      const domainHint = host ? ` (${host})` : '';
+      return `This app URL${domainHint} is not yet in Firebase Authorized Domains. Add it in Firebase Console → Authentication → Settings → Authorized domains. You can still run AI tasks now without signing in.`;
+    }
     case 'auth/operation-not-supported-in-this-environment':
       return 'Google sign-in popup is not supported inside this embedded browser view. Open the app in a regular tab to sign in, or run AI tasks directly now.';
     case 'auth/operation-not-allowed':
@@ -49,6 +136,7 @@ export function subscribeAuthState(listener: (user: User | null) => void): () =>
 }
 
 export async function completePendingRedirectSignIn(): Promise<User | null> {
+  if (isCapacitorAndroidOrigin()) return null;
   try {
     const result = await getRedirectResult(auth, browserPopupRedirectResolver);
     return result?.user ?? null;
@@ -58,6 +146,9 @@ export async function completePendingRedirectSignIn(): Promise<User | null> {
 }
 
 export async function signInWithGoogle(): Promise<User> {
+  if (isCapacitorAndroidOrigin()) {
+    throw new Error(ANDROID_SIGN_IN_UNAVAILABLE_MESSAGE);
+  }
   try {
     const result = await signInWithPopup(auth, googleAuthProvider, browserPopupRedirectResolver);
     return result.user;

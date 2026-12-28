@@ -14,7 +14,7 @@ import {
   InMemoryMultiAgentStore,
   MultiAgentOrchestrator,
 } from '../../server/multiAgent/index.ts';
-import { formatFirebaseAuthError } from '../lib/firebase.ts';
+import { formatFirebaseAuthError, isCapacitorAndroidOrigin } from '../lib/firebase.ts';
 
 describe('Multi-Agent v2.0.41: Parallel 5-Agent Execution, Live Tool Loop & Auth UX', () => {
   it('sets maxConcurrentAgents to 5 and gives Research AI full read-only inspection tools without edit rights', () => {
@@ -361,8 +361,18 @@ describe('Multi-Agent v2.0.41: Parallel 5-Agent Execution, Live Tool Loop & Auth
 
   it('formats mobile/embedded Firebase sign-in errors into actionable plain-language guidance', () => {
     assert.match(formatFirebaseAuthError({ code: 'auth/unauthorized-domain' }), /Authorized Domains/i);
+    assert.match(
+      formatFirebaseAuthError({ code: 'auth/unauthorized-domain' }, 'example.run.app'),
+      /example\.run\.app/,
+    );
     assert.match(formatFirebaseAuthError({ code: 'auth/popup-blocked' }), /blocked/i);
     assert.match(formatFirebaseAuthError({ code: 'auth/popup-closed-by-user' }), /without signing in/i);
     assert.match(formatFirebaseAuthError(new Error('The requested action is invalid.')), /mobile\/embedded view/i);
+
+    assert.equal(isCapacitorAndroidOrigin('https://localhost', false), true);
+    assert.equal(isCapacitorAndroidOrigin('capacitor://localhost', false), true);
+    assert.equal(isCapacitorAndroidOrigin('http://localhost', false), true);
+    assert.equal(isCapacitorAndroidOrigin('http://localhost', true), false);
+    assert.equal(isCapacitorAndroidOrigin('https://apk-inspector-rea-backend-sri3.onrender.com', false), false);
   });
 });

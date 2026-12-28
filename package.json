@@ -1,7 +1,7 @@
 {
   "name": "apk-inspector-studio",
   "private": true,
-  "version": "2.0.53",
+  "version": "2.0.54",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -40,10 +40,12 @@
   },
   "devDependencies": {
     "@capacitor/cli": "9.1.1",
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@tailwindcss/vite": "^4.1.7",
     "@types/react": "^19.1.5",
     "@types/react-dom": "^19.1.5",
     "@vitejs/plugin-react": "^4.5.0",
+    "eslint": "^10.17.0",
     "tailwindcss": "^4.1.7",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"

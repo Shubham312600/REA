@@ -1,3 +1,16 @@
+# REA v2.0.54 — Android Sign-In Fix & Firebase Firestore Integration
+
+- **App version:** `2.0.54`
+- **Version code:** `156`
+- **Release tag:** `v2.0.54`
+
+## Changes
+- **Android Google Sign-In fix:** Guarded `signInWithGoogle()` and `completePendingRedirectSignIn()` in `src/lib/firebase.ts` on Capacitor Android origins (`https://localhost`, `capacitor://localhost`) so the APK no longer opens Chrome to the failing `/__/auth/handler` popup ("The requested action is invalid." / `auth/unauthorized-domain`). Added exact hostname guidance to web `auth/unauthorized-domain` errors and replaced the popup **Sign in** button inside standalone Android APKs with a clear **Session ready** info trigger in `MultiAgentControlRoom.tsx`.
+- **Firebase Firestore provisioning:** Provisioned Firestore in project `pristine-haven-k9v0l` (`asia-southeast1`, database `ai-studio-rea-016b65d7-3fbb-4c68-9d04-e1c0c23111d3`), wired explicit `getFirestore(app, firebaseConfig.firestoreDatabaseId)`, structured `handleFirestoreError()`, and startup `testConnection()` in `src/lib/firebase.ts`.
+- **Security rules & blueprint:** Added `firebase-blueprint.json`, `security_spec.md`, `eslint.config.mjs` with `@firebase/eslint-plugin-security-rules`, and hardened `firestore.rules` (owner-only PII isolation, verified email writes, immutable ownership/timestamps, `request.time`, strict key/size bounds), linted cleanly and deployed.
+
+---
+
 # REA v2.0.53 — Default Android Backend Connection & CI Verification
 
 - **App version:** `2.0.53`

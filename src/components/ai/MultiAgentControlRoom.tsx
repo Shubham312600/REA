@@ -59,6 +59,7 @@ import {
 import {
   completePendingRedirectSignIn,
   getFirebaseIdTokenOrNull,
+  isCapacitorAndroidOrigin,
   logOut,
   signInWithGoogle,
   subscribeAuthState,
@@ -607,6 +608,19 @@ export function MultiAgentControlRoom({
               >
                 <LogOut className="h-3 w-3" />
                 Sign out
+              </button>
+            ) : isCapacitorAndroidOrigin() ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onShowSnackbar(
+                    'Google Sign-In popup is web-only. All 5 AI agents run directly in this APK using your server session.',
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-ready/45 bg-ready-container/40 px-2 py-1 text-[11px] font-medium text-ink-primary shrink-0"
+              >
+                <ShieldCheck className="h-3 w-3 text-ready" />
+                Session ready
               </button>
             ) : (
               <button

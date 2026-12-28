@@ -17,7 +17,7 @@ interface InjectorMod {
   ) => string;
 }
 
-describe('Android invalid-package & Render deploy SSL fixes (v2.0.53)', () => {
+describe('Android invalid-package & Render deploy SSL fixes (v2.0.54)', () => {
   it('configures release signing with V1/V2/V3 schemes and disables unguarded R8 minification', async () => {
     const mod = (await import('../../scripts/configure-android-release.mjs')) as ConfigureReleaseMod;
     const block = mod.buildSigningGradleBlock('pkcs12');
@@ -139,6 +139,37 @@ android {
     const controlRoomSrc = fs.readFileSync('src/components/ai/MultiAgentControlRoom.tsx', 'utf8');
     assert.match(controlRoomSrc, /backendConfigVersion/);
     assert.match(controlRoomSrc, /onOpenServerConfig/);
+    assert.match(controlRoomSrc, /isCapacitorAndroidOrigin/);
     assert.equal(/localStorage\.setItem|sessionStorage\.setItem/.test(controlRoomSrc), false);
+  });
+
+  it('provisions Firestore with explicit database ID, blueprint, hardened rules, and zero web storage writes in firebase.ts', () => {
+    const fbConfig = JSON.parse(fs.readFileSync('firebase-applet-config.json', 'utf8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    assert.equal(fbConfig.projectId, 'pristine-haven-k9v0l');
+    assert.ok(fbConfig.firestoreDatabaseId && fbConfig.firestoreDatabaseId.length > 0);
+
+    const fbSrc = fs.readFileSync('src/lib/firebase.ts', 'utf8');
+    assert.match(fbSrc, /getFirestore\(app,\s*firebaseConfig\.firestoreDatabaseId\)/);
+    assert.match(fbSrc, /handleFirestoreError/);
+    assert.match(fbSrc, /testConnection/);
+    assert.equal(/localStorage|sessionStorage/.test(fbSrc), false);
+
+    const rules = fs.readFileSync('firestore.rules', 'utf8');
+    assert.match(rules, /rules_version = '2';/);
+    assert.match(rules, /allow read, write: if false;/);
+    assert.match(rules, /isVerifiedEmail\(\)/);
+    assert.match(rules, /request\.time/);
+
+    const blueprint = JSON.parse(fs.readFileSync('firebase-blueprint.json', 'utf8')) as {
+      entities?: Record<string, unknown>;
+      firestore?: Record<string, unknown>;
+    };
+    assert.ok(blueprint.entities?.['UserProfile']);
+    assert.ok(blueprint.entities?.['UserNote']);
+    assert.ok(blueprint.firestore?.['/users/{userId}']);
+    assert.ok(blueprint.firestore?.['/users/{userId}/notes/{noteId}']);
   });
 });
