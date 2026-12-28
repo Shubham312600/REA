@@ -1,3 +1,18 @@
+# REA v2.0.55 — AI Timeout Guards & Retry Recovery
+
+- **App version:** `2.0.55`
+- **Version code:** `157`
+- **Release tag:** `v2.0.55`
+- **Date:** 2026-12-28
+
+## Fixes
+
+- Added bounded per-request timeouts across AI health checks (`15s`), Chat `/api/ai/step` requests (`60s`), Multi-Agent REST requests (`45s`), and server-side Gemini upstream calls (`55s`) so an unresponsive or cold-starting Render backend fails cleanly with an actionable error instead of hanging indefinitely.
+- Added clear `connecting…` / `offline` header status indicators in REA AI Agent.
+- Added **Retry** and **Server URL** actions directly on the Chat and Team error banners when the backend is unreachable or times out.
+
+---
+
 # REA v2.0.54 — Android Sign-In Fix & Firebase Firestore Integration
 
 - **App version:** `2.0.54`

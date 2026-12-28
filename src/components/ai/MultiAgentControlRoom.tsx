@@ -130,6 +130,8 @@ export function MultiAgentControlRoom({
   const [authBusy, setAuthBusy] = useState(false);
   const [health, setHealth] = useState<MultiAgentHealthInfo | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  const [healthRetryNonce, setHealthRetryNonce] = useState(0);
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<MultiAgentRunSnapshot | null>(null);
@@ -273,6 +275,7 @@ export function MultiAgentControlRoom({
   useEffect(() => {
     const client = clientRef.current!;
     let cancelled = false;
+    setCheckingHealth(true);
     void (async () => {
       let serverHasSession = false;
       try {
@@ -286,6 +289,8 @@ export function MultiAgentControlRoom({
         if (!cancelled) {
           setHealthError(err instanceof Error ? err.message : 'Unable to load multi-agent health.');
         }
+      } finally {
+        if (!cancelled) setCheckingHealth(false);
       }
       if (!authUser && !serverHasSession && !client.getSessionToken()) return;
       try {
@@ -304,7 +309,7 @@ export function MultiAgentControlRoom({
     return () => {
       cancelled = true;
     };
-  }, [authUser, backendConfigVersion]);
+  }, [authUser, backendConfigVersion, healthRetryNonce]);
 
   // Poll the active run and drain nonce-verified local IndexedDB tool requests
   useEffect(() => {
@@ -550,14 +555,26 @@ export function MultiAgentControlRoom({
             {healthError ||
               'Configure the server Gemini key (or dedicated per-agent keys) in Settings > Secrets or Render Environment Variables to execute team runs.'}
           </div>
-          {healthError && onOpenServerConfig && (
-            <button
-              type="button"
-              onClick={onOpenServerConfig}
-              className="shrink-0 rounded-lg border border-outline-variant bg-surface px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-surface-container"
-            >
-              Server URL
-            </button>
+          {healthError && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={checkingHealth}
+                onClick={() => setHealthRetryNonce((n) => n + 1)}
+                className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink-primary hover:bg-surface-container disabled:opacity-50"
+              >
+                {checkingHealth ? 'Checking…' : 'Retry'}
+              </button>
+              {onOpenServerConfig && (
+                <button
+                  type="button"
+                  onClick={onOpenServerConfig}
+                  className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-surface-container"
+                >
+                  Server URL
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}

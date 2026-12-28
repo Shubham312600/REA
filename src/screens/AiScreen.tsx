@@ -447,13 +447,18 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
 
   useEffect(() => {
     let active = true;
-    checkReaAiHealth().then((status) => {
-      if (!active) return;
-      setHealth(status);
-      if (status.errorCode === 'BACKEND_NOT_CONNECTED') {
-        setServerConfigOpen(true);
-      }
-    });
+    setCheckingHealth(true);
+    checkReaAiHealth()
+      .then((status) => {
+        if (!active) return;
+        setHealth(status);
+        if (status.errorCode === 'BACKEND_NOT_CONNECTED') {
+          setServerConfigOpen(true);
+        }
+      })
+      .finally(() => {
+        if (active) setCheckingHealth(false);
+      });
     return () => {
       active = false;
     };
@@ -1062,7 +1067,13 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
             </h1>
             <p className="text-[11px] font-mono-code text-ink-secondary truncate">
               {REA_AI_MODEL}
-              {health?.toolCount ? ` · ${health.toolCount} tools` : ''}
+              {health?.toolCount
+                ? ` · ${health.toolCount} tools`
+                : checkingHealth
+                  ? ' · connecting…'
+                  : health && !health.ok
+                    ? ' · offline'
+                    : ''}
             </p>
           </div>
         </div>
@@ -1341,14 +1352,29 @@ export function AiScreen({ initialSessionId }: { initialSessionId?: string } = {
                   ? "Gemini is ready to use once the server key is configured in AI Studio's Settings > Secrets or Render Environment Variables."
                   : health.error || 'AI backend is currently unreachable.'}
               </div>
-              {health.errorCode === 'BACKEND_NOT_CONNECTED' && !serverConfigOpen && (
-                <button
-                  type="button"
-                  onClick={() => setServerConfigOpen(true)}
-                  className="shrink-0 rounded-lg border border-outline-variant bg-surface px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-surface-container"
-                >
-                  Connect Server
-                </button>
+              {!health.ok && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={checkingHealth}
+                    onClick={() => void refreshAiHealth()}
+                    className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink-primary hover:bg-surface-container disabled:opacity-50"
+                  >
+                    {checkingHealth ? 'Checking…' : 'Retry'}
+                  </button>
+                  {!serverConfigOpen && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBackendUrlInput(getEffectiveAiBackendUrl() ?? '');
+                        setServerConfigOpen(true);
+                      }}
+                      className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-surface-container"
+                    >
+                      Server URL
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>

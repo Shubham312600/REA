@@ -189,6 +189,13 @@ function classifyGeminiError(err: unknown): {
       message: `Model "${REA_AI_MODEL}" was not found by the Gemini API endpoint.`,
     };
   }
+  if (numericStatus === 504 || /timed out|timeout/i.test(safeMsg)) {
+    return {
+      status: 504,
+      code: 'TIMEOUT',
+      message: 'The AI model request timed out before replying. Try a simpler prompt or lower reasoning level (e.g. Low or Medium).',
+    };
+  }
   return {
     status: numericStatus >= 400 && numericStatus < 600 ? numericStatus : 500,
     code: 'GEMINI_UPSTREAM_ERROR',
@@ -201,6 +208,32 @@ function isRetryableError(err: unknown): boolean {
   return info.status === 502 || info.status === 503 || info.status === 504;
 }
 
+const GEMINI_CALL_TIMEOUT_MS = 55_000;
+
+async function runInteractionWithTimeout(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['interactions']['create']>[0],
+  timeoutMs: number = GEMINI_CALL_TIMEOUT_MS,
+) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      ai.interactions.create(params),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const timeoutErr = new Error(
+            `Gemini upstream timed out after ${Math.round(timeoutMs / 1000)}s.`,
+          );
+          (timeoutErr as { status?: number }).status = 504;
+          reject(timeoutErr);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function runInteractionWithRetry(
   ai: GoogleGenAI,
   params: Parameters<GoogleGenAI['interactions']['create']>[0],
@@ -208,10 +241,11 @@ async function runInteractionWithRetry(
   let lastErr: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      return await ai.interactions.create(params);
+      return await runInteractionWithTimeout(ai, params);
     } catch (err) {
       lastErr = err;
-      if (attempt === 0 && isRetryableError(err)) {
+      const isTimeout = /timed out/i.test(err instanceof Error ? err.message : '');
+      if (attempt === 0 && !isTimeout && isRetryableError(err)) {
         await new Promise((r) => setTimeout(r, 450));
         continue;
       }

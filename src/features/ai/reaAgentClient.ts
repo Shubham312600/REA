@@ -256,10 +256,56 @@ export function parseAiJsonResponse<T>(
   }
 }
 
-export async function checkReaAiHealth(): Promise<AiHealthStatus> {
+export const DEFAULT_AI_HEALTH_TIMEOUT_MS = 15_000;
+export const DEFAULT_AI_STEP_TIMEOUT_MS = 60_000;
+export const DEFAULT_MULTI_AGENT_REQUEST_TIMEOUT_MS = 45_000;
+
+export function createFetchTimeoutSignal(
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+): { signal: AbortSignal; didTimeout: () => boolean; cleanup: () => void } {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason);
+  };
+
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort(parentSignal.reason);
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    const secs = Math.max(1, Math.round(timeoutMs / 1000));
+    controller.abort(
+      new Error(`Request timed out after ${secs}s waiting for the AI backend server.`),
+    );
+  }, Math.max(100, timeoutMs));
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (parentSignal) {
+        parentSignal.removeEventListener('abort', onParentAbort);
+      }
+    },
+  };
+}
+
+export async function checkReaAiHealth(
+  timeoutMs: number = DEFAULT_AI_HEALTH_TIMEOUT_MS,
+): Promise<AiHealthStatus> {
   const endpoint = resolveAiApiUrl('/api/ai/health');
+  const abortLink = createFetchTimeoutSignal(timeoutMs);
   try {
-    const res = await fetch(endpoint, { cache: 'no-store' });
+    const res = await fetch(endpoint, { cache: 'no-store', signal: abortLink.signal });
     const rawText = await res.text();
     const parsed = parseAiJsonResponse<AiHealthStatus & { message?: string }>(
       rawText,
@@ -300,6 +346,8 @@ export async function checkReaAiHealth(): Promise<AiHealthStatus> {
       endpoint,
     };
   } catch (err) {
+    const secs = Math.max(1, Math.round(timeoutMs / 1000));
+    const timedOut = abortLink.didTimeout();
     return {
       ok: false,
       configured: false,
@@ -308,11 +356,15 @@ export async function checkReaAiHealth(): Promise<AiHealthStatus> {
       endpoint,
       errorCode: 'NETWORK_ERROR',
       error: redactPotentialSecrets(
-        err instanceof Error
-          ? `${err.message} (If using Render Free tier, wait 30–60s for the server to wake up.)`
-          : 'AI backend server is unreachable.',
+        timedOut
+          ? `AI backend (${endpoint}) did not respond within ${secs}s. If hosted on Render Free tier, wake/restart the service in Render Dashboard or set a working Server URL.`
+          : err instanceof Error
+            ? `${err.message} (If using Render Free tier, wait 30–60s for the server to wake up.)`
+            : 'AI backend server is unreachable.',
       ),
     };
+  } finally {
+    abortLink.cleanup();
   }
 }
 
@@ -374,21 +426,38 @@ async function callServerStep(
   thinkingLevel: ReaAiThinkingLevel,
   activeProjectContext: string,
   signal: AbortSignal,
+  timeoutMs: number = DEFAULT_AI_STEP_TIMEOUT_MS,
 ): Promise<ApiStepResponse> {
   const endpoint = resolveAiApiUrl('/api/ai/step');
   const compactedInput = compactStepsForRateLimit(input);
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    signal,
-    body: JSON.stringify({
-      input: compactedInput,
-      thinkingLevel,
-      activeProjectContext,
-    }),
-  });
+  const abortLink = createFetchTimeoutSignal(timeoutMs, signal);
+  let res: Response;
+  let rawText: string;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: abortLink.signal,
+      body: JSON.stringify({
+        input: compactedInput,
+        thinkingLevel,
+        activeProjectContext,
+      }),
+    });
+    rawText = await res.text();
+  } catch (err) {
+    if (abortLink.didTimeout()) {
+      const secs = Math.max(1, Math.round(timeoutMs / 1000));
+      throw new AiApiError(
+        `AI backend (${endpoint}) did not respond within ${secs}s. Wake or restart your Render server, or check Server URL.`,
+        { status: 504, code: 'TIMEOUT' },
+      );
+    }
+    throw err;
+  } finally {
+    abortLink.cleanup();
+  }
 
-  const rawText = await res.text();
   const parsed = parseAiJsonResponse<ApiStepResponse>(
     rawText,
     res.headers.get('content-type'),

@@ -1,5 +1,8 @@
 import {
   AiApiError,
+  DEFAULT_AI_HEALTH_TIMEOUT_MS,
+  DEFAULT_MULTI_AGENT_REQUEST_TIMEOUT_MS,
+  createFetchTimeoutSignal,
   parseAiJsonResponse,
   resolveAiApiUrl,
 } from '../reaAgentClient.ts';
@@ -235,21 +238,54 @@ export class MultiAgentApiClient {
 
   private async requestJson<T>(
     path: string,
-    init: { method: 'GET' | 'POST' | 'DELETE'; body?: unknown; signal?: AbortSignal },
+    init: {
+      method: 'GET' | 'POST' | 'DELETE';
+      body?: unknown;
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    },
   ): Promise<T> {
     const endpoint = this.url(path);
     const isMutation = init.method !== 'GET';
     const headers = await this.buildHeaders(isMutation);
-    const res = await this.fetchImpl(endpoint, {
-      method: init.method,
-      headers,
-      credentials: 'include',
-      cache: 'no-store',
-      signal: init.signal,
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-    });
+    const timeoutMs = init.timeoutMs ?? DEFAULT_MULTI_AGENT_REQUEST_TIMEOUT_MS;
+    const abortLink = createFetchTimeoutSignal(timeoutMs, init.signal);
+    let res: Response;
+    try {
+      res = await this.fetchImpl(endpoint, {
+        method: init.method,
+        headers,
+        credentials: 'include',
+        cache: 'no-store',
+        signal: abortLink.signal,
+        ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      });
+    } catch (err) {
+      if (abortLink.didTimeout()) {
+        const secs = Math.max(1, Math.round(timeoutMs / 1000));
+        throw new AiApiError(
+          `AI backend (${endpoint}) did not respond within ${secs}s. Check if the Render server is running or update Server URL.`,
+          { status: 504, code: 'TIMEOUT' },
+        );
+      }
+      throw err;
+    }
 
-    const rawText = await res.text();
+    let rawText: string;
+    try {
+      rawText = await res.text();
+    } catch (err) {
+      if (abortLink.didTimeout()) {
+        const secs = Math.max(1, Math.round(timeoutMs / 1000));
+        throw new AiApiError(
+          `AI backend (${endpoint}) timed out after ${secs}s while sending its response.`,
+          { status: 504, code: 'TIMEOUT' },
+        );
+      }
+      throw err;
+    } finally {
+      abortLink.cleanup();
+    }
     const parsed = parseAiJsonResponse<
       T & { ok?: boolean; code?: string; message?: string; retryAfterSeconds?: number }
     >(rawText, res.headers.get('content-type'), endpoint);
@@ -275,7 +311,10 @@ export class MultiAgentApiClient {
     return parsed.data;
   }
 
-  async fetchHealth(signal?: AbortSignal): Promise<{
+  async fetchHealth(
+    signal?: AbortSignal,
+    timeoutMs: number = DEFAULT_AI_HEALTH_TIMEOUT_MS,
+  ): Promise<{
     ok: boolean;
     configured: boolean;
     model: string;
@@ -288,7 +327,7 @@ export class MultiAgentApiClient {
       model: string;
       toolCount: number;
       multiAgent?: MultiAgentHealthInfo;
-    }>('/api/ai/health', { method: 'GET', signal });
+    }>('/api/ai/health', { method: 'GET', signal, timeoutMs });
     return {
       ok: Boolean(data.ok),
       configured: Boolean(data.configured),

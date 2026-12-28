@@ -17,7 +17,7 @@ interface InjectorMod {
   ) => string;
 }
 
-describe('Android invalid-package & Render deploy SSL fixes (v2.0.54)', () => {
+describe('Android invalid-package & Render deploy SSL fixes (v2.0.55)', () => {
   it('configures release signing with V1/V2/V3 schemes and disables unguarded R8 minification', async () => {
     const mod = (await import('../../scripts/configure-android-release.mjs')) as ConfigureReleaseMod;
     const block = mod.buildSigningGradleBlock('pkcs12');
@@ -171,5 +171,49 @@ android {
     assert.ok(blueprint.entities?.['UserNote']);
     assert.ok(blueprint.firestore?.['/users/{userId}']);
     assert.ok(blueprint.firestore?.['/users/{userId}/notes/{noteId}']);
+  });
+
+  it('aborts hanging AI health and multi-agent requests cleanly with TIMEOUT errors', async () => {
+    const { createFetchTimeoutSignal } = await import('../features/ai/reaAgentClient.ts');
+    const { MultiAgentApiClient } = await import('../features/ai/multiAgent/multiAgentClient.ts');
+
+    const parent = new AbortController();
+    const userAbortLink = createFetchTimeoutSignal(5_000, parent.signal);
+    parent.abort();
+    assert.equal(userAbortLink.signal.aborted, true);
+    assert.equal(userAbortLink.didTimeout(), false);
+    userAbortLink.cleanup();
+
+    const timeoutLink = createFetchTimeoutSignal(100);
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(timeoutLink.signal.aborted, true);
+    assert.equal(timeoutLink.didTimeout(), true);
+    timeoutLink.cleanup();
+
+    const hangingFetch: typeof fetch = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(init.signal?.reason ?? new Error('aborted')),
+          { once: true },
+        );
+      });
+
+    const client = new MultiAgentApiClient({
+      baseUrl: 'https://hanging.example.test',
+      fetchImpl: hangingFetch,
+    });
+    await assert.rejects(
+      () => client.fetchHealth(undefined, 120),
+      (err: unknown) => {
+        const e = err as { code?: string; status?: number; message?: string };
+        return e.code === 'TIMEOUT' && e.status === 504 && /did not respond/i.test(e.message ?? '');
+      },
+    );
+
+    const serverSrc = fs.readFileSync('server.ts', 'utf8');
+    assert.match(serverSrc, /GEMINI_CALL_TIMEOUT_MS/);
+    assert.match(serverSrc, /runInteractionWithTimeout/);
+    assert.match(serverSrc, /code:\s*'TIMEOUT'/);
   });
 });
