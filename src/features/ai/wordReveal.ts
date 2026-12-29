@@ -3,6 +3,9 @@ export interface SseEvent {
   data: string;
 }
 
+export const MAX_REVEAL_CHARS = 24_000;
+export const MAX_REVEAL_TOKENS = 3_000;
+
 export interface ShouldAnimateRevealParams {
   messageId: string;
   role: string;
@@ -40,8 +43,8 @@ export function computeWordRevealStep(
   if (safeTotal <= 60) return Math.min(remaining, base);
   if (safeTotal <= 160) return Math.min(remaining, Math.max(base, 2));
   if (safeTotal <= 360) return Math.min(remaining, Math.max(base, 4));
-  // Cap huge responses to finish in roughly ~90 frames (~2.5–3s at 28ms/tick)
-  const adaptive = Math.ceil(safeTotal / 90);
+  // Cap huge responses to finish in roughly ~40 frames (~2.0-2.4s) to prevent mobile WebView jank/OOM
+  const adaptive = Math.ceil(safeTotal / 40);
   return Math.min(remaining, Math.max(base, adaptive));
 }
 
@@ -76,18 +79,21 @@ export function shouldAnimateMessageReveal(params: ShouldAnimateRevealParams): b
   if (params.prefersReducedMotion) return false;
   if (params.role !== 'assistant') return false;
   if (!params.text || !params.text.trim()) return false;
+  if (params.text.length > MAX_REVEAL_CHARS) return false;
   if (params.completedIds.has(params.messageId)) return false;
   if (params.activeRevealId && params.activeRevealId !== params.messageId) return false;
   return true;
 }
 
 /**
- * Returns the recommended tick delay in milliseconds for smooth anime-like cadence.
+ * Returns the recommended tick delay in milliseconds balanced for smooth cadence
+ * and low main-thread/GC pressure on mobile WebViews.
  */
 export function getWordRevealDelayMs(totalTokens: number): number {
-  if (totalTokens <= 30) return 38;
-  if (totalTokens <= 90) return 28;
-  return 22;
+  if (totalTokens <= 30) return 48;
+  if (totalTokens <= 90) return 42;
+  if (totalTokens <= 240) return 38;
+  return 50;
 }
 
 /**

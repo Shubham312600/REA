@@ -101,6 +101,7 @@ import {
   type ChatScrollReason,
 } from '../features/ai/chatScrollPolicy';
 import {
+  MAX_REVEAL_TOKENS,
   computeWordRevealStep,
   getWordRevealDelayMs,
   shouldAnimateMessageReveal,
@@ -330,11 +331,13 @@ export function AiScreen({
     messageId: string;
     tokens: string[];
     revealedCount: number;
+    visibleText: string;
   } | null>(null);
   const revealedIdsRef = useRef<Set<string>>(
     new Set((initialSession?.messages ?? []).map((m) => m.id)),
   );
   const revealTimerRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -447,16 +450,21 @@ export function AiScreen({
       return;
     }
     const tokens = splitRevealTokens(fullText);
-    if (tokens.length <= 1) {
+    if (tokens.length <= 1 || tokens.length > MAX_REVEAL_TOKENS) {
       revealedIdsRef.current.add(messageId);
       return;
     }
     clearRevealTimer();
-    setRevealState({ messageId, tokens, revealedCount: 1 });
+    setRevealState({ messageId, tokens, revealedCount: 1, visibleText: tokens[0] ?? '' });
   };
 
   useEffect(() => {
     if (!revealState) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      revealedIdsRef.current.add(revealState.messageId);
+      setRevealState(null);
+      return;
+    }
     if (revealState.revealedCount >= revealState.tokens.length) {
       revealedIdsRef.current.add(revealState.messageId);
       setRevealState(null);
@@ -472,11 +480,26 @@ export function AiScreen({
           revealedIdsRef.current.add(prev.messageId);
           return null;
         }
-        return { ...prev, revealedCount: nextCount };
+        const appended = prev.tokens.slice(prev.revealedCount, nextCount).join('');
+        return {
+          ...prev,
+          revealedCount: nextCount,
+          visibleText: prev.visibleText + appended,
+        };
       });
     }, delay);
     return () => clearRevealTimer();
   }, [revealState]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        finishRevealImmediately();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
 
   useEffect(() => {
     if (!revealState) return;
@@ -509,6 +532,10 @@ export function AiScreen({
       window.clearTimeout(autoResumeTimerRef.current);
       autoResumeTimerRef.current = null;
     }
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
     clearRevealTimer();
   }, []);
   const buildSessionSaveKey = (
@@ -538,9 +565,20 @@ export function AiScreen({
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
   const scrollContainerToBottom = (behavior: 'auto' | 'smooth') => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
+    if (scrollRafRef.current !== null) {
+      if (behavior === 'auto') return;
+      window.cancelAnimationFrame(scrollRafRef.current);
+    }
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      try {
+        el.scrollTo({ top: el.scrollHeight, behavior });
+      } catch {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
   };
 
   const handleConversationScroll = () => {
@@ -1762,9 +1800,7 @@ export function AiScreen({
         ) : (
           messages.map((msg) => {
             const isActivelyRevealing = revealState?.messageId === msg.id;
-            const visibleText = isActivelyRevealing
-              ? revealState.tokens.slice(0, revealState.revealedCount).join('')
-              : msg.text;
+            const visibleText = isActivelyRevealing ? revealState.visibleText : msg.text;
             const isCopied = copiedMessageId === msg.id;
 
             return (

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { SafeMarkdownView } from '../SafeMarkdownView';
 import {
+  MAX_REVEAL_TOKENS,
   computeWordRevealStep,
   getWordRevealDelayMs,
   shouldAnimateMessageReveal,
@@ -176,6 +177,7 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
     messageId: string;
     tokens: string[];
     revealedCount: number;
+    visibleText: string;
   } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -221,16 +223,21 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
       return;
     }
     const tokens = splitRevealTokens(fullText);
-    if (tokens.length <= 1) {
+    if (tokens.length <= 1 || tokens.length > MAX_REVEAL_TOKENS) {
       revealedIdsRef.current.add(messageId);
       return;
     }
     clearRevealTimer();
-    setRevealState({ messageId, tokens, revealedCount: 1 });
+    setRevealState({ messageId, tokens, revealedCount: 1, visibleText: tokens[0] ?? '' });
   };
 
   useEffect(() => {
     if (!revealState) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      revealedIdsRef.current.add(revealState.messageId);
+      setRevealState(null);
+      return;
+    }
     if (revealState.revealedCount >= revealState.tokens.length) {
       revealedIdsRef.current.add(revealState.messageId);
       setRevealState(null);
@@ -246,7 +253,12 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
           revealedIdsRef.current.add(prev.messageId);
           return null;
         }
-        return { ...prev, revealedCount: nextCount };
+        const appended = prev.tokens.slice(prev.revealedCount, nextCount).join('');
+        return {
+          ...prev,
+          revealedCount: nextCount,
+          visibleText: prev.visibleText + appended,
+        };
       });
     }, delay);
     return () => clearRevealTimer();
@@ -670,9 +682,7 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
             <div className="flex flex-col gap-2 max-h-[420px] overflow-y-auto pr-0.5">
               {messages.map((msg) => {
                 const isRevealing = revealState?.messageId === msg.id;
-                const visibleText = isRevealing
-                  ? revealState.tokens.slice(0, revealState.revealedCount).join('')
-                  : msg.text;
+                const visibleText = isRevealing ? revealState.visibleText : msg.text;
                 return (
                   <div
                     key={msg.id}

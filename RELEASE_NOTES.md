@@ -1,3 +1,13 @@
+# REA v2.0.104 (`versionCode: 206`, tag `v2.0.104`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Bug Fix — Mobile App Crash / Freeze During AI Streaming Response:**
+  - Hardened `src/features/ai/wordReveal.ts` with `MAX_REVEAL_CHARS` (`24_000`) and `MAX_REVEAL_TOKENS` (`3_000`) cutoffs, reduced long-response reveal cadence (~40 frames max at `38–50ms`) to prevent Android WebView main-thread stalls and GC spikes.
+  - Updated `src/screens/AiScreen.tsx` and `src/components/ai/TeamLeadReportChat.tsx` to build revealed text incrementally (`O(N)` instead of re-joining all tokens every tick), flush reveal immediately when the app/tab is backgrounded (`visibilitychange`), and throttle auto-scroll via `requestAnimationFrame` with a safe `scrollTop` fallback if `scrollTo({ behavior })` throws on older WebViews.
+  - Wrapped `SafeMarkdownView` (`src/components/SafeMarkdownView.tsx`) in `React.memo`, memoized block parsing, added `MAX_MARKDOWN_PARSE_CHARS` (`80_000`) plus a `SafeMarkdownErrorBoundary` plain-text fallback, and enabled bounded recursive inline parsing (`depth <= 2`) so inline code chips inside italics/bold render cleanly without raw backticks.
+  - Added regression checks in `src/engines/uiBatch5AiChat.test.ts`, synced `docs/RELEASE_CHECKLIST.md`, and bumped version parity to `2.0.104` / `206`.
+- **Git Note:** No `.git` directory exists inside the build container; push `v2.0.104` via the GitHub integration and deploy updated Firestore rules manually.
+
 # REA v2.0.103 (`versionCode: 205`, tag `v2.0.103`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

@@ -144,4 +144,36 @@ describe('UI Batch 5: AI Chat word-by-word reveal & SSE helpers', () => {
     assert.match(server, /app\.post\('\/api\/ai\/step\/stream'/);
     assert.match(server, /text\/event-stream/);
   });
+
+  it('guards against mobile WebView crashes during streaming reveal and nested inline markdown', () => {
+    const oversized = 'word '.repeat(6_000);
+    assert.equal(
+      shouldAnimateMessageReveal({
+        messageId: 'huge-1',
+        role: 'assistant',
+        text: oversized,
+        activeRevealId: null,
+        completedIds: new Set(),
+      }),
+      false,
+    );
+    const step = computeWordRevealStep(1200, 0);
+    assert.ok(step >= 30, `expected <=40 frames for 1200 tokens, got step=${step}`);
+
+    const markdown = fs.readFileSync('src/components/SafeMarkdownView.tsx', 'utf8');
+    assert.match(markdown, /React\.memo/);
+    assert.match(markdown, /SafeMarkdownErrorBoundary/);
+    assert.match(markdown, /MAX_MARKDOWN_PARSE_CHARS/);
+    assert.match(markdown, /renderInline\(token\.slice\(1, -1\), depth \+ 1\)/);
+
+    const aiScreen = fs.readFileSync('src/screens/AiScreen.tsx', 'utf8');
+    assert.match(aiScreen, /MAX_REVEAL_TOKENS/);
+    assert.match(aiScreen, /requestAnimationFrame/);
+    assert.match(aiScreen, /visibilitychange/);
+    assert.match(aiScreen, /visibleText: prev\.visibleText \+ appended/);
+
+    const teamChat = fs.readFileSync('src/components/ai/TeamLeadReportChat.tsx', 'utf8');
+    assert.match(teamChat, /MAX_REVEAL_TOKENS/);
+    assert.match(teamChat, /visibleText: prev\.visibleText \+ appended/);
+  });
 });

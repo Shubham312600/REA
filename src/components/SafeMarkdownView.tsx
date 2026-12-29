@@ -1,6 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { ensureClosedMarkdownFences } from '../features/ai/wordReveal';
+
+const MAX_MARKDOWN_PARSE_CHARS = 80_000;
+const MAX_INLINE_DEPTH = 2;
 
 interface Block {
   kind: 'code' | 'heading' | 'list' | 'paragraph';
@@ -76,9 +79,12 @@ function parseBlocks(markdown: string): Block[] {
   return blocks;
 }
 
-function renderInline(text: string): React.ReactNode[] {
+function renderInline(text: string, depth = 0): React.ReactNode[] {
+  if (!text) return [];
+  if (depth > MAX_INLINE_DEPTH) return [text];
+
   const nodes: React.ReactNode[] = [];
-  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+  const tokenRe = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -91,24 +97,26 @@ function renderInline(text: string): React.ReactNode[] {
     if (token.startsWith('`') && token.endsWith('`')) {
       nodes.push(
         <code
-          key={key++}
+          key={`${depth}-${key++}`}
           className="font-mono-code text-[0.88em] rounded bg-surface-high px-1 py-0.5 text-tertiary inline-block max-w-full align-baseline break-words"
         >
           {token.slice(1, -1)}
         </code>,
       );
-    } else if (token.startsWith('**') && token.endsWith('**')) {
+    } else if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
       nodes.push(
-        <strong key={key++} className="font-semibold text-ink-primary">
-          {token.slice(2, -2)}
+        <strong key={`${depth}-${key++}`} className="font-semibold text-ink-primary">
+          {renderInline(token.slice(2, -2), depth + 1)}
         </strong>,
       );
-    } else if (token.startsWith('*') && token.endsWith('*')) {
+    } else if (token.startsWith('*') && token.endsWith('*') && token.length > 2) {
       nodes.push(
-        <em key={key++} className="italic">
-          {token.slice(1, -1)}
+        <em key={`${depth}-${key++}`} className="italic">
+          {renderInline(token.slice(1, -1), depth + 1)}
         </em>,
       );
+    } else {
+      nodes.push(token);
     }
     lastIndex = match.index + token.length;
   }
@@ -162,69 +170,123 @@ function CodeBlock({
   );
 }
 
-export function SafeMarkdownView({
+class SafeMarkdownErrorBoundary extends React.Component<
+  { fallbackText: string; streaming: boolean; children: React.ReactNode },
+  { hasError: boolean; lastFallback: string }
+> {
+  state = { hasError: false, lastFallback: '' };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  static getDerivedStateFromProps(
+    props: { fallbackText: string },
+    state: { hasError: boolean; lastFallback: string },
+  ) {
+    if (state.hasError && props.fallbackText !== state.lastFallback) {
+      return { hasError: false, lastFallback: props.fallbackText };
+    }
+    return { lastFallback: props.fallbackText };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex flex-col gap-2 text-sm leading-relaxed text-ink-primary break-words whitespace-pre-wrap">
+          {this.props.fallbackText}
+          {this.props.streaming && <span className="rea-caret" aria-hidden="true" />}
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export const SafeMarkdownView = React.memo(function SafeMarkdownView({
   content,
   streaming = false,
 }: {
   content: string;
   streaming?: boolean;
 }) {
-  const prepared = streaming ? ensureClosedMarkdownFences(content) : content;
-  const blocks = parseBlocks(prepared);
+  const safeContent = typeof content === 'string' ? content : String(content ?? '');
+  const isOversized = safeContent.length > MAX_MARKDOWN_PARSE_CHARS;
+
+  const blocks = useMemo(() => {
+    if (isOversized) return [];
+    try {
+      const prepared = streaming ? ensureClosedMarkdownFences(safeContent) : safeContent;
+      return parseBlocks(prepared);
+    } catch {
+      return [{ kind: 'paragraph' as const, text: safeContent }];
+    }
+  }, [safeContent, streaming, isOversized]);
+
+  if (isOversized) {
+    return (
+      <div className="flex flex-col gap-2 text-sm leading-relaxed text-ink-primary break-words whitespace-pre-wrap">
+        {safeContent}
+        {streaming && <span className="rea-caret" aria-hidden="true" />}
+      </div>
+    );
+  }
 
   return (
-    <div className="flex flex-col gap-2 text-sm leading-relaxed text-ink-primary break-words">
-      {blocks.length === 0 && streaming && (
-        <span className="rea-caret" aria-hidden="true" />
-      )}
-      {blocks.map((block, idx) => {
-        const isLast = streaming && idx === blocks.length - 1;
-        if (block.kind === 'code') {
+    <SafeMarkdownErrorBoundary fallbackText={safeContent} streaming={streaming}>
+      <div className="flex flex-col gap-2 text-sm leading-relaxed text-ink-primary break-words">
+        {blocks.length === 0 && streaming && (
+          <span className="rea-caret" aria-hidden="true" />
+        )}
+        {blocks.map((block, idx) => {
+          const isLast = streaming && idx === blocks.length - 1;
+          if (block.kind === 'code') {
+            return (
+              <CodeBlock
+                key={idx}
+                lang={block.lang ?? 'text'}
+                text={block.text ?? ''}
+                showCaret={isLast}
+              />
+            );
+          }
+          if (block.kind === 'heading') {
+            const cls =
+              block.level === 1
+                ? 'font-display text-base font-bold text-ink-primary pt-1'
+                : block.level === 2
+                  ? 'font-display text-sm font-bold text-ink-primary pt-1'
+                  : 'text-xs font-semibold uppercase tracking-wide text-ink-secondary pt-0.5';
+            return (
+              <div key={idx} className={cls}>
+                {renderInline(block.text ?? '')}
+                {isLast && <span className="rea-caret" aria-hidden="true" />}
+              </div>
+            );
+          }
+          if (block.kind === 'list') {
+            const items = block.items ?? [];
+            return (
+              <ul key={idx} className="list-disc pl-5 flex flex-col gap-1 my-0.5">
+                {items.map((item, li) => (
+                  <li key={li} className="text-sm text-ink-primary">
+                    {renderInline(item)}
+                    {isLast && li === items.length - 1 && (
+                      <span className="rea-caret" aria-hidden="true" />
+                    )}
+                  </li>
+                ))}
+              </ul>
+            );
+          }
           return (
-            <CodeBlock
-              key={idx}
-              lang={block.lang ?? 'text'}
-              text={block.text ?? ''}
-              showCaret={isLast}
-            />
-          );
-        }
-        if (block.kind === 'heading') {
-          const cls =
-            block.level === 1
-              ? 'font-display text-base font-bold text-ink-primary pt-1'
-              : block.level === 2
-                ? 'font-display text-sm font-bold text-ink-primary pt-1'
-                : 'text-xs font-semibold uppercase tracking-wide text-ink-secondary pt-0.5';
-          return (
-            <div key={idx} className={cls}>
+            <p key={idx} className="whitespace-pre-wrap text-sm text-ink-primary m-0">
               {renderInline(block.text ?? '')}
               {isLast && <span className="rea-caret" aria-hidden="true" />}
-            </div>
+            </p>
           );
-        }
-        if (block.kind === 'list') {
-          const items = block.items ?? [];
-          return (
-            <ul key={idx} className="list-disc pl-5 flex flex-col gap-1 my-0.5">
-              {items.map((item, li) => (
-                <li key={li} className="text-sm text-ink-primary">
-                  {renderInline(item)}
-                  {isLast && li === items.length - 1 && (
-                    <span className="rea-caret" aria-hidden="true" />
-                  )}
-                </li>
-              ))}
-            </ul>
-          );
-        }
-        return (
-          <p key={idx} className="whitespace-pre-wrap text-sm text-ink-primary m-0">
-            {renderInline(block.text ?? '')}
-            {isLast && <span className="rea-caret" aria-hidden="true" />}
-          </p>
-        );
-      })}
-    </div>
+        })}
+      </div>
+    </SafeMarkdownErrorBoundary>
   );
-}
+});
