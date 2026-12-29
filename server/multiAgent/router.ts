@@ -7,6 +7,8 @@ import {
   SPECIALIST_ROLE_IDS,
   TASK_MEMORY_CATEGORIES,
   aggregateRunTiming,
+  compareEventCursors,
+  decodeEventCursor,
   getWorkforceContractSnapshot,
   groupSpecialistRolesByDepartment,
   listSpecialistRoleProfiles,
@@ -44,6 +46,18 @@ import {
   evaluateReleaseReadiness,
   type ReleaseReadinessCheck,
 } from './releaseReadinessEvaluator.ts';
+import {
+  previewSemanticRename,
+} from './repoIntelligence/tsAstParser.ts';
+import {
+  generateCandidateTests,
+  type BugHistoryEntry,
+  type GeneratedTestCategory,
+} from './testGenerator.ts';
+import {
+  auditSupplyChain,
+  type DependencyAdvisory,
+} from './supplyChainAuditor.ts';
 import type { ReviewerGateInput } from '../../src/features/ai/multiAgent/challengeProtocol.ts';
 import { MISSION_STAGES, type MissionStage } from './missionTypes.ts';
 import {
@@ -1883,11 +1897,157 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     res.json({ ok: true, ...page });
   });
 
-  // GET /workforce/events/stream — owner-isolated SSE stream with cursor replay and heartbeat
+  // Shared owner-isolated SSE stream handler with Last-Event-ID replay, gap warning & dedup.
+  const streamWorkforceEventsSse = (
+    req: express.Request,
+    res: express.Response,
+    ownerId: string,
+    scope: { projectId?: string; runId?: string },
+  ): void => {
+    const headerLastEventId =
+      typeof req.headers['last-event-id'] === 'string'
+        ? req.headers['last-event-id'].trim()
+        : Array.isArray(req.headers['last-event-id'])
+          ? (req.headers['last-event-id'][0] ?? '').trim()
+          : '';
+    const queryAfter = typeof req.query['after'] === 'string' ? req.query['after'].trim() : '';
+    const afterCursor = headerLastEventId || queryAfter || null;
+    const replayLimit = parseLimit(req.query['limit'], 100, 200);
+
+    const safeWrite = (chunk: string): boolean => {
+      if (res.writableEnded || res.destroyed) return false;
+      try {
+        res.write(chunk);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const sentEventIds = new Set<string>();
+    const markSent = (eventId: string): boolean => {
+      if (sentEventIds.has(eventId)) return false;
+      sentEventIds.add(eventId);
+      if (sentEventIds.size > 1_000) {
+        const oldest = sentEventIds.values().next().value;
+        if (oldest) sentEventIds.delete(oldest);
+      }
+      return true;
+    };
+
+    let cleanedUp = false;
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    let subRef: { unsubscribe: () => void } | null = null;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      subRef?.unsubscribe();
+      subRef = null;
+    };
+
+    const sub = orchestrator.liveStream.subscribe({
+      ownerId,
+      projectId: scope.projectId,
+      runId: scope.runId,
+      onEvent: (event) => {
+        if (!markSent(event.eventId)) return;
+        const ok = safeWrite(
+          `id: ${event.cursor}\nevent: workforce_event\ndata: ${JSON.stringify(event)}\n\n`,
+        );
+        if (!ok) cleanup();
+      },
+    });
+    if (!sub.ok) {
+      res.status(429).json({ ok: false, code: sub.code, message: sub.reason });
+      return;
+    }
+    subRef = sub;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    safeWrite('retry: 3000\n\n');
+
+    const earliest = orchestrator.outbox.listAfterCursor({
+      ownerId,
+      projectId: scope.projectId,
+      runId: scope.runId,
+      afterCursor: null,
+      limit: 1,
+    }).events[0];
+    const earliestRetainedCursor = earliest?.cursor ?? null;
+
+    let historyGap = false;
+    if (afterCursor) {
+      const parsedAfter = decodeEventCursor(afterCursor);
+      const parsedEarliest = earliest ? decodeEventCursor(earliest.cursor) : null;
+      if (!parsedAfter) {
+        historyGap = earliest !== undefined;
+      } else if (parsedEarliest && compareEventCursors(parsedAfter, parsedEarliest) < 0) {
+        historyGap = true;
+      }
+    }
+
+    if (historyGap) {
+      safeWrite(
+        `event: history_gap\ndata: ${JSON.stringify({
+          afterCursor,
+          earliestRetainedCursor,
+          reason: 'One or more events after the requested cursor are no longer retained. Refresh snapshot to resync.',
+        })}\n\n`,
+      );
+    }
+
+    const replay = orchestrator.outbox.listAfterCursor({
+      ownerId,
+      projectId: scope.projectId,
+      runId: scope.runId,
+      afterCursor,
+      limit: replayLimit,
+    });
+    let replayedCount = 0;
+    for (const event of replay.events) {
+      if (!markSent(event.eventId)) continue;
+      replayedCount += 1;
+      safeWrite(`id: ${event.cursor}\nevent: workforce_event\ndata: ${JSON.stringify(event)}\n\n`);
+    }
+
+    safeWrite(
+      `event: stream_ready\ndata: ${JSON.stringify({
+        projectId: scope.projectId ?? null,
+        runId: scope.runId ?? null,
+        replayedCount,
+        hasMore: replay.hasMore,
+        historyGap,
+        nextCursor: replay.nextCursor ?? afterCursor ?? null,
+        earliestRetainedCursor,
+      })}\n\n`,
+    );
+
+    heartbeat = setInterval(() => {
+      if (!safeWrite(': heartbeat\n\n')) {
+        cleanup();
+      }
+    }, 25_000);
+    if (typeof heartbeat.unref === 'function') {
+      heartbeat.unref();
+    }
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+  };
+
+  // GET /workforce/events/stream — owner-isolated SSE stream with Last-Event-ID replay & gap detection
   router.get('/workforce/events/stream', (req, res) => {
     const caller = requireCaller(req, res);
     if (!caller) return;
-    const afterCursor = typeof req.query['after'] === 'string' ? req.query['after'].trim() : null;
     const projectId =
       typeof req.query['projectId'] === 'string' && isSafeId(req.query['projectId'])
         ? req.query['projectId']
@@ -1896,44 +2056,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       typeof req.query['runId'] === 'string' && isSafeId(req.query['runId'])
         ? req.query['runId']
         : undefined;
-
-    const sub = orchestrator.liveStream.subscribe({
-      ownerId: caller.ownerId,
-      projectId,
-      runId,
-      onEvent: (event) => {
-        res.write(`id: ${event.cursor}\nevent: workforce_event\ndata: ${JSON.stringify(event)}\n\n`);
-      },
-    });
-    if (!sub.ok) {
-      res.status(429).json({ ok: false, code: sub.code, message: sub.reason });
-      return;
-    }
-
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
-
-    const replay = orchestrator.outbox.listAfterCursor({
-      ownerId: caller.ownerId,
-      projectId,
-      runId,
-      afterCursor,
-      limit: 100,
-    });
-    for (const event of replay.events) {
-      res.write(`id: ${event.cursor}\nevent: workforce_event\ndata: ${JSON.stringify(event)}\n\n`);
-    }
-
-    const heartbeat = setInterval(() => {
-      res.write(': heartbeat\n\n');
-    }, 25_000);
-
-    req.on('close', () => {
-      clearInterval(heartbeat);
-      sub.unsubscribe();
-    });
+    streamWorkforceEventsSse(req, res, caller.ownerId, { projectId, runId });
   });
 
   // GET /workforce/outbox/dead-letters — owner-scoped dead-letter event inspection
@@ -2648,11 +2771,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to create isolated workspaces.',
+        message: 'isolated_workspaces_enabled (and workforce_v2_enabled) must be enabled to create isolated workspaces.',
       });
       return;
     }
@@ -2692,11 +2815,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to stage files in workspaces.',
+        message: 'isolated_workspaces_enabled (and workforce_v2_enabled) must be enabled to stage files in workspaces.',
       });
       return;
     }
@@ -2731,11 +2854,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to archive workspaces.',
+        message: 'isolated_workspaces_enabled (and workforce_v2_enabled) must be enabled to archive workspaces.',
       });
       return;
     }
@@ -2784,11 +2907,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to acquire resource leases.',
+        message: 'isolated_workspaces_enabled (and workforce_v2_enabled) must be enabled to acquire resource leases.',
       });
       return;
     }
@@ -2834,11 +2957,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to renew leases.',
+        message: 'isolated_workspaces_enabled (and workforce_v2_enabled) must be enabled to renew leases.',
       });
       return;
     }
@@ -2878,11 +3001,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to release leases.',
+        message: 'isolated_workspaces_enabled (and workforce_v2_enabled) must be enabled to release leases.',
       });
       return;
     }
@@ -2913,11 +3036,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to reconcile expired leases.',
+        message: 'isolated_workspaces_enabled (and workforce_v2_enabled) must be enabled to reconcile expired leases.',
       });
       return;
     }
@@ -2954,11 +3077,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to submit edit transactions.',
+        message: 'isolated_workspaces_enabled (and workforce_v2_enabled) must be enabled to submit edit transactions.',
       });
       return;
     }
@@ -3014,11 +3137,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to commit edit transactions.',
+        message: 'isolated_workspaces_enabled (and workforce_v2_enabled) must be enabled to commit edit transactions.',
       });
       return;
     }
@@ -3046,11 +3169,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to roll back edit transactions.',
+        message: 'isolated_workspaces_enabled (and workforce_v2_enabled) must be enabled to roll back edit transactions.',
       });
       return;
     }
@@ -3195,6 +3318,174 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     res.json({ ok: true, report });
   });
 
+  // POST /workforce/repo/rename-preview — preview-only TS Compiler API semantic rename (Spec 28.2.3)
+  router.post('/workforce/repo/rename-preview', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const body = (req.body ?? {}) as {
+      files?: unknown;
+      targetFile?: unknown;
+      symbolName?: unknown;
+      newName?: unknown;
+      line?: unknown;
+      column?: unknown;
+      allowGenerated?: unknown;
+    };
+    if (
+      !Array.isArray(body.files) ||
+      body.files.length === 0 ||
+      body.files.length > 200 ||
+      typeof body.targetFile !== 'string' ||
+      typeof body.symbolName !== 'string' ||
+      typeof body.newName !== 'string'
+    ) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_RENAME_PREVIEW_REQUEST',
+        message: 'files[] (1..200), targetFile, symbolName, and newName are required.',
+      });
+      return;
+    }
+    const files: Array<{ path: string; content: string }> = [];
+    for (const entry of body.files) {
+      if (
+        !entry ||
+        typeof entry !== 'object' ||
+        typeof (entry as { path?: unknown }).path !== 'string' ||
+        typeof (entry as { content?: unknown }).content !== 'string'
+      ) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_RENAME_FILE_ENTRY',
+          message: 'Each file entry must contain string path and content.',
+        });
+        return;
+      }
+      files.push({
+        path: (entry as { path: string }).path,
+        content: (entry as { content: string }).content,
+      });
+    }
+    const preview = previewSemanticRename({
+      files,
+      targetFile: body.targetFile,
+      symbolName: body.symbolName,
+      newName: body.newName,
+      line: typeof body.line === 'number' && Number.isInteger(body.line) && body.line > 0 ? body.line : undefined,
+      column:
+        typeof body.column === 'number' && Number.isInteger(body.column) && body.column > 0
+          ? body.column
+          : undefined,
+      allowGenerated: body.allowGenerated === true,
+    });
+    res.status(preview.ok ? 200 : 400).json(preview);
+  });
+
+  // POST /workforce/tests/generate — unverified candidate test generation (Spec 28.6.3)
+  router.post('/workforce/tests/generate', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const body = (req.body ?? {}) as {
+      sourcePath?: unknown;
+      sourceContent?: unknown;
+      acceptanceCriteria?: unknown;
+      uncoveredBranches?: unknown;
+      bugHistory?: unknown;
+      targetKind?: unknown;
+      maxCandidates?: unknown;
+    };
+    if (typeof body.sourcePath !== 'string' || !body.sourcePath.trim()) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_TEST_GEN_REQUEST',
+        message: 'sourcePath is required.',
+      });
+      return;
+    }
+    const allowedKinds = new Set<GeneratedTestCategory>(['unit', 'integration', 'contract', 'ui', 'regression']);
+    const targetKind =
+      typeof body.targetKind === 'string' && allowedKinds.has(body.targetKind as GeneratedTestCategory)
+        ? (body.targetKind as GeneratedTestCategory)
+        : undefined;
+    const report = generateCandidateTests({
+      sourcePath: body.sourcePath,
+      sourceContent: typeof body.sourceContent === 'string' ? body.sourceContent : undefined,
+      acceptanceCriteria: Array.isArray(body.acceptanceCriteria)
+        ? body.acceptanceCriteria.filter((x): x is string => typeof x === 'string').slice(0, 20)
+        : undefined,
+      uncoveredBranches: Array.isArray(body.uncoveredBranches)
+        ? body.uncoveredBranches.filter((x): x is string => typeof x === 'string').slice(0, 20)
+        : undefined,
+      bugHistory: Array.isArray(body.bugHistory)
+        ? (body.bugHistory as BugHistoryEntry[])
+            .filter((b) => b && typeof b.id === 'string' && typeof b.summary === 'string')
+            .slice(0, 20)
+        : undefined,
+      targetKind,
+      maxCandidates:
+        typeof body.maxCandidates === 'number' && Number.isFinite(body.maxCandidates)
+          ? body.maxCandidates
+          : undefined,
+    });
+    res.json({ ok: true, report });
+  });
+
+  // POST /workforce/supply-chain/audit — offline dependency & supply-chain audit (Spec 28.6.5)
+  router.post('/workforce/supply-chain/audit', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const body = (req.body ?? {}) as {
+      packageJsonContent?: unknown;
+      previousPackageJsonContent?: unknown;
+      lockfileNames?: unknown;
+      gradleFiles?: unknown;
+      advisories?: unknown;
+      licenseInventory?: unknown;
+      approvedLicenses?: unknown;
+    };
+    if (typeof body.packageJsonContent !== 'string' || !body.packageJsonContent.trim()) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_SUPPLY_CHAIN_REQUEST',
+        message: 'packageJsonContent string is required.',
+      });
+      return;
+    }
+    const report = auditSupplyChain({
+      packageJsonContent: body.packageJsonContent,
+      previousPackageJsonContent:
+        typeof body.previousPackageJsonContent === 'string' ? body.previousPackageJsonContent : undefined,
+      lockfileNames: Array.isArray(body.lockfileNames)
+        ? body.lockfileNames.filter((x): x is string => typeof x === 'string').slice(0, 20)
+        : undefined,
+      gradleFiles: Array.isArray(body.gradleFiles)
+        ? body.gradleFiles
+            .filter(
+              (g): g is { path: string; content: string } =>
+                Boolean(g) &&
+                typeof g === 'object' &&
+                typeof (g as { path?: unknown }).path === 'string' &&
+                typeof (g as { content?: unknown }).content === 'string',
+            )
+            .slice(0, 20)
+        : undefined,
+      advisories: Array.isArray(body.advisories)
+        ? (body.advisories as DependencyAdvisory[]).slice(0, 200)
+        : undefined,
+      licenseInventory:
+        body.licenseInventory && typeof body.licenseInventory === 'object' && !Array.isArray(body.licenseInventory)
+          ? (body.licenseInventory as Record<string, string>)
+          : undefined,
+      approvedLicenses: Array.isArray(body.approvedLicenses)
+        ? body.approvedLicenses.filter((x): x is string => typeof x === 'string').slice(0, 50)
+        : undefined,
+    });
+    res.json({ ok: report.ok, report });
+  });
+
   // GET /workforce/missions — list caller-owned missions (optionally filtered by projectId)
   router.get('/workforce/missions', (req, res) => {
     const caller = requireCaller(req, res);
@@ -3230,11 +3521,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to create missions.',
+        message: 'mission_mode_enabled (and workforce_v2_enabled, task_swarms_enabled) must be enabled to create missions.',
       });
       return;
     }
@@ -3293,11 +3584,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to approve missions.',
+        message: 'mission_mode_enabled (and workforce_v2_enabled, task_swarms_enabled) must be enabled to approve missions.',
       });
       return;
     }
@@ -3326,11 +3617,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to advance mission stages.',
+        message: 'mission_mode_enabled (and workforce_v2_enabled, task_swarms_enabled) must be enabled to advance mission stages.',
       });
       return;
     }
@@ -3381,11 +3672,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to pause missions.',
+        message: 'mission_mode_enabled (and workforce_v2_enabled, task_swarms_enabled) must be enabled to pause missions.',
       });
       return;
     }
@@ -3416,11 +3707,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to resume missions.',
+        message: 'mission_mode_enabled (and workforce_v2_enabled, task_swarms_enabled) must be enabled to resume missions.',
       });
       return;
     }
@@ -3448,11 +3739,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to replan missions.',
+        message: 'mission_mode_enabled (and workforce_v2_enabled, task_swarms_enabled) must be enabled to replan missions.',
       });
       return;
     }
@@ -3500,11 +3791,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to complete missions.',
+        message: 'mission_mode_enabled (and workforce_v2_enabled, task_swarms_enabled) must be enabled to complete missions.',
       });
       return;
     }
@@ -3548,11 +3839,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
     const flags = readWorkforceFeatureFlagsFromEnv(options.env);
-    if (!flags.effective.workforce_v2_enabled) {
+    if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
         code: 'FEATURE_DISABLED',
-        message: 'workforce_v2_enabled must be enabled to cancel missions.',
+        message: 'mission_mode_enabled (and workforce_v2_enabled, task_swarms_enabled) must be enabled to cancel missions.',
       });
       return;
     }
@@ -3615,6 +3906,22 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       limit,
     });
     res.json({ ok: true, ...page });
+  });
+
+  // GET /projects/:projectId/war-room/stream — project-scoped authenticated SSE stream
+  router.get('/projects/:projectId/war-room/stream', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = paramStr(req, 'projectId');
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Invalid projectId.' });
+      return;
+    }
+    const runId =
+      typeof req.query['runId'] === 'string' && isSafeId(req.query['runId'])
+        ? req.query['runId']
+        : undefined;
+    streamWorkforceEventsSse(req, res, caller.ownerId, { projectId, runId });
   });
 
   // GET /projects/:projectId/war-room/metrics — live computed War Room analytics metrics

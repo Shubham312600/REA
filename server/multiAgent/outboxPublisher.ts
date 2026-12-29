@@ -5,6 +5,7 @@ import {
   encodeEventCursor,
 } from '../../src/features/ai/multiAgent/index.ts';
 import { redactForPersistence } from './store/redact.ts';
+import type { MultiAgentStore } from './store/types.ts';
 
 export type OutboxDeliveryStatus = 'pending' | 'published' | 'retrying' | 'dead_letter';
 
@@ -54,10 +55,70 @@ export class OutboxPublisher {
   private readonly events: OutboxEventRecord[] = [];
   private readonly idempotencyIndex = new Map<string, string>(); // `${ownerId}::${key}` -> eventId
   private readonly receipts = new Map<string, MessageReceiptRecord>(); // `${ownerId}::${messageId}::${recipientId}`
+  private readonly pendingWrites = new Set<Promise<unknown>>();
   private readonly maxRetainedEvents: number;
+  private readonly store?: MultiAgentStore;
 
-  constructor(options?: { maxRetainedEvents?: number }) {
+  constructor(options?: { maxRetainedEvents?: number; store?: MultiAgentStore }) {
     this.maxRetainedEvents = Math.max(100, options?.maxRetainedEvents ?? 10_000);
+    this.store = options?.store;
+  }
+
+  private trackWrite(promise: Promise<unknown> | undefined): void {
+    if (!promise) return;
+    const wrapped = promise
+      .catch((err) => {
+        console.warn(
+          'OutboxPublisher persistence error:',
+          err instanceof Error ? err.message : String(err),
+        );
+      })
+      .finally(() => {
+        this.pendingWrites.delete(wrapped);
+      });
+    this.pendingWrites.add(wrapped);
+  }
+
+  private persistEvent(event: OutboxEventRecord): void {
+    if (!this.store) return;
+    this.trackWrite(this.store.upsertWorkforceOutboxEvent(this.cloneEvent(event)));
+  }
+
+  private persistReceipt(receipt: MessageReceiptRecord): void {
+    if (!this.store) return;
+    this.trackWrite(this.store.upsertWorkforceMessageReceipt(this.cloneReceipt(receipt)));
+  }
+
+  async flushPendingWrites(): Promise<void> {
+    if (this.pendingWrites.size === 0) return;
+    await Promise.all(Array.from(this.pendingWrites));
+  }
+
+  async hydrateFromStore(ownerId?: string): Promise<{ events: number; receipts: number }> {
+    if (!this.store) return { events: 0, receipts: 0 };
+    const [events, receipts] = await Promise.all([
+      this.store.listWorkforceOutboxEvents({
+        ownerId,
+        limit: this.maxRetainedEvents,
+      }),
+      this.store.listWorkforceMessageReceipts(ownerId ? { ownerId } : undefined),
+    ]);
+    this.events.length = 0;
+    this.idempotencyIndex.clear();
+    let maxSeq = this.seq;
+    for (const e of events) {
+      const cloned = this.cloneEvent(e);
+      this.events.push(cloned);
+      if (cloned.seq > maxSeq) maxSeq = cloned.seq;
+      if (cloned.idempotencyKey) {
+        this.idempotencyIndex.set(`${cloned.ownerId}::${cloned.idempotencyKey}`, cloned.eventId);
+      }
+    }
+    this.seq = maxSeq;
+    for (const r of receipts) {
+      this.receipts.set(`${r.ownerId}::${r.messageId}::${r.recipientId}`, this.cloneReceipt(r));
+    }
+    return { events: events.length, receipts: receipts.length };
   }
 
   private cloneEvent(e: OutboxEventRecord): OutboxEventRecord {
@@ -130,6 +191,7 @@ export class OutboxPublisher {
       }
     }
 
+    this.persistEvent(record);
     return { event: this.cloneEvent(record), deduplicated: false };
   }
 
@@ -175,6 +237,7 @@ export class OutboxPublisher {
           retrying += 1;
         }
       }
+      this.persistEvent(event);
     }
 
     return { published, retrying, deadLettered };
@@ -221,6 +284,7 @@ export class OutboxPublisher {
     event.attempts = 0;
     event.nextAttemptAt = nowIso;
     event.lastError = null;
+    this.persistEvent(event);
     return this.cloneEvent(event);
   }
 
@@ -241,6 +305,7 @@ export class OutboxPublisher {
       if (input.status === 'delivered' && !existing.deliveredAt) existing.deliveredAt = nowIso;
       if (input.error) existing.lastError = String(redactForPersistence(input.error)).slice(0, 300);
       existing.updatedAt = nowIso;
+      this.persistReceipt(existing);
       return this.cloneReceipt(existing);
     }
 
@@ -258,6 +323,7 @@ export class OutboxPublisher {
       updatedAt: nowIso,
     };
     this.receipts.set(key, record);
+    this.persistReceipt(record);
     return this.cloneReceipt(record);
   }
 
@@ -286,6 +352,7 @@ export class OutboxPublisher {
     if (input.status === 'processed' && !stored.processedAt) stored.processedAt = nowIso;
     if (input.error) stored.lastError = String(redactForPersistence(input.error)).slice(0, 300);
     stored.updatedAt = nowIso;
+    this.persistReceipt(stored);
     return this.cloneReceipt(stored);
   }
 

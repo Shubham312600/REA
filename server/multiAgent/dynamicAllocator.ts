@@ -19,6 +19,7 @@ import {
 import type { WorkerPoolManager } from './workerPoolManager.ts';
 import type { ProviderHealthTracker } from './providerHealth.ts';
 import { redactForPersistence } from './store/redact.ts';
+import type { MultiAgentStore } from './store/types.ts';
 
 export interface RegisterTaskInput {
   taskId: string;
@@ -58,11 +59,57 @@ const MAX_TASKS_PER_OWNER = 500;
  */
 export class DynamicTaskAllocator {
   private readonly tasksById = new Map<string, WorkforceTaskNode>();
+  private readonly pendingWrites = new Set<Promise<unknown>>();
 
   constructor(
     private readonly workerPool: WorkerPoolManager,
     private readonly providerHealth?: ProviderHealthTracker,
+    private readonly store?: MultiAgentStore,
   ) {}
+
+  private trackWrite(promise: Promise<unknown> | undefined): void {
+    if (!promise) return;
+    const wrapped = promise
+      .catch((err) => {
+        console.warn(
+          'DynamicTaskAllocator persistence error:',
+          err instanceof Error ? err.message : String(err),
+        );
+      })
+      .finally(() => {
+        this.pendingWrites.delete(wrapped);
+      });
+    this.pendingWrites.add(wrapped);
+  }
+
+  private persistTask(task: WorkforceTaskNode): void {
+    if (!this.store) return;
+    this.trackWrite(
+      this.store.upsertWorkforceTask({
+        ...task,
+        dependsOn: [...task.dependsOn],
+        budget: { ...task.budget },
+      }),
+    );
+  }
+
+  async flushPendingWrites(): Promise<void> {
+    if (this.pendingWrites.size === 0) return;
+    await Promise.all(Array.from(this.pendingWrites));
+  }
+
+  async hydrateFromStore(ownerId?: string): Promise<number> {
+    if (!this.store) return 0;
+    const tasks = await this.store.listWorkforceTasks(ownerId ? { ownerId } : undefined);
+    for (const t of tasks) {
+      this.tasksById.set(t.taskId, {
+        ...t,
+        dependsOn: [...t.dependsOn],
+        budget: { ...t.budget },
+      });
+    }
+    return tasks.length;
+  }
 
   registerTaskTree(
     ownerId: string,
@@ -146,6 +193,7 @@ export class DynamicTaskAllocator {
       node.depth = depth;
       node.rootTaskId = rootTaskId;
       this.tasksById.set(node.taskId, node);
+      this.persistTask(node);
     }
 
     const runId = staged[0]!.runId;
@@ -214,6 +262,7 @@ export class DynamicTaskAllocator {
     if (isTerminalWorkforceTaskStatus(input.nextStatus)) {
       task.completedAt = nowIso;
     }
+    this.persistTask(task);
     return { ok: true, task: { ...task, dependsOn: [...task.dependsOn], budget: { ...task.budget } } };
   }
 
@@ -253,6 +302,7 @@ export class DynamicTaskAllocator {
     task.preemptCount += 1;
     task.checkpointSummary = String(redactForPersistence(input.checkpointSummary.trim())).slice(0, 2000);
     task.updatedAt = nowIso;
+    this.persistTask(task);
 
     return {
       ok: true,
@@ -295,6 +345,7 @@ export class DynamicTaskAllocator {
       node.status = 'CANCELLED';
       node.completedAt = nowIso;
       node.updatedAt = nowIso;
+      this.persistTask(node);
     }
 
     return { ok: true, cancelledTaskIds: toCancel, releasedWorkerIds };
@@ -400,6 +451,7 @@ export class DynamicTaskAllocator {
         stored.assignedWorkerId = acquired.worker.workerId;
         stored.status = 'ASSIGNED';
         stored.updatedAt = nowIso;
+        this.persistTask(stored);
       }
       activeByRun.set(candidate.runId, (activeByRun.get(candidate.runId) ?? 0) + 1);
       assigned.push({

@@ -1,4 +1,5 @@
 export * from './parser.ts';
+export * from './tsAstParser.ts';
 export * from './scanner.ts';
 export * from './indexStore.ts';
 export * from './graphFusion.ts';

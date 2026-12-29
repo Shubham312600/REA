@@ -1,5 +1,7 @@
 import { normalizeScopePath } from './taskAwarenessService.ts';
 import { redactForPersistence } from './store/redact.ts';
+import type { MultiAgentStore } from './store/types.ts';
+import type { GitWorktreeAdapter } from './gitWorktreeAdapter.ts';
 
 export type WorkspaceIsolationMode = 'patch_overlay' | 'git_worktree';
 export type WorkspaceStatus = 'active' | 'preserved' | 'committed' | 'archived';
@@ -38,6 +40,46 @@ function cloneWorkspace(ws: WorkerWorkspaceRecord): WorkerWorkspaceRecord {
 export class WorkspaceManager {
   private seq = 0;
   private readonly workspaces = new Map<string, WorkerWorkspaceRecord>();
+  private readonly workspaceMeta = new Map<
+    string,
+    { worktreePath: string | null; fallbackReason: string | null }
+  >();
+  private readonly pendingWrites = new Set<Promise<unknown>>();
+
+  constructor(
+    private readonly store?: MultiAgentStore,
+    private readonly gitWorktreeAdapter?: GitWorktreeAdapter,
+  ) {}
+
+  private trackWrite(promise: Promise<unknown>): void {
+    this.pendingWrites.add(promise);
+    void promise.finally(() => {
+      this.pendingWrites.delete(promise);
+    });
+  }
+
+  private persistWorkspace(ws: WorkerWorkspaceRecord): void {
+    if (!this.store) return;
+    this.trackWrite(this.store.upsertWorkerWorkspace(cloneWorkspace(ws)));
+  }
+
+  async flushPendingWrites(): Promise<void> {
+    while (this.pendingWrites.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingWrites));
+    }
+  }
+
+  async hydrateFromStore(ownerId?: string): Promise<number> {
+    if (!this.store) return 0;
+    const rows = await this.store.listWorkerWorkspaces(ownerId ? { ownerId } : undefined);
+    for (const row of rows) {
+      this.workspaces.set(row.workspaceId, {
+        ...row,
+        stagedFiles: { ...row.stagedFiles },
+      });
+    }
+    return rows.length;
+  }
 
   private nextId(): string {
     this.seq += 1;
@@ -97,7 +139,94 @@ export class WorkspaceManager {
       closedAt: null,
     };
     this.workspaces.set(record.workspaceId, record);
+    this.persistWorkspace(record);
     return { ok: true, workspace: cloneWorkspace(record) };
+  }
+
+  /**
+   * Provisions a real local Git worktree when requested and supported, or
+   * honestly falls back to `patch_overlay` isolation while recording the reason.
+   */
+  async createIsolatedWorkspaceWithFallback(input: {
+    ownerId: string;
+    projectId: string;
+    runId?: string | null;
+    taskId?: string | null;
+    workerId: string;
+    baseRevision: string;
+    preferGitWorktree?: boolean;
+    nowIso?: string;
+  }): Promise<
+    | {
+        ok: true;
+        workspace: WorkerWorkspaceRecord;
+        worktreePath: string | null;
+        fallbackReason: string | null;
+      }
+    | { ok: false; code: string; reason: string }
+  > {
+    const preferWorktree = input.preferGitWorktree !== false;
+    const baseResult = this.createWorkspace({
+      ...input,
+      isolationMode: 'patch_overlay',
+    });
+    if (!baseResult.ok) return baseResult;
+
+    if (!preferWorktree) {
+      this.workspaceMeta.set(baseResult.workspace.workspaceId, {
+        worktreePath: null,
+        fallbackReason: 'Caller requested patch_overlay isolation directly.',
+      });
+      return {
+        ok: true,
+        workspace: baseResult.workspace,
+        worktreePath: null,
+        fallbackReason: 'Caller requested patch_overlay isolation directly.',
+      };
+    }
+
+    if (!this.gitWorktreeAdapter) {
+      const reason = 'No GitWorktreeAdapter configured; using patch_overlay isolation.';
+      this.workspaceMeta.set(baseResult.workspace.workspaceId, {
+        worktreePath: null,
+        fallbackReason: reason,
+      });
+      return {
+        ok: true,
+        workspace: baseResult.workspace,
+        worktreePath: null,
+        fallbackReason: reason,
+      };
+    }
+
+    const provisioned = await this.gitWorktreeAdapter.createWorktreeOrFallback({
+      workspaceId: baseResult.workspace.workspaceId,
+      baseRevision: baseResult.workspace.baseRevision,
+    });
+
+    const record = this.workspaces.get(baseResult.workspace.workspaceId)!;
+    record.isolationMode = provisioned.isolationMode;
+    this.workspaceMeta.set(record.workspaceId, {
+      worktreePath: provisioned.worktreePath,
+      fallbackReason: provisioned.fallbackReason,
+    });
+    this.persistWorkspace(record);
+
+    return {
+      ok: true,
+      workspace: cloneWorkspace(record),
+      worktreePath: provisioned.worktreePath,
+      fallbackReason: provisioned.fallbackReason,
+    };
+  }
+
+  getWorkspaceFallbackInfo(
+    ownerId: string,
+    workspaceId: string,
+  ): { worktreePath: string | null; fallbackReason: string | null } | null {
+    const ws = this.workspaces.get(workspaceId);
+    if (!ws || ws.ownerId !== ownerId) return null;
+    return this.workspaceMeta.get(workspaceId) ?? { worktreePath: null, fallbackReason: null };
   }
 
   getWorkspace(ownerId: string, workspaceId: string): WorkerWorkspaceRecord | null {
@@ -179,6 +308,7 @@ export class WorkspaceManager {
 
     ws.stagedFiles[safePath] = input.content;
     ws.updatedAt = input.nowIso ?? new Date().toISOString();
+    this.persistWorkspace(ws);
     return { ok: true, path: safePath, workspace: cloneWorkspace(ws) };
   }
 
@@ -216,6 +346,7 @@ export class WorkspaceManager {
       ? String(redactForPersistence(input.note.trim())).slice(0, 400)
       : 'Unsubmitted overlay preserved for recovery or reassignment.';
     ws.updatedAt = nowIso;
+    this.persistWorkspace(ws);
     return { ok: true, workspace: cloneWorkspace(ws) };
   }
 
@@ -229,6 +360,7 @@ export class WorkspaceManager {
     ws.status = 'committed';
     ws.updatedAt = nowIso;
     ws.closedAt = nowIso;
+    this.persistWorkspace(ws);
     return cloneWorkspace(ws);
   }
 
@@ -242,6 +374,7 @@ export class WorkspaceManager {
     ws.status = 'archived';
     ws.updatedAt = nowIso;
     ws.closedAt = nowIso;
+    this.persistWorkspace(ws);
     return cloneWorkspace(ws);
   }
 }

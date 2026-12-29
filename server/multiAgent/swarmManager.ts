@@ -6,6 +6,7 @@ import {
 import type { WorkerPoolManager } from './workerPoolManager.ts';
 import type { DynamicTaskAllocator } from './dynamicAllocator.ts';
 import { redactForPersistence } from './store/redact.ts';
+import type { MultiAgentStore } from './store/types.ts';
 
 export const SWARM_STATUSES = [
   'proposed',
@@ -119,12 +120,70 @@ export function evaluateSwarmEligibility(input: SwarmEligibilityInput): SwarmEli
  */
 export class SwarmManager {
   private readonly swarms = new Map<string, TaskSwarmRecord>();
+  private readonly pendingWrites = new Set<Promise<unknown>>();
   private seq = 0;
 
   constructor(
     private readonly workerPool: WorkerPoolManager,
     private readonly allocator?: DynamicTaskAllocator,
+    private readonly store?: MultiAgentStore,
   ) {}
+
+  private trackWrite(promise: Promise<unknown> | undefined): void {
+    if (!promise) return;
+    const wrapped = promise
+      .catch((err) => {
+        console.warn(
+          'SwarmManager persistence error:',
+          err instanceof Error ? err.message : String(err),
+        );
+      })
+      .finally(() => {
+        this.pendingWrites.delete(wrapped);
+      });
+    this.pendingWrites.add(wrapped);
+  }
+
+  private persistSwarm(swarm: TaskSwarmRecord): void {
+    if (!this.store) return;
+    this.trackWrite(
+      this.store.upsertTaskSwarm({
+        ...swarm,
+        requestedRoleIds: [...swarm.requestedRoleIds],
+        memberWorkerIds: [...swarm.memberWorkerIds],
+        memberHistory: swarm.memberHistory.map((m) => ({ ...m })),
+        budget: { ...swarm.budget },
+      }),
+    );
+  }
+
+  async flushPendingWrites(): Promise<void> {
+    if (this.pendingWrites.size === 0) return;
+    await Promise.all(Array.from(this.pendingWrites));
+  }
+
+  async hydrateFromStore(ownerId?: string): Promise<number> {
+    if (!this.store) return 0;
+    const rows = await this.store.listTaskSwarms(ownerId ? { ownerId } : undefined);
+    for (const r of rows) {
+      const b = r.budget as Partial<WorkforceTaskBudget>;
+      this.swarms.set(r.swarmId, {
+        ...r,
+        status: r.status as SwarmStatus,
+        requestedRoleIds: [...r.requestedRoleIds],
+        memberWorkerIds: [...r.memberWorkerIds],
+        memberHistory: r.memberHistory.map((m) => ({ ...m })),
+        budget: {
+          maxModelCalls: Math.max(1, Number(b.maxModelCalls ?? 24)),
+          maxTokens: Math.max(1000, Number(b.maxTokens ?? 250_000)),
+          maxDurationMs: Math.max(1000, Number(b.maxDurationMs ?? DEFAULT_SWARM_TTL_MS)),
+          maxRetries: Math.max(0, Number(b.maxRetries ?? 2)),
+          maxWorkers: Math.max(1, Number(b.maxWorkers ?? r.maxWorkers)),
+        },
+      });
+    }
+    return rows.length;
+  }
 
   private nextId(): string {
     this.seq += 1;
@@ -202,6 +261,7 @@ export class SwarmManager {
     };
 
     this.swarms.set(swarmId, record);
+    this.persistSwarm(record);
     return { ok: true, swarm: this.clone(record) };
   }
 
@@ -229,6 +289,7 @@ export class SwarmManager {
       swarm.status = 'expired';
       swarm.dissolvedAt = nowIso;
       swarm.updatedAt = nowIso;
+      this.persistSwarm(swarm);
       return { ok: false, code: 'SWARM_EXPIRED', reason: 'Swarm deadline passed before activation.' };
     }
 
@@ -271,6 +332,7 @@ export class SwarmManager {
     swarm.coordinatorWorkerId = swarm.coordinatorWorkerId ?? acquiredWorkerIds[0]!;
     swarm.status = 'active';
     swarm.updatedAt = nowIso;
+    this.persistSwarm(swarm);
 
     return { ok: true, swarm: this.clone(swarm), acquiredWorkerIds, failedRoles };
   }
@@ -321,6 +383,7 @@ export class SwarmManager {
       ? String(redactForPersistence(input.summary.trim())).slice(0, 1000)
       : `Swarm ${targetStatus}; returned ${releasedWorkerIds.length} worker(s) to pool.`;
     swarm.updatedAt = nowIso;
+    this.persistSwarm(swarm);
 
     // Ensure allocator parent task isn't prematurely marked complete without explicit rollup
     if (this.allocator && targetStatus === 'cancelled') {

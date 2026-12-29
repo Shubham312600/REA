@@ -1,3 +1,74 @@
+# REA v2.0.95 (`versionCode: 197`, tag `v2.0.95`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce Final Verification, Scale Benchmark & Rollout Docs Batch 7:**
+  - Added `src/engines/workforceBatch7ScaleAndIsolation.test.ts` covering a 20,000-file mixed-language cold & 5-file incremental repository indexing benchmark (measured in-container under 2 seconds), 50-way concurrent lease contention (exactly 1 winner / 49 conflicts), cross-owner & cross-project lease isolation, module-level nesting conflicts, 10-generation expiry/restart monotonic fencing tokens across `LeaseManager.hydrateFromStore()` and `EditTransactionManager.submitTransaction()`, and `REA_FF_*` deployment parity assertions.
+  - Declared all 6 Workforce V2 feature flags (`REA_FF_WORKFORCE_V2`, `REA_FF_REPO_INTEL`, `REA_FF_TASK_SWARMS`, `REA_FF_ISOLATED_WORKSPACES`, `REA_FF_WAR_ROOM_LIVE`, `REA_FF_MISSION_MODE`) defaulted to `"false"` in `render.yaml` and `.env.example`, and updated `docs/RENDER_BACKEND_DEPLOY.md` with flag dependency order and the `001`–`016` migration schema version (`016_war_room_alerts_and_read_models`).
+  - Synced `docs/RELEASE_CHECKLIST.md` with final verified test count and bumped version parity to `2.0.95` / `197`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.95` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.94 (`versionCode: 196`, tag `v2.0.94`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce Spec 28 Engines Batch 6 (TS Compiler API AST Parser, Semantic Rename Preview, Test Generator, Supply-Chain Auditor & Safe Git Worktree Adapter):**
+  - Added `server/multiAgent/repoIntelligence/tsAstParser.ts` using the TypeScript Compiler API (`ts.createSourceFile` and an in-memory `ts.LanguageService`) to replace lexical TS/JS parsing in `parser.ts` (ignoring comments/strings for imports & declarations, discovering dynamic `import()`/`require()` calls across nested scopes, disclosing syntax diagnostics as `partial`, redacting secrets, and detecting generated/vendor files). Added preview-only `previewSemanticRename()` refusing ambiguous declarations, reserved keywords, invalid identifiers, traversal paths, and generated files without touching disk.
+  - Added `server/multiAgent/testGenerator.ts` (Spec 28.6.3) generating review-required `node:test` candidates (`reviewStatus: "requires_review"`, `verified: false`) from AST symbols, acceptance criteria, uncovered branches, and bug history, plus `auditGeneratedTestAssertions()` to flag tautological/mirror assertions.
+  - Added `server/multiAgent/supplyChainAuditor.ts` (Spec 28.6.5) performing offline static npm/Gradle/lockfile/license/advisory auditing with secret redaction, major-upgrade and signing-infrastructure sensitivity flags (`autoApplyAllowed: false`), and honest disclosure that no live CVE network lookup is performed.
+  - Added `server/multiAgent/gitWorktreeAdapter.ts` with `shell: false` argument-array execution, ref flag-injection blocking, strict `worktreeRoot` containment, and truthful fallback to `patch_overlay`, wired into `WorkspaceManager.createIsolatedWorkspaceWithFallback()`.
+  - Exposed authenticated, CSRF-protected routes `POST /workforce/repo/rename-preview`, `POST /workforce/tests/generate`, and `POST /workforce/supply-chain/audit` in `server/multiAgent/router.ts`, added `src/engines/workforceBatch6Spec28Engines.test.ts`, and bumped version parity to `2.0.94` / `196`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.94` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.93 (`versionCode: 195`, tag `v2.0.93`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce Unified AI War Room UI Batch 5 (`WarRoomPanelsPart2.tsx` & Live SSE Integration):**
+  - Added `src/components/ai/WarRoomPanelsPart2.tsx` implementing Panels 5–10 with flat dual-theme surfaces, hairline dividers, zero-pill metadata, tabular numerals, explicit loading/empty/error states, and zero synthetic data: Alerts & Rules (deduplicated alerts with acknowledge vs. resolve-with-note semantics and configurable project alert rules), Metrics & Export (balanced 20-metric live grid including Alerts Resolved + redacted JSON download/preview), Mission Mode Control (create & drive the 10-stage lifecycle: approve, advance, pause, resume, complete, cancel), Workspaces & Leases (isolated workspaces, fencing-token leases with reconcile expired action, edit transactions), Repo Intel (indexed symbol search & architecture drift report), and Swarms & Memory (task swarms, blackboard facts/conflicts, and layered memory search).
+  - Upgraded `src/components/ai/WarRoomPanelsPart1.tsx` to unify all 10 panels in one single-line desktop / scrollable mobile tab strip (`md:flex-wrap`), connect the authenticated `fetch` SSE stream (`client.streamProjectEvents`) with honest stream status (`Stream live` / `Connecting` / `Reconnecting` / `Stream offline` / `Feed paused`), auto-append deduplicated live events, trigger the `history_gap` banner automatically, and suppress redundant Part 2 panel requests/banners while signed out.
+  - Visually verified rendered UI in headless Chromium on desktop (`1440×900`) and mobile (`390×844`); fixed right-edge desktop tab clipping and balanced the Metrics hairline grid to 20 real cells (`4×5` desktop / `2×10` mobile).
+  - Added `src/engines/workforceBatch17WarRoomUiPart2.test.ts`, and bumped version parity to `2.0.93` / `195`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.93` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.92 (`versionCode: 194`, tag `v2.0.92`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce Live SSE Batch 4 (Authenticated `fetch` Streaming, `Last-Event-ID` Replay, Gap Detection & Expanded `WarRoomApiClient`):**
+  - Upgraded `GET /workforce/events/stream` and added project-scoped `GET /projects/:projectId/war-room/stream` (`server/multiAgent/router.ts`) using a shared owner-isolated SSE handler with `Last-Event-ID` header replay (`?after=` fallback), `X-Accel-Buffering: no`, `retry: 3000`, `stream_ready` acknowledgements, bounded replay-vs-live event deduplication, safe write guards, and idempotent cleanup on `req`/`res` close.
+  - Fixed `historyGap` detection in `server/multiAgent/warRoomService.ts` to compare decoded cursors (`compareEventCursors(after, earliest) < 0`) instead of falsely flagging caught-up clients with empty pages, and exposed `earliestRetainedCursor` plus `event: history_gap` SSE warnings when retained history has moved past the client cursor.
+  - Expanded `src/features/ai/multiAgent/warRoomClient.ts` with a pure incremental SSE frame parser (`createSseParser`, `parseSseFrames`), capped jittered exponential backoff (`computeReconnectDelayMs`), authenticated `fetch` SSE client (`connectWarRoomEventStream` with `Authorization: Bearer`, `Last-Event-ID` reconnect replay, bounded deduplication, gap callbacks, and fatal `400/401/403/404` stop), and typed client methods for metrics, redacted exports, presence, conversations, alert rules, missions, workspaces, leases, transactions, swarms, blackboard, layered memory, and repository search/drift.
+  - Added `src/engines/workforceSseBatch4.test.ts` covering incremental SSE parsing, reconnect backoff, accurate `historyGap` detection, live HTTP Express SSE auth/isolation/replay/gap integration, and client reconnect/dedup/401 termination, and bumped version parity to `2.0.92` / `194`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.92` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.91 (`versionCode: 193`, tag `v2.0.91`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce Live Integration Batch 3 (Orchestrator & Durable Worker Lifecycle Wiring behind `REA_FF_*` Flags):**
+  - Wired `MultiAgentOrchestrator` (`server/multiAgent/orchestrator.ts`) with injectable `env?: Readonly<Record<string, string | undefined>>` and flag-gated Workforce V2 helpers (`getWorkforceFlags()`, `mapAgentToSpecialistRole()`, `workforceTaskId()`, `emitWorkforceEvent()`).
+  - When `REA_FF_WORKFORCE_V2` is enabled (off by default with zero side effects), `executeRun()`, `setRunStatus()`, and `cancelRun()` mirror validated DAG plans into `DynamicTaskAllocator` using run-namespaced IDs (`${runId}:${taskId}`), transition task states live, emit outbox/live events (`RUN_PLAN_VALIDATED`, `RUN_STATUS_*`, `RUN_FINALIZED`, `RUN_CANCELLED`), record service `busy`/`idle` presence heartbeats, record deduplicated alerts on task failures and quota pauses, propose `task`-class run summaries into `LayeredMemoryManager`, release active leases on `cancelRun()` when `isolated_workspaces_enabled` is active, and call `flushWorkforceState()`.
+  - Extended `DurableJobWorker` (`server/multiAgent/durableWorker.ts`) with owner/project tracking, periodic and callable `runMaintenance()` (expired job recovery, worker presence heartbeats, expired lease reconciliation with deduplicated `lease_expiry` alerts and `LEASE_EXPIRED` outbox events), critical `worker_crash` alerts and `JOB_DEAD_LETTERED` events on dead-lettered jobs, and graceful flush on shutdown (`server.ts` + `worker.stop()`).
+  - Added `src/engines/workforceLiveIntegrationBatch3.test.ts` covering flags-off zero-overhead, flags-on live mirroring & restart hydration, failure alert + cancel/lease release, and `runMaintenance()` + dead-letter handling, and bumped version parity to `2.0.91` / `193`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.91` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.90 (`versionCode: 192`, tag `v2.0.90`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce Persistence Batch 2 (Migrations `014`–`016` Dual-Store Parity, Monotonic Fencing/Revisions & Child Feature-Flag Enforcement):**
+  - Added 18 durable store methods and DTO contracts in `server/multiAgent/store/types.ts`, implemented with full dual-store parity across `InMemoryMultiAgentStore` (`memoryStore.ts`) and Drizzle-backed `PostgresMultiAgentStore` (`postgresStore.ts`) for all 8 tables in migrations `014`–`016`: `workforce_layered_memories`, `workforce_missions`, `worker_workspaces`, `worker_file_leases`, `edit_transactions`, `war_room_alerts`, `war_room_alert_rules`, and `war_room_presence_heartbeats`.
+  - Wired `LayeredMemoryManager`, `MissionController`, `WorkspaceManager`, `LeaseManager`, `EditTransactionManager`, and `AlertAggregator` with write-through `MultiAgentStore` persistence, `flushPendingWrites()`, and `hydrateFromStore()` while keeping existing synchronous callers intact. Recomputes max `fencingToken` across all leases (including expired/released) and max `committedRevision` + committed integration files across restarts so tokens and revisions remain strictly monotonic.
+  - Extended `MultiAgentOrchestrator.hydrateWorkforceState()` and `flushWorkforceState()` to include all Batch 2 services.
+  - Fixed `server/multiAgent/router.ts` child feature-flag checks: 10 workspace/lease/transaction mutation routes now enforce `isolated_workspaces_enabled`, and 8 mission mutation routes now enforce `mission_mode_enabled`.
+  - Added restart-recovery, monotonic fencing/revision, owner-isolation, `postgresStore` coverage, and router child-flag tests in `src/engines/workforcePersistenceBatch2.test.ts`, and bumped version parity to `2.0.90` / `192`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.90` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.89 (`versionCode: 191`, tag `v2.0.89`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce Persistence Batch 1 (Migrations `011`–`013` Dual-Store Parity & Restart Recovery):**
+  - Added 16 durable store methods and DTO contracts in `server/multiAgent/store/types.ts`, implemented with full dual-store parity across `InMemoryMultiAgentStore` (`memoryStore.ts`) and Drizzle-backed `PostgresMultiAgentStore` (`postgresStore.ts`) for all 8 tables in migrations `011`–`013`: `repository_indexes`, `repository_symbols`, `workforce_tasks`, `task_swarms`, `blackboard_entries`, `workforce_outbox_events`, `workforce_message_receipts`, and `workforce_dependency_subscriptions`.
+  - Wired `RepositoryIndexService`, `DynamicTaskAllocator`, `SwarmManager`, `BlackboardService`, `OutboxPublisher`, and `TaskAwarenessService` with optional `MultiAgentStore` write-through persistence, `flushPendingWrites()`, and `hydrateFromStore()` without breaking any existing synchronous callers or tests.
+  - Added `hydrateWorkforceState()` and `flushWorkforceState()` on `MultiAgentOrchestrator` (`server/multiAgent/orchestrator.ts`) and invoked startup hydration during boot in `server.ts` alongside `toolBroker.recoverPendingState()`.
+  - Added restart-recovery, conflict-persistence, cursor-continuity, and owner-isolation tests in `src/engines/workforcePersistenceBatch1.test.ts`, and bumped version parity to `2.0.89` / `191`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.89` from the owner workstation and deploy updated Firestore rules manually.
+
 # REA v2.0.88 (`versionCode: 190`, tag `v2.0.88`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

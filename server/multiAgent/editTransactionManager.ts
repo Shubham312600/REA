@@ -2,7 +2,7 @@ import type {
   CodeChangesetFileEntry,
   CodeChangesetRecord,
 } from '../../src/features/ai/multiAgent/types.ts';
-import type { MultiAgentStore } from './store/types.ts';
+import type { MultiAgentStore, PersistedEditTransactionRecord } from './store/types.ts';
 import { redactForPersistence } from './store/redact.ts';
 import type { WorkspaceManager } from './workspaceManager.ts';
 import type { LeaseManager } from './leaseManager.ts';
@@ -64,12 +64,95 @@ export class EditTransactionManager {
   private revSeqByScope = new Map<string, number>();
   private readonly txs = new Map<string, EditTransactionRecord>();
   private readonly integrationFiles = new Map<string, Map<string, string>>(); // `${ownerId}::${projectId}` -> path -> content
+  private readonly pendingWrites = new Set<Promise<unknown>>();
 
   constructor(
     private readonly store: MultiAgentStore,
     private readonly workspaces: WorkspaceManager,
     private readonly leases: LeaseManager,
   ) {}
+
+  private trackWrite(promise: Promise<unknown>): void {
+    this.pendingWrites.add(promise);
+    void promise.finally(() => {
+      this.pendingWrites.delete(promise);
+    });
+  }
+
+  private persistTransaction(tx: EditTransactionRecord): void {
+    const payload: PersistedEditTransactionRecord = {
+      ...tx,
+      targetPaths: [...tx.targetPaths],
+      mergedFiles: { ...tx.mergedFiles },
+      rollbackSnapshot: { ...tx.rollbackSnapshot },
+      conflicts: tx.conflicts.map((c) => ({
+        path: c.path,
+        hunks: c.hunks.map((h) => ({ ...h }) as unknown as Record<string, unknown>),
+      })),
+    };
+    this.trackWrite(this.store.upsertEditTransaction(payload));
+  }
+
+  async flushPendingWrites(): Promise<void> {
+    while (this.pendingWrites.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingWrites));
+    }
+  }
+
+  async hydrateFromStore(ownerId?: string): Promise<number> {
+    const rows = await this.store.listEditTransactions(ownerId ? { ownerId } : undefined);
+    const committedRows: PersistedEditTransactionRecord[] = [];
+    for (const row of rows) {
+      const tx: EditTransactionRecord = {
+        ...row,
+        targetPaths: [...row.targetPaths],
+        mergedFiles: { ...row.mergedFiles },
+        rollbackSnapshot: { ...row.rollbackSnapshot },
+        conflicts: row.conflicts.map((c) => ({
+          path: c.path,
+          hunks: c.hunks.map((h) => h as unknown as MergeConflictHunk),
+        })),
+      };
+      this.txs.set(tx.txId, tx);
+
+      // Keep revision numbers strictly monotonic after restart
+      if (tx.committedRevision) {
+        const match = /^rev_(\d+)$/.exec(tx.committedRevision);
+        if (match) {
+          const revNum = Number(match[1]);
+          const k = this.scopeKey(tx.ownerId, tx.projectId);
+          const current = this.revSeqByScope.get(k) ?? 0;
+          if (Number.isFinite(revNum) && revNum > current) {
+            this.revSeqByScope.set(k, revNum);
+          }
+        }
+      }
+
+      if (tx.status === 'committed') {
+        committedRows.push(row);
+      }
+    }
+
+    // Replay committed transaction file overlays in commit order so integration HEAD survives restart
+    committedRows.sort((a, b) => {
+      const revA = Number(/^rev_(\d+)$/.exec(a.committedRevision ?? '')?.[1] ?? 0);
+      const revB = Number(/^rev_(\d+)$/.exec(b.committedRevision ?? '')?.[1] ?? 0);
+      if (revA !== revB) return revA - revB;
+      return (a.committedAt ?? a.updatedAt).localeCompare(b.committedAt ?? b.updatedAt);
+    });
+    for (const row of committedRows) {
+      const k = this.scopeKey(row.ownerId, row.projectId);
+      const map = this.integrationFiles.get(k) ?? new Map<string, string>();
+      for (const filePath of row.targetPaths) {
+        if (Object.prototype.hasOwnProperty.call(row.mergedFiles, filePath)) {
+          map.set(filePath, row.mergedFiles[filePath]!);
+        }
+      }
+      this.integrationFiles.set(k, map);
+    }
+
+    return rows.length;
+  }
 
   private nextId(): string {
     this.seq += 1;
@@ -294,6 +377,7 @@ export class EditTransactionManager {
       committedAt: null,
     };
     this.txs.set(tx.txId, tx);
+    this.persistTransaction(tx);
 
     if (hasConflict) {
       return {
@@ -358,6 +442,7 @@ export class EditTransactionManager {
       }
     }
 
+    this.persistTransaction(tx);
     return { ok: true, transaction: cloneTx(tx) };
   }
 
@@ -411,6 +496,7 @@ export class EditTransactionManager {
       }
     }
 
+    this.persistTransaction(tx);
     return { ok: true, transaction: cloneTx(tx) };
   }
 

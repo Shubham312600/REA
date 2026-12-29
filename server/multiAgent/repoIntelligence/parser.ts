@@ -1,4 +1,5 @@
 import { redactForPersistence } from '../store/redact.ts';
+import { parseTypeScriptWithAst } from './tsAstParser.ts';
 
 export type SupportedRepoLanguage =
   | 'typescript'
@@ -141,41 +142,14 @@ export function parseRepositoryFile(filePath: string, content: string): ParsedFi
   let disclosure: string | undefined;
 
   if (language === 'typescript' || language === 'javascript') {
-    const lines = content.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!;
-      const lineNo = i + 1;
-      const imp = line.match(/^\s*import\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/);
-      if (imp?.[1]) imports.add(imp[1].slice(0, 200));
-
-      const decl = line.match(
-        /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(function|class|interface|type|enum|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)/,
-      );
-      if (decl?.[1] && decl?.[2]) {
-        const rawKind = decl[1];
-        const kind: RepoSymbolKind =
-          rawKind === 'function'
-            ? 'function'
-            : rawKind === 'class'
-              ? 'class'
-              : rawKind === 'interface'
-                ? 'interface'
-                : rawKind === 'type'
-                  ? 'type'
-                  : rawKind === 'enum'
-                    ? 'enum'
-                    : 'const';
-        pushUniqueSymbol(symbols, seen, {
-          symbolName: decl[2],
-          symbolKind: kind,
-          lineNumber: lineNo,
-          signature: line,
-        });
-      }
-    }
-    if (content.includes('/*') && !content.includes('*/')) {
-      disclosure = 'Unclosed block comment detected; lexical scan may be partial.';
-    }
+    const astResult = parseTypeScriptWithAst(filePath, content, language);
+    return {
+      language: astResult.language,
+      parseStatus: astResult.parseStatus,
+      symbols: astResult.symbols,
+      imports: astResult.imports,
+      disclosure: astResult.disclosure,
+    };
   } else if (language === 'kotlin' || language === 'java') {
     const lines = content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {

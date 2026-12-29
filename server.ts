@@ -424,6 +424,7 @@ async function startServer() {
   const multiAgentWorker = new DurableJobWorker(multiAgentOrchestrator);
   void multiAgentOrchestrator.toolBroker
     .recoverPendingState()
+    .then(() => multiAgentOrchestrator.hydrateWorkforceState())
     .then(() => multiAgentWorker.start())
     .catch((err) => {
       console.warn(
@@ -1942,6 +1943,7 @@ async function startServer() {
         err instanceof Error ? err.message : 'Unknown error',
       );
     });
+    await multiAgentOrchestrator.flushWorkforceState().catch(() => {});
     await new Promise<void>((resolveClose) => {
       httpServer.close(() => resolveClose());
     });

@@ -1,4 +1,5 @@
 import { redactForPersistence } from './store/redact.ts';
+import type { MultiAgentStore } from './store/types.ts';
 
 export const WAR_ROOM_ALERT_SEVERITIES = ['info', 'warning', 'error', 'critical'] as const;
 export type WarRoomAlertSeverity = (typeof WAR_ROOM_ALERT_SEVERITIES)[number];
@@ -88,6 +89,55 @@ export class AlertAggregator {
   private seq = 0;
   private readonly alerts = new Map<string, WarRoomAlertRecord>();
   private readonly rules = new Map<string, WarRoomAlertRule>();
+  private readonly pendingWrites = new Set<Promise<unknown>>();
+
+  constructor(private readonly store?: MultiAgentStore) {}
+
+  private trackWrite(promise: Promise<unknown>): void {
+    this.pendingWrites.add(promise);
+    void promise.finally(() => {
+      this.pendingWrites.delete(promise);
+    });
+  }
+
+  private persistAlert(alert: WarRoomAlertRecord): void {
+    if (!this.store) return;
+    this.trackWrite(this.store.upsertWarRoomAlert(cloneAlert(alert)));
+  }
+
+  private persistRule(rule: WarRoomAlertRule): void {
+    if (!this.store) return;
+    this.trackWrite(this.store.upsertWarRoomAlertRule(cloneRule(rule)));
+  }
+
+  async flushPendingWrites(): Promise<void> {
+    while (this.pendingWrites.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingWrites));
+    }
+  }
+
+  async hydrateFromStore(ownerId?: string): Promise<{ alerts: number; rules: number }> {
+    if (!this.store) return { alerts: 0, rules: 0 };
+    const [ruleRows, alertRows] = await Promise.all([
+      this.store.listWarRoomAlertRules(ownerId ? { ownerId } : undefined),
+      this.store.listWarRoomAlerts(ownerId ? { ownerId } : undefined),
+    ]);
+    for (const r of ruleRows) {
+      const rule: WarRoomAlertRule = {
+        ...r,
+        category: r.category as WarRoomAlertCategory,
+      };
+      this.rules.set(this.ruleKey(rule.ownerId, rule.projectId, rule.category), rule);
+    }
+    for (const a of alertRows) {
+      this.alerts.set(a.alertId, {
+        ...a,
+        category: a.category as WarRoomAlertCategory,
+        metadata: { ...a.metadata },
+      });
+    }
+    return { alerts: alertRows.length, rules: ruleRows.length };
+  }
 
   private nextId(prefix: string): string {
     this.seq += 1;
@@ -120,6 +170,7 @@ export class AlertAggregator {
       updatedAt: input.nowIso ?? new Date().toISOString(),
     };
     this.rules.set(key, record);
+    this.persistRule(record);
     return cloneRule(record);
   }
 
@@ -181,6 +232,7 @@ export class AlertAggregator {
         if (SEVERITY_RANK[effectiveSeverity] > SEVERITY_RANK[existing.severity]) {
           existing.severity = effectiveSeverity;
         }
+        this.persistAlert(existing);
         return { alert: cloneAlert(existing), deduplicated: true, suppressed: false };
       }
     }
@@ -196,6 +248,9 @@ export class AlertAggregator {
         .sort((a, b) => a.lastSeenAt.localeCompare(b.lastSeenAt))[0];
       if (oldestResolved) {
         this.alerts.delete(oldestResolved.alertId);
+        if (this.store) {
+          this.trackWrite(this.store.deleteWarRoomAlert(ownerId, oldestResolved.alertId));
+        }
       }
     }
 
@@ -222,6 +277,7 @@ export class AlertAggregator {
       metadata: safeMeta,
     };
     this.alerts.set(record.alertId, record);
+    this.persistAlert(record);
     return { alert: cloneAlert(record), deduplicated: false, suppressed: false };
   }
 
@@ -247,6 +303,7 @@ export class AlertAggregator {
     a.status = 'acknowledged';
     a.acknowledgedBy = input.actorId.trim().slice(0, 100) || input.ownerId;
     a.acknowledgedAt = nowIso;
+    this.persistAlert(a);
     return { ok: true, alert: cloneAlert(a) };
   }
 
@@ -269,6 +326,7 @@ export class AlertAggregator {
       ? String(redactForPersistence(input.resolutionNote.trim())).slice(0, 400)
       : null;
     a.resolvedAt = nowIso;
+    this.persistAlert(a);
     return { ok: true, alert: cloneAlert(a) };
   }
 

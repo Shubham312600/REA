@@ -1,4 +1,5 @@
 import { normalizeScopePath, normalizeSymbolOrContract } from './taskAwarenessService.ts';
+import type { MultiAgentStore } from './store/types.ts';
 
 export type LeaseResourceType = 'file' | 'symbol' | 'module';
 export type LeaseStatus = 'active' | 'expired' | 'released';
@@ -59,6 +60,42 @@ export class LeaseManager {
   private seq = 0;
   private readonly leasesById = new Map<string, ResourceLeaseRecord>();
   private readonly fencingByResourceKey = new Map<string, number>();
+  private readonly pendingWrites = new Set<Promise<unknown>>();
+
+  constructor(private readonly store?: MultiAgentStore) {}
+
+  private trackWrite(promise: Promise<unknown>): void {
+    this.pendingWrites.add(promise);
+    void promise.finally(() => {
+      this.pendingWrites.delete(promise);
+    });
+  }
+
+  private persistLease(lease: ResourceLeaseRecord): void {
+    if (!this.store) return;
+    this.trackWrite(this.store.upsertWorkerFileLease(cloneLease(lease)));
+  }
+
+  async flushPendingWrites(): Promise<void> {
+    while (this.pendingWrites.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingWrites));
+    }
+  }
+
+  async hydrateFromStore(ownerId?: string): Promise<number> {
+    if (!this.store) return 0;
+    const rows = await this.store.listWorkerFileLeases(ownerId ? { ownerId } : undefined);
+    for (const row of rows) {
+      this.leasesById.set(row.leaseId, { ...row });
+      // Preserve strictly monotonic fencing tokens across restarts, including expired/released leases
+      const key = this.resourceKey(row.ownerId, row.projectId, row.resourcePath);
+      const current = this.fencingByResourceKey.get(key) ?? 0;
+      if (row.fencingToken > current) {
+        this.fencingByResourceKey.set(key, row.fencingToken);
+      }
+    }
+    return rows.length;
+  }
 
   private nextId(): string {
     this.seq += 1;
@@ -84,6 +121,7 @@ export class LeaseManager {
       if (Date.parse(lease.expiresAt) <= nowMs) {
         lease.status = 'expired';
         lease.releasedAt = nowIso;
+        this.persistLease(lease);
       }
     }
   }
@@ -173,6 +211,7 @@ export class LeaseManager {
       releasedAt: null,
     };
     this.leasesById.set(record.leaseId, record);
+    this.persistLease(record);
     return { ok: true, lease: cloneLease(record) };
   }
 
@@ -193,6 +232,7 @@ export class LeaseManager {
     if (lease.status === 'active' && Date.parse(lease.expiresAt) <= nowMs) {
       lease.status = 'expired';
       lease.releasedAt = new Date(nowMs).toISOString();
+      this.persistLease(lease);
     }
     if (lease.status !== 'active') {
       return {
@@ -222,6 +262,7 @@ export class LeaseManager {
     );
     lease.heartbeatAt = new Date(nowMs).toISOString();
     lease.expiresAt = new Date(nowMs + ttlMs).toISOString();
+    this.persistLease(lease);
     return { ok: true, lease: cloneLease(lease) };
   }
 
@@ -250,6 +291,7 @@ export class LeaseManager {
     if (lease.status === 'active') {
       lease.status = 'released';
       lease.releasedAt = new Date(input.nowMs ?? Date.now()).toISOString();
+      this.persistLease(lease);
     }
     return { ok: true, lease: cloneLease(lease) };
   }
@@ -296,6 +338,7 @@ export class LeaseManager {
       if (Date.parse(lease.expiresAt) <= nowMs) {
         lease.status = 'expired';
         lease.releasedAt = nowIso;
+        this.persistLease(lease);
         expired.push(cloneLease(lease));
       }
     }
@@ -309,6 +352,7 @@ export class LeaseManager {
       if (lease.ownerId === ownerId && lease.taskId === taskId && lease.status === 'active') {
         lease.status = 'released';
         lease.releasedAt = nowIso;
+        this.persistLease(lease);
         released += 1;
       }
     }

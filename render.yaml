@@ -53,6 +53,19 @@ services:
         sync: false
       - key: REA_SESSION_ENCRYPTION_KEY
         sync: false
+      # Hierarchical Hybrid Multi-Agent Workforce V2 flags (all default off for safe staged rollout)
+      - key: REA_FF_WORKFORCE_V2
+        value: "false"
+      - key: REA_FF_REPO_INTEL
+        value: "false"
+      - key: REA_FF_TASK_SWARMS
+        value: "false"
+      - key: REA_FF_ISOLATED_WORKSPACES
+        value: "false"
+      - key: REA_FF_WAR_ROOM_LIVE
+        value: "false"
+      - key: REA_FF_MISSION_MODE
+        value: "false"
 
 databases:
   - name: apk-inspector-rea-db

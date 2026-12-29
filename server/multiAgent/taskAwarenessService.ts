@@ -6,6 +6,7 @@ import type {
 import type { DynamicTaskAllocator } from './dynamicAllocator.ts';
 import type { LiveEventStream } from './liveEventStream.ts';
 import { redactForPersistence } from './store/redact.ts';
+import type { MultiAgentStore } from './store/types.ts';
 
 export type TaskOverlapClassification =
   | 'exact_duplicate'
@@ -419,11 +420,45 @@ export class TaskAwarenessService {
   private readonly freshnessByKey = new Map<string, WorkerContextFreshness>(); // `${ownerId}::${projectId}::${workerId}`
   private readonly projectRevisions = new Map<string, string>(); // `${ownerId}::${projectId}`
   private readonly questionsByOwner = new Map<string, BlockingQuestionRecord[]>();
+  private readonly pendingWrites = new Set<Promise<unknown>>();
 
   constructor(
     private readonly allocator: DynamicTaskAllocator,
     private readonly liveStream?: LiveEventStream,
+    private readonly store?: MultiAgentStore,
   ) {}
+
+  private trackWrite(promise: Promise<unknown> | undefined): void {
+    if (!promise) return;
+    const wrapped = promise
+      .catch((err) => {
+        console.warn(
+          'TaskAwarenessService persistence error:',
+          err instanceof Error ? err.message : String(err),
+        );
+      })
+      .finally(() => {
+        this.pendingWrites.delete(wrapped);
+      });
+    this.pendingWrites.add(wrapped);
+  }
+
+  async flushPendingWrites(): Promise<void> {
+    if (this.pendingWrites.size === 0) return;
+    await Promise.all(Array.from(this.pendingWrites));
+  }
+
+  async hydrateFromStore(ownerId?: string): Promise<number> {
+    if (!this.store) return 0;
+    const subs = await this.store.listDependencySubscriptions(ownerId ? { ownerId } : undefined);
+    this.subscriptionsByOwner.clear();
+    for (const s of subs) {
+      const list = this.subscriptionsByOwner.get(s.ownerId) ?? [];
+      list.push({ ...s });
+      this.subscriptionsByOwner.set(s.ownerId, list);
+    }
+    return subs.length;
+  }
 
   private nextId(prefix: string): string {
     this.seq += 1;
@@ -766,6 +801,9 @@ export class TaskAwarenessService {
     };
     list.push(subscription);
     this.subscriptionsByOwner.set(input.ownerId, list);
+    if (this.store) {
+      this.trackWrite(this.store.upsertDependencySubscription({ ...subscription }));
+    }
     return { ok: true, subscription: { ...subscription }, deduplicated: false };
   }
 
@@ -775,6 +813,9 @@ export class TaskAwarenessService {
     const idx = list.findIndex((s) => s.subscriptionId === subscriptionId);
     if (idx === -1) return false;
     list.splice(idx, 1);
+    if (this.store) {
+      this.trackWrite(this.store.deleteDependencySubscription(ownerId, subscriptionId));
+    }
     return true;
   }
 

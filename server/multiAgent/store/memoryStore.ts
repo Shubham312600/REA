@@ -31,13 +31,29 @@ import type {
 import type {
   SpecialistDepartmentId,
   SpecialistRoleId,
-} from '../../../src/features/ai/multiAgent/workforceContracts.ts';
+  WorkforceTaskNode,
+} from '../../../src/features/ai/multiAgent/index.ts';
 import { redactForPersistence } from './redact.ts';
 import type {
   CompleteToolRequestResult,
   DecideApprovalResult,
   MultiAgentStore,
   MultiAgentStoreInfo,
+  PersistedBlackboardEntryRecord,
+  PersistedDependencySubscriptionRecord,
+  PersistedEditTransactionRecord,
+  PersistedLayeredMemoryRecord,
+  PersistedMessageReceiptRecord,
+  PersistedOutboxEventRecord,
+  PersistedPresenceHeartbeatRecord,
+  PersistedRepoSymbolRecord,
+  PersistedRepositoryIndexRecord,
+  PersistedTaskSwarmRecord,
+  PersistedWarRoomAlertRecord,
+  PersistedWarRoomAlertRuleRecord,
+  PersistedWorkerFileLeaseRecord,
+  PersistedWorkerWorkspaceRecord,
+  PersistedWorkforceMissionRecord,
   RenewJobLeaseResult,
   ToolTransitionResult,
 } from './types.ts';
@@ -118,6 +134,22 @@ export class InMemoryMultiAgentStore implements MultiAgentStore {
   private readonly workers = new Map<string, AgentWorkerRecord>();
   private readonly workerAssignments = new Map<string, WorkerAssignmentRecord>();
   private readonly workforceEvents: WorkforceEventRecord[] = [];
+  private readonly repositoryIndexes = new Map<string, PersistedRepositoryIndexRecord>();
+  private readonly repositorySymbols = new Map<string, PersistedRepoSymbolRecord[]>();
+  private readonly workforceTasks = new Map<string, WorkforceTaskNode>();
+  private readonly taskSwarms = new Map<string, PersistedTaskSwarmRecord>();
+  private readonly blackboardEntries = new Map<string, PersistedBlackboardEntryRecord>();
+  private readonly workforceOutboxEvents = new Map<string, PersistedOutboxEventRecord>();
+  private readonly workforceMessageReceipts = new Map<string, PersistedMessageReceiptRecord>();
+  private readonly dependencySubscriptions = new Map<string, PersistedDependencySubscriptionRecord>();
+  private readonly layeredMemories = new Map<string, PersistedLayeredMemoryRecord>();
+  private readonly workforceMissions = new Map<string, PersistedWorkforceMissionRecord>();
+  private readonly workerWorkspaces = new Map<string, PersistedWorkerWorkspaceRecord>();
+  private readonly workerFileLeases = new Map<string, PersistedWorkerFileLeaseRecord>();
+  private readonly editTransactions = new Map<string, PersistedEditTransactionRecord>();
+  private readonly warRoomAlerts = new Map<string, PersistedWarRoomAlertRecord>();
+  private readonly warRoomAlertRules = new Map<string, PersistedWarRoomAlertRuleRecord>();
+  private readonly presenceHeartbeats = new Map<string, PersistedPresenceHeartbeatRecord>();
 
   constructor(opts: InMemoryStoreOptions = {}) {
     this.maxRunsPerOwner = Math.max(5, opts.maxRunsPerOwner ?? 50);
@@ -1574,6 +1606,631 @@ export class InMemoryMultiAgentStore implements MultiAgentStore {
       .slice(-limit)
       .reverse()
       .map((e) => redactForPersistence(e));
+  }
+
+  // Migration 011: Repository Intelligence Index & Symbols
+  async upsertRepositoryIndex(
+    index: PersistedRepositoryIndexRecord,
+  ): Promise<PersistedRepositoryIndexRecord> {
+    const clean = redactForPersistence({
+      ...index,
+      fileHashes: { ...index.fileHashes },
+      stats: { ...index.stats },
+      disclosures: [...index.disclosures],
+    });
+    this.repositoryIndexes.set(clean.indexId, clean);
+    return redactForPersistence({
+      ...clean,
+      fileHashes: { ...clean.fileHashes },
+      stats: { ...clean.stats },
+      disclosures: [...clean.disclosures],
+    });
+  }
+
+  async getRepositoryIndex(
+    ownerId: string,
+    repoKey: string,
+  ): Promise<PersistedRepositoryIndexRecord | null> {
+    let latest: PersistedRepositoryIndexRecord | null = null;
+    for (const idx of this.repositoryIndexes.values()) {
+      if (idx.ownerId !== ownerId || idx.repoKey !== repoKey) continue;
+      if (!latest || idx.indexRevision >= latest.indexRevision) {
+        latest = idx;
+      }
+    }
+    if (!latest) return null;
+    return redactForPersistence({
+      ...latest,
+      fileHashes: { ...latest.fileHashes },
+      stats: { ...latest.stats },
+      disclosures: [...latest.disclosures],
+    });
+  }
+
+  async listRepositoryIndexes(ownerId?: string): Promise<PersistedRepositoryIndexRecord[]> {
+    return Array.from(this.repositoryIndexes.values())
+      .filter((idx) => !ownerId || idx.ownerId === ownerId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((idx) =>
+        redactForPersistence({
+          ...idx,
+          fileHashes: { ...idx.fileHashes },
+          stats: { ...idx.stats },
+          disclosures: [...idx.disclosures],
+        }),
+      );
+  }
+
+  async replaceRepositorySymbols(
+    indexId: string,
+    ownerId: string,
+    symbols: readonly PersistedRepoSymbolRecord[],
+  ): Promise<void> {
+    const clean = symbols
+      .filter((s) => s.ownerId === ownerId && s.indexId === indexId)
+      .map((s) =>
+        redactForPersistence({
+          ...s,
+          imports: [...s.imports],
+        }),
+      );
+    this.repositorySymbols.set(indexId, clean);
+  }
+
+  async listRepositorySymbols(query: {
+    indexId: string;
+    ownerId: string;
+    filePath?: string;
+    language?: string;
+    limit?: number;
+  }): Promise<PersistedRepoSymbolRecord[]> {
+    const rows = this.repositorySymbols.get(query.indexId) ?? [];
+    const safeLimit =
+      query.limit !== undefined
+        ? Math.max(1, Math.min(50_000, Math.floor(query.limit)))
+        : rows.length;
+    return rows
+      .filter((s) => {
+        if (s.ownerId !== query.ownerId) return false;
+        if (query.filePath && s.filePath !== query.filePath) return false;
+        if (query.language && s.language !== query.language) return false;
+        return true;
+      })
+      .slice(0, safeLimit)
+      .map((s) => redactForPersistence({ ...s, imports: [...s.imports] }));
+  }
+
+  // Migration 012: Hierarchical Workforce Tasks, Swarms & Blackboard
+  async upsertWorkforceTask(task: WorkforceTaskNode): Promise<WorkforceTaskNode> {
+    const clean = redactForPersistence({
+      ...task,
+      dependsOn: [...task.dependsOn],
+      budget: { ...task.budget },
+    });
+    this.workforceTasks.set(clean.taskId, clean);
+    return redactForPersistence({
+      ...clean,
+      dependsOn: [...clean.dependsOn],
+      budget: { ...clean.budget },
+    });
+  }
+
+  async listWorkforceTasks(query?: {
+    ownerId?: string;
+    runId?: string;
+    status?: string;
+  }): Promise<WorkforceTaskNode[]> {
+    return Array.from(this.workforceTasks.values())
+      .filter((t) => {
+        if (query?.ownerId && t.ownerId !== query.ownerId) return false;
+        if (query?.runId && t.runId !== query.runId) return false;
+        if (query?.status && t.status !== query.status) return false;
+        return true;
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((t) =>
+        redactForPersistence({
+          ...t,
+          dependsOn: [...t.dependsOn],
+          budget: { ...t.budget },
+        }),
+      );
+  }
+
+  async deleteWorkforceTask(ownerId: string, taskId: string): Promise<boolean> {
+    const existing = this.workforceTasks.get(taskId);
+    if (!existing || existing.ownerId !== ownerId) return false;
+    return this.workforceTasks.delete(taskId);
+  }
+
+  async upsertTaskSwarm(swarm: PersistedTaskSwarmRecord): Promise<PersistedTaskSwarmRecord> {
+    const clean = redactForPersistence({
+      ...swarm,
+      requestedRoleIds: [...swarm.requestedRoleIds],
+      memberWorkerIds: [...swarm.memberWorkerIds],
+      memberHistory: swarm.memberHistory.map((m) => ({ ...m })),
+      budget: { ...swarm.budget },
+    });
+    this.taskSwarms.set(clean.swarmId, clean);
+    return redactForPersistence({
+      ...clean,
+      requestedRoleIds: [...clean.requestedRoleIds],
+      memberWorkerIds: [...clean.memberWorkerIds],
+      memberHistory: clean.memberHistory.map((m) => ({ ...m })),
+      budget: { ...clean.budget },
+    });
+  }
+
+  async listTaskSwarms(query?: {
+    ownerId?: string;
+    runId?: string;
+    status?: string;
+  }): Promise<PersistedTaskSwarmRecord[]> {
+    return Array.from(this.taskSwarms.values())
+      .filter((s) => {
+        if (query?.ownerId && s.ownerId !== query.ownerId) return false;
+        if (query?.runId && s.runId !== query.runId) return false;
+        if (query?.status && s.status !== query.status) return false;
+        return true;
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((s) =>
+        redactForPersistence({
+          ...s,
+          requestedRoleIds: [...s.requestedRoleIds],
+          memberWorkerIds: [...s.memberWorkerIds],
+          memberHistory: s.memberHistory.map((m) => ({ ...m })),
+          budget: { ...s.budget },
+        }),
+      );
+  }
+
+  async upsertBlackboardEntry(
+    entry: PersistedBlackboardEntryRecord,
+  ): Promise<PersistedBlackboardEntryRecord> {
+    const clean = redactForPersistence({
+      ...entry,
+      value: { ...entry.value },
+      sourceEvidenceIds: [...entry.sourceEvidenceIds],
+      disputedByEntryIds: [...entry.disputedByEntryIds],
+    });
+    this.blackboardEntries.set(clean.entryId, clean);
+    return redactForPersistence({
+      ...clean,
+      value: { ...clean.value },
+      sourceEvidenceIds: [...clean.sourceEvidenceIds],
+      disputedByEntryIds: [...clean.disputedByEntryIds],
+    });
+  }
+
+  async listBlackboardEntries(query?: {
+    ownerId?: string;
+    projectId?: string;
+    entryType?: string;
+    status?: string;
+    swarmId?: string;
+  }): Promise<PersistedBlackboardEntryRecord[]> {
+    return Array.from(this.blackboardEntries.values())
+      .filter((e) => {
+        if (query?.ownerId && e.ownerId !== query.ownerId) return false;
+        if (query?.projectId && e.projectId !== query.projectId) return false;
+        if (query?.entryType && e.entryType !== query.entryType) return false;
+        if (query?.status && e.status !== query.status) return false;
+        if (query?.swarmId && e.swarmId !== query.swarmId) return false;
+        return true;
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((e) =>
+        redactForPersistence({
+          ...e,
+          value: { ...e.value },
+          sourceEvidenceIds: [...e.sourceEvidenceIds],
+          disputedByEntryIds: [...e.disputedByEntryIds],
+        }),
+      );
+  }
+
+  // Migration 013: Outbox Events, Message Receipts & Dependency Subscriptions
+  async upsertWorkforceOutboxEvent(
+    event: PersistedOutboxEventRecord,
+  ): Promise<PersistedOutboxEventRecord> {
+    const clean = redactForPersistence({ ...event, payload: { ...event.payload } });
+    this.workforceOutboxEvents.set(clean.eventId, clean);
+    return redactForPersistence({ ...clean, payload: { ...clean.payload } });
+  }
+
+  async listWorkforceOutboxEvents(query?: {
+    ownerId?: string;
+    projectId?: string;
+    runId?: string;
+    deliveryStatus?: string;
+    limit?: number;
+  }): Promise<PersistedOutboxEventRecord[]> {
+    const filtered = Array.from(this.workforceOutboxEvents.values())
+      .filter((e) => {
+        if (query?.ownerId && e.ownerId !== query.ownerId) return false;
+        if (query?.projectId && e.projectId !== query.projectId) return false;
+        if (query?.runId && e.runId !== query.runId) return false;
+        if (query?.deliveryStatus && e.deliveryStatus !== query.deliveryStatus) return false;
+        return true;
+      })
+      .sort((a, b) => a.seq - b.seq);
+    const slice =
+      query?.limit !== undefined
+        ? filtered.slice(-Math.max(1, Math.min(10_000, Math.floor(query.limit))))
+        : filtered;
+    return slice.map((e) => redactForPersistence({ ...e, payload: { ...e.payload } }));
+  }
+
+  async upsertWorkforceMessageReceipt(
+    receipt: PersistedMessageReceiptRecord,
+  ): Promise<PersistedMessageReceiptRecord> {
+    const clean = redactForPersistence({ ...receipt });
+    this.workforceMessageReceipts.set(clean.receiptId, clean);
+    return redactForPersistence({ ...clean });
+  }
+
+  async listWorkforceMessageReceipts(query?: {
+    ownerId?: string;
+    messageId?: string;
+    recipientId?: string;
+  }): Promise<PersistedMessageReceiptRecord[]> {
+    return Array.from(this.workforceMessageReceipts.values())
+      .filter((r) => {
+        if (query?.ownerId && r.ownerId !== query.ownerId) return false;
+        if (query?.messageId && r.messageId !== query.messageId) return false;
+        if (query?.recipientId && r.recipientId !== query.recipientId) return false;
+        return true;
+      })
+      .map((r) => redactForPersistence({ ...r }));
+  }
+
+  async upsertDependencySubscription(
+    subscription: PersistedDependencySubscriptionRecord,
+  ): Promise<PersistedDependencySubscriptionRecord> {
+    const clean = redactForPersistence({ ...subscription });
+    this.dependencySubscriptions.set(clean.subscriptionId, clean);
+    return redactForPersistence({ ...clean });
+  }
+
+  async listDependencySubscriptions(query?: {
+    ownerId?: string;
+    projectId?: string;
+    subscriberWorkerId?: string;
+  }): Promise<PersistedDependencySubscriptionRecord[]> {
+    return Array.from(this.dependencySubscriptions.values())
+      .filter((s) => {
+        if (query?.ownerId && s.ownerId !== query.ownerId) return false;
+        if (query?.projectId && s.projectId !== query.projectId) return false;
+        if (query?.subscriberWorkerId && s.subscriberWorkerId !== query.subscriberWorkerId) return false;
+        return true;
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((s) => redactForPersistence({ ...s }));
+  }
+
+  async deleteDependencySubscription(ownerId: string, subscriptionId: string): Promise<boolean> {
+    const existing = this.dependencySubscriptions.get(subscriptionId);
+    if (!existing || existing.ownerId !== ownerId) return false;
+    return this.dependencySubscriptions.delete(subscriptionId);
+  }
+
+  // Migration 014: Layered Project Memory & Workforce Missions
+  async upsertLayeredMemory(
+    record: PersistedLayeredMemoryRecord,
+  ): Promise<PersistedLayeredMemoryRecord> {
+    const clean = redactForPersistence({
+      ...record,
+      structuredData: { ...record.structuredData },
+      sourceEvidenceIds: [...record.sourceEvidenceIds],
+      linkedPaths: [...record.linkedPaths],
+    });
+    this.layeredMemories.set(clean.memoryId, clean);
+    return redactForPersistence({
+      ...clean,
+      structuredData: { ...clean.structuredData },
+      sourceEvidenceIds: [...clean.sourceEvidenceIds],
+      linkedPaths: [...clean.linkedPaths],
+    });
+  }
+
+  async listLayeredMemories(query?: {
+    ownerId?: string;
+    projectId?: string;
+    memoryClass?: string;
+    verificationStatus?: string;
+  }): Promise<PersistedLayeredMemoryRecord[]> {
+    return Array.from(this.layeredMemories.values())
+      .filter((r) => {
+        if (query?.ownerId && r.ownerId !== query.ownerId) return false;
+        if (query?.projectId && r.projectId !== query.projectId) return false;
+        if (query?.memoryClass && r.memoryClass !== query.memoryClass) return false;
+        if (query?.verificationStatus && r.verificationStatus !== query.verificationStatus) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((r) =>
+        redactForPersistence({
+          ...r,
+          structuredData: { ...r.structuredData },
+          sourceEvidenceIds: [...r.sourceEvidenceIds],
+          linkedPaths: [...r.linkedPaths],
+        }),
+      );
+  }
+
+  async deleteLayeredMemoriesForProject(ownerId: string, projectId: string): Promise<number> {
+    let removed = 0;
+    for (const [id, rec] of this.layeredMemories.entries()) {
+      if (rec.ownerId === ownerId && rec.projectId === projectId) {
+        this.layeredMemories.delete(id);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  async upsertWorkforceMission(
+    mission: PersistedWorkforceMissionRecord,
+  ): Promise<PersistedWorkforceMissionRecord> {
+    const clean = redactForPersistence({
+      ...mission,
+      stageHistory: mission.stageHistory.map((h) => ({ ...h })),
+      gateStatus: { ...mission.gateStatus },
+      budget: { ...mission.budget },
+      successCriteria: [...mission.successCriteria],
+      nonGoals: [...mission.nonGoals],
+      stopConditions: [...mission.stopConditions],
+      completedMilestones: [...mission.completedMilestones],
+      completionReport: mission.completionReport ? { ...mission.completionReport } : null,
+    });
+    this.workforceMissions.set(clean.missionId, clean);
+    return redactForPersistence({
+      ...clean,
+      stageHistory: clean.stageHistory.map((h) => ({ ...h })),
+      gateStatus: { ...clean.gateStatus },
+      budget: { ...clean.budget },
+      successCriteria: [...clean.successCriteria],
+      nonGoals: [...clean.nonGoals],
+      stopConditions: [...clean.stopConditions],
+      completedMilestones: [...clean.completedMilestones],
+      completionReport: clean.completionReport ? { ...clean.completionReport } : null,
+    });
+  }
+
+  async listWorkforceMissions(query?: {
+    ownerId?: string;
+    projectId?: string;
+    status?: string;
+  }): Promise<PersistedWorkforceMissionRecord[]> {
+    return Array.from(this.workforceMissions.values())
+      .filter((m) => {
+        if (query?.ownerId && m.ownerId !== query.ownerId) return false;
+        if (query?.projectId && m.projectId !== query.projectId) return false;
+        if (query?.status && m.status !== query.status) return false;
+        return true;
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((m) =>
+        redactForPersistence({
+          ...m,
+          stageHistory: m.stageHistory.map((h) => ({ ...h })),
+          gateStatus: { ...m.gateStatus },
+          budget: { ...m.budget },
+          successCriteria: [...m.successCriteria],
+          nonGoals: [...m.nonGoals],
+          stopConditions: [...m.stopConditions],
+          completedMilestones: [...m.completedMilestones],
+          completionReport: m.completionReport ? { ...m.completionReport } : null,
+        }),
+      );
+  }
+
+  // Migration 015: Isolated Workspaces, File/Symbol Leases & Edit Transactions
+  async upsertWorkerWorkspace(
+    workspace: PersistedWorkerWorkspaceRecord,
+  ): Promise<PersistedWorkerWorkspaceRecord> {
+    const clean = redactForPersistence({
+      ...workspace,
+      stagedFiles: { ...workspace.stagedFiles },
+    });
+    this.workerWorkspaces.set(clean.workspaceId, clean);
+    return redactForPersistence({
+      ...clean,
+      stagedFiles: { ...clean.stagedFiles },
+    });
+  }
+
+  async listWorkerWorkspaces(query?: {
+    ownerId?: string;
+    projectId?: string;
+    workerId?: string;
+    status?: string;
+  }): Promise<PersistedWorkerWorkspaceRecord[]> {
+    return Array.from(this.workerWorkspaces.values())
+      .filter((w) => {
+        if (query?.ownerId && w.ownerId !== query.ownerId) return false;
+        if (query?.projectId && w.projectId !== query.projectId) return false;
+        if (query?.workerId && w.workerId !== query.workerId) return false;
+        if (query?.status && w.status !== query.status) return false;
+        return true;
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((w) => redactForPersistence({ ...w, stagedFiles: { ...w.stagedFiles } }));
+  }
+
+  async upsertWorkerFileLease(
+    lease: PersistedWorkerFileLeaseRecord,
+  ): Promise<PersistedWorkerFileLeaseRecord> {
+    const clean = redactForPersistence({ ...lease });
+    this.workerFileLeases.set(clean.leaseId, clean);
+    return redactForPersistence({ ...clean });
+  }
+
+  async listWorkerFileLeases(query?: {
+    ownerId?: string;
+    projectId?: string;
+    workerId?: string;
+    status?: string;
+  }): Promise<PersistedWorkerFileLeaseRecord[]> {
+    return Array.from(this.workerFileLeases.values())
+      .filter((l) => {
+        if (query?.ownerId && l.ownerId !== query.ownerId) return false;
+        if (query?.projectId && l.projectId !== query.projectId) return false;
+        if (query?.workerId && l.workerId !== query.workerId) return false;
+        if (query?.status && l.status !== query.status) return false;
+        return true;
+      })
+      .sort((a, b) => a.fencingToken - b.fencingToken)
+      .map((l) => redactForPersistence({ ...l }));
+  }
+
+  async upsertEditTransaction(
+    tx: PersistedEditTransactionRecord,
+  ): Promise<PersistedEditTransactionRecord> {
+    const clean = redactForPersistence({
+      ...tx,
+      targetPaths: [...tx.targetPaths],
+      mergedFiles: { ...tx.mergedFiles },
+      rollbackSnapshot: { ...tx.rollbackSnapshot },
+      conflicts: tx.conflicts.map((c) => ({
+        path: c.path,
+        hunks: c.hunks.map((h) => ({ ...h })),
+      })),
+    });
+    this.editTransactions.set(clean.txId, clean);
+    return redactForPersistence({
+      ...clean,
+      targetPaths: [...clean.targetPaths],
+      mergedFiles: { ...clean.mergedFiles },
+      rollbackSnapshot: { ...clean.rollbackSnapshot },
+      conflicts: clean.conflicts.map((c) => ({
+        path: c.path,
+        hunks: c.hunks.map((h) => ({ ...h })),
+      })),
+    });
+  }
+
+  async listEditTransactions(query?: {
+    ownerId?: string;
+    projectId?: string;
+    status?: string;
+  }): Promise<PersistedEditTransactionRecord[]> {
+    return Array.from(this.editTransactions.values())
+      .filter((t) => {
+        if (query?.ownerId && t.ownerId !== query.ownerId) return false;
+        if (query?.projectId && t.projectId !== query.projectId) return false;
+        if (query?.status && t.status !== query.status) return false;
+        return true;
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((t) =>
+        redactForPersistence({
+          ...t,
+          targetPaths: [...t.targetPaths],
+          mergedFiles: { ...t.mergedFiles },
+          rollbackSnapshot: { ...t.rollbackSnapshot },
+          conflicts: t.conflicts.map((c) => ({
+            path: c.path,
+            hunks: c.hunks.map((h) => ({ ...h })),
+          })),
+        }),
+      );
+  }
+
+  // Migration 016: War Room Alerts, Rules & Presence Heartbeats
+  async upsertWarRoomAlert(
+    alert: PersistedWarRoomAlertRecord,
+  ): Promise<PersistedWarRoomAlertRecord> {
+    const clean = redactForPersistence({ ...alert, metadata: { ...alert.metadata } });
+    this.warRoomAlerts.set(clean.alertId, clean);
+    return redactForPersistence({ ...clean, metadata: { ...clean.metadata } });
+  }
+
+  async listWarRoomAlerts(query?: {
+    ownerId?: string;
+    projectId?: string;
+    status?: string;
+    severity?: string;
+    limit?: number;
+  }): Promise<PersistedWarRoomAlertRecord[]> {
+    const filtered = Array.from(this.warRoomAlerts.values())
+      .filter((a) => {
+        if (query?.ownerId && a.ownerId !== query.ownerId) return false;
+        if (query?.projectId && a.projectId !== query.projectId) return false;
+        if (query?.status && a.status !== query.status) return false;
+        if (query?.severity && a.severity !== query.severity) return false;
+        return true;
+      })
+      .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt));
+    const slice =
+      query?.limit !== undefined
+        ? filtered.slice(0, Math.max(1, Math.min(2000, Math.floor(query.limit))))
+        : filtered;
+    return slice.map((a) => redactForPersistence({ ...a, metadata: { ...a.metadata } }));
+  }
+
+  async deleteWarRoomAlert(ownerId: string, alertId: string): Promise<boolean> {
+    const existing = this.warRoomAlerts.get(alertId);
+    if (!existing || existing.ownerId !== ownerId) return false;
+    return this.warRoomAlerts.delete(alertId);
+  }
+
+  async upsertWarRoomAlertRule(
+    rule: PersistedWarRoomAlertRuleRecord,
+  ): Promise<PersistedWarRoomAlertRuleRecord> {
+    const clean = redactForPersistence({ ...rule });
+    this.warRoomAlertRules.set(clean.ruleId, clean);
+    return redactForPersistence({ ...clean });
+  }
+
+  async listWarRoomAlertRules(query?: {
+    ownerId?: string;
+    projectId?: string;
+  }): Promise<PersistedWarRoomAlertRuleRecord[]> {
+    return Array.from(this.warRoomAlertRules.values())
+      .filter((r) => {
+        if (query?.ownerId && r.ownerId !== query.ownerId) return false;
+        if (query?.projectId && r.projectId !== query.projectId) return false;
+        return true;
+      })
+      .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
+      .map((r) => redactForPersistence({ ...r }));
+  }
+
+  async recordPresenceHeartbeat(
+    heartbeat: PersistedPresenceHeartbeatRecord,
+  ): Promise<PersistedPresenceHeartbeatRecord> {
+    const clean = redactForPersistence({ ...heartbeat, metadata: { ...heartbeat.metadata } });
+    this.presenceHeartbeats.set(clean.heartbeatId, clean);
+    if (this.presenceHeartbeats.size > 5000) {
+      const oldestKey = this.presenceHeartbeats.keys().next().value;
+      if (oldestKey) this.presenceHeartbeats.delete(oldestKey);
+    }
+    return redactForPersistence({ ...clean, metadata: { ...clean.metadata } });
+  }
+
+  async listPresenceHeartbeats(query?: {
+    ownerId?: string;
+    projectId?: string;
+    workerId?: string;
+    limit?: number;
+  }): Promise<PersistedPresenceHeartbeatRecord[]> {
+    const filtered = Array.from(this.presenceHeartbeats.values())
+      .filter((h) => {
+        if (query?.ownerId && h.ownerId !== query.ownerId) return false;
+        if (query?.projectId && h.projectId !== query.projectId) return false;
+        if (query?.workerId && h.workerId !== query.workerId) return false;
+        return true;
+      })
+      .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
+    const slice =
+      query?.limit !== undefined
+        ? filtered.slice(0, Math.max(1, Math.min(2000, Math.floor(query.limit))))
+        : filtered;
+    return slice.map((h) => redactForPersistence({ ...h, metadata: { ...h.metadata } }));
   }
 
   async pruneExpired(opts?: {

@@ -32,8 +32,24 @@ import {
   aiTasks,
   aiToolReceipts,
   aiToolRequests,
+  blackboardEntries,
+  editTransactions,
+  repositoryIndexes,
+  repositorySymbols,
+  taskSwarms,
+  warRoomAlertRules,
+  warRoomAlerts,
+  warRoomPresenceHeartbeats,
   workerAssignments,
+  workerFileLeases,
+  workerWorkspaces,
+  workforceDependencySubscriptions,
   workforceEvents,
+  workforceLayeredMemories,
+  workforceMessageReceipts,
+  workforceMissions,
+  workforceOutboxEvents,
+  workforceTasks,
 } from '../../../src/db/schema.ts';
 import type {
   AgentWorkerRecord,
@@ -42,10 +58,17 @@ import type {
   WorkforceEventRecord,
 } from '../../../src/features/ai/multiAgent/specialistRegistry.ts';
 import { getSpecialistRoleProfile } from '../../../src/features/ai/multiAgent/specialistRegistry.ts';
-import type {
-  SpecialistDepartmentId,
-  SpecialistRoleId,
-} from '../../../src/features/ai/multiAgent/workforceContracts.ts';
+import {
+  DEFAULT_WORKFORCE_TASK_BUDGET,
+  WORKFORCE_CONTRACT_SCHEMA_VERSION,
+  encodeEventCursor,
+  type SpecialistDepartmentId,
+  type SpecialistRoleId,
+  type TaskPriority,
+  type TaskStatus,
+  type WorkforceTaskBudget,
+  type WorkforceTaskNode,
+} from '../../../src/features/ai/multiAgent/index.ts';
 import {
   RUN_STATUSES,
   type AgentEventRecord,
@@ -96,6 +119,22 @@ import type {
   DecideApprovalResult,
   MultiAgentStore,
   MultiAgentStoreInfo,
+  PersistedBlackboardEntryRecord,
+  PersistedDependencySubscriptionRecord,
+  PersistedEditTransactionRecord,
+  PersistedLayeredMemoryRecord,
+  PersistedMessageReceiptRecord,
+  PersistedOutboxEventRecord,
+  PersistedPresenceHeartbeatRecord,
+  PersistedRepoIndexStats,
+  PersistedRepoSymbolRecord,
+  PersistedRepositoryIndexRecord,
+  PersistedTaskSwarmRecord,
+  PersistedWarRoomAlertRecord,
+  PersistedWarRoomAlertRuleRecord,
+  PersistedWorkerFileLeaseRecord,
+  PersistedWorkerWorkspaceRecord,
+  PersistedWorkforceMissionRecord,
   RenewJobLeaseResult,
   ToolTransitionResult,
 } from './types.ts';
@@ -449,6 +488,119 @@ function mapCodeChangesetRow(row: typeof aiCodeChangesets.$inferSelect): CodeCha
     rolledBackAt: row.rolledBackAt ? toIso(row.rolledBackAt) : null,
     createdAt: toIso(row.createdAt),
     updatedAt: toIso(row.updatedAt),
+  });
+}
+
+function mapPersistedMissionRow(
+  row: typeof workforceMissions.$inferSelect,
+): PersistedWorkforceMissionRecord {
+  const rawBudget = ((row.budgetJson ?? {}) as Record<string, unknown>) || {};
+  const meta =
+    rawBudget.__missionMeta &&
+    typeof rawBudget.__missionMeta === 'object' &&
+    !Array.isArray(rawBudget.__missionMeta)
+      ? (rawBudget.__missionMeta as Record<string, unknown>)
+      : {};
+  const budget: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawBudget)) {
+    if (k !== '__missionMeta') budget[k] = v;
+  }
+  return redactForPersistence({
+    missionId: row.missionId,
+    ownerId: row.ownerId,
+    projectId: row.projectId,
+    runId: row.runId ?? null,
+    goal: row.goal,
+    stage: row.stage,
+    status: row.status,
+    autonomyLevel: row.autonomyLevel,
+    stageHistory: Array.isArray(row.stageHistoryJson)
+      ? (row.stageHistoryJson as Array<Record<string, unknown>>)
+      : [],
+    gateStatus: (row.gateStatusJson ?? {}) as Record<string, unknown>,
+    budget,
+    successCriteria: Array.isArray(meta.successCriteria)
+      ? meta.successCriteria.map((v) => String(v))
+      : [],
+    nonGoals: Array.isArray(meta.nonGoals) ? meta.nonGoals.map((v) => String(v)) : [],
+    targetRevision: typeof meta.targetRevision === 'string' ? meta.targetRevision : null,
+    stopConditions: Array.isArray(meta.stopConditions)
+      ? meta.stopConditions.map((v) => String(v))
+      : [],
+    planVersion: typeof meta.planVersion === 'number' && Number.isFinite(meta.planVersion)
+      ? meta.planVersion
+      : 1,
+    completedMilestones: Array.isArray(meta.completedMilestones)
+      ? meta.completedMilestones.map((v) => String(v))
+      : [],
+    lastCheckpointId: typeof meta.lastCheckpointId === 'string' ? meta.lastCheckpointId : null,
+    completionReport:
+      meta.completionReport &&
+      typeof meta.completionReport === 'object' &&
+      !Array.isArray(meta.completionReport)
+        ? (meta.completionReport as Record<string, unknown>)
+        : null,
+    pausedReason: row.pausedReason ?? null,
+    createdAt: toIso(row.createdAt),
+    updatedAt: toIso(row.updatedAt),
+    completedAt: toIsoOrNull(row.completedAt),
+  });
+}
+
+function mapPersistedEditTxRow(
+  row: typeof editTransactions.$inferSelect,
+): PersistedEditTransactionRecord {
+  const raw =
+    row.rollbackSnapshotJson &&
+    typeof row.rollbackSnapshotJson === 'object' &&
+    !Array.isArray(row.rollbackSnapshotJson)
+      ? (row.rollbackSnapshotJson as Record<string, unknown>)
+      : {};
+  const isWrapped = '__snapshot' in raw || '__txMeta' in raw;
+  const meta =
+    isWrapped &&
+    raw.__txMeta &&
+    typeof raw.__txMeta === 'object' &&
+    !Array.isArray(raw.__txMeta)
+      ? (raw.__txMeta as Record<string, unknown>)
+      : {};
+  const rollbackSnapshot = (
+    isWrapped &&
+    raw.__snapshot &&
+    typeof raw.__snapshot === 'object' &&
+    !Array.isArray(raw.__snapshot)
+      ? raw.__snapshot
+      : raw
+  ) as Record<string, string | null>;
+  return redactForPersistence({
+    txId: row.txId,
+    ownerId: row.ownerId,
+    projectId: row.projectId,
+    runId: row.runId ?? null,
+    taskId: row.taskId,
+    workerId: row.workerId,
+    workspaceId: row.workspaceId ?? '',
+    parentTxId: typeof meta.parentTxId === 'string' ? meta.parentTxId : null,
+    changesetId: row.changesetId ?? null,
+    baseRevision: row.baseRevision,
+    committedRevision: typeof meta.committedRevision === 'string' ? meta.committedRevision : null,
+    fencingToken: row.fencingToken,
+    status: row.status as PersistedEditTransactionRecord['status'],
+    targetPaths: Array.isArray(row.targetPathsJson) ? row.targetPathsJson : [],
+    mergedFiles:
+      meta.mergedFiles &&
+      typeof meta.mergedFiles === 'object' &&
+      !Array.isArray(meta.mergedFiles)
+        ? (meta.mergedFiles as Record<string, string>)
+        : {},
+    rollbackSnapshot,
+    conflicts: Array.isArray(meta.conflicts)
+      ? (meta.conflicts as PersistedEditTransactionRecord['conflicts'])
+      : [],
+    conflictSummary: row.conflictSummary ?? null,
+    createdAt: toIso(row.createdAt),
+    updatedAt: toIso(row.updatedAt),
+    committedAt: toIsoOrNull(row.committedAt),
   });
 }
 
@@ -3082,6 +3234,1836 @@ export class PostgresMultiAgentStore implements MultiAgentStore {
       );
     } catch (error) {
       throw sanitizeDbError('list workforce events', error);
+    }
+  }
+
+  // Migration 011: Repository Intelligence Index & Symbols
+  async upsertRepositoryIndex(
+    index: PersistedRepositoryIndexRecord,
+  ): Promise<PersistedRepositoryIndexRecord> {
+    try {
+      const clean = redactForPersistence(index);
+      const [row] = await this.db
+        .insert(repositoryIndexes)
+        .values({
+          indexId: clean.indexId,
+          ownerId: clean.ownerId,
+          repoKey: clean.repoKey,
+          projectId: clean.projectId,
+          baseRevision: clean.baseRevision,
+          indexRevision: clean.indexRevision,
+          status: clean.status,
+          fileHashesJson: clean.fileHashes,
+          statsJson: clean.stats as unknown as Record<string, unknown>,
+          disclosuresJson: clean.disclosures,
+          createdAt: toDate(clean.createdAt) ?? new Date(),
+          updatedAt: toDate(clean.updatedAt) ?? new Date(),
+        })
+        .onConflictDoUpdate({
+          target: repositoryIndexes.indexId,
+          set: {
+            projectId: clean.projectId,
+            baseRevision: clean.baseRevision,
+            indexRevision: clean.indexRevision,
+            status: clean.status,
+            fileHashesJson: clean.fileHashes,
+            statsJson: clean.stats as unknown as Record<string, unknown>,
+            disclosuresJson: clean.disclosures,
+            updatedAt: toDate(clean.updatedAt) ?? new Date(),
+          },
+        })
+        .returning();
+      return redactForPersistence({
+        indexId: row!.indexId,
+        ownerId: row!.ownerId,
+        repoKey: row!.repoKey,
+        projectId: row!.projectId ?? null,
+        baseRevision: row!.baseRevision,
+        indexRevision: row!.indexRevision,
+        status: row!.status as PersistedRepositoryIndexRecord['status'],
+        fileHashes: row!.fileHashesJson ?? {},
+        stats: row!.statsJson as unknown as PersistedRepoIndexStats,
+        disclosures: row!.disclosuresJson ?? [],
+        createdAt: toIso(row!.createdAt),
+        updatedAt: toIso(row!.updatedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert repository index', error);
+    }
+  }
+
+  async getRepositoryIndex(
+    ownerId: string,
+    repoKey: string,
+  ): Promise<PersistedRepositoryIndexRecord | null> {
+    try {
+      const [row] = await this.db
+        .select()
+        .from(repositoryIndexes)
+        .where(and(eq(repositoryIndexes.ownerId, ownerId), eq(repositoryIndexes.repoKey, repoKey)))
+        .orderBy(desc(repositoryIndexes.indexRevision))
+        .limit(1);
+      if (!row) return null;
+      return redactForPersistence({
+        indexId: row.indexId,
+        ownerId: row.ownerId,
+        repoKey: row.repoKey,
+        projectId: row.projectId ?? null,
+        baseRevision: row.baseRevision,
+        indexRevision: row.indexRevision,
+        status: row.status as PersistedRepositoryIndexRecord['status'],
+        fileHashes: row.fileHashesJson ?? {},
+        stats: row.statsJson as unknown as PersistedRepoIndexStats,
+        disclosures: row.disclosuresJson ?? [],
+        createdAt: toIso(row.createdAt),
+        updatedAt: toIso(row.updatedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('get repository index', error);
+    }
+  }
+
+  async listRepositoryIndexes(ownerId?: string): Promise<PersistedRepositoryIndexRecord[]> {
+    try {
+      const rows = ownerId
+        ? await this.db
+            .select()
+            .from(repositoryIndexes)
+            .where(eq(repositoryIndexes.ownerId, ownerId))
+            .orderBy(desc(repositoryIndexes.updatedAt))
+        : await this.db.select().from(repositoryIndexes).orderBy(desc(repositoryIndexes.updatedAt));
+      return rows.map((row) =>
+        redactForPersistence({
+          indexId: row.indexId,
+          ownerId: row.ownerId,
+          repoKey: row.repoKey,
+          projectId: row.projectId ?? null,
+          baseRevision: row.baseRevision,
+          indexRevision: row.indexRevision,
+          status: row.status as PersistedRepositoryIndexRecord['status'],
+          fileHashes: row.fileHashesJson ?? {},
+          stats: row.statsJson as unknown as PersistedRepoIndexStats,
+          disclosures: row.disclosuresJson ?? [],
+          createdAt: toIso(row.createdAt),
+          updatedAt: toIso(row.updatedAt),
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list repository indexes', error);
+    }
+  }
+
+  async replaceRepositorySymbols(
+    indexId: string,
+    ownerId: string,
+    symbols: readonly PersistedRepoSymbolRecord[],
+  ): Promise<void> {
+    try {
+      const filtered = symbols.filter((s) => s.ownerId === ownerId && s.indexId === indexId);
+      await this.db.transaction(async (tx) => {
+        await tx
+          .delete(repositorySymbols)
+          .where(and(eq(repositorySymbols.indexId, indexId), eq(repositorySymbols.ownerId, ownerId)));
+        const CHUNK = 500;
+        for (let i = 0; i < filtered.length; i += CHUNK) {
+          const chunk = filtered.slice(i, i + CHUNK).map((raw) => {
+            const s = redactForPersistence(raw);
+            return {
+              id: s.id,
+              indexId: s.indexId,
+              ownerId: s.ownerId,
+              filePath: s.filePath,
+              contentHash: s.contentHash,
+              language: s.language,
+              symbolName: s.symbolName,
+              symbolKind: s.symbolKind,
+              lineNumber: s.lineNumber,
+              signature: s.signature,
+              importsJson: s.imports,
+              parseStatus: s.parseStatus,
+              createdAt: toDate(s.createdAt) ?? new Date(),
+            };
+          });
+          if (chunk.length > 0) {
+            await tx.insert(repositorySymbols).values(chunk).onConflictDoNothing();
+          }
+        }
+      });
+    } catch (error) {
+      throw sanitizeDbError('replace repository symbols', error);
+    }
+  }
+
+  async listRepositorySymbols(query: {
+    indexId: string;
+    ownerId: string;
+    filePath?: string;
+    language?: string;
+    limit?: number;
+  }): Promise<PersistedRepoSymbolRecord[]> {
+    try {
+      const conditions = [
+        eq(repositorySymbols.indexId, query.indexId),
+        eq(repositorySymbols.ownerId, query.ownerId),
+      ];
+      if (query.filePath) conditions.push(eq(repositorySymbols.filePath, query.filePath));
+      if (query.language) conditions.push(eq(repositorySymbols.language, query.language));
+      const base = this.db
+        .select()
+        .from(repositorySymbols)
+        .where(and(...conditions))
+        .orderBy(asc(repositorySymbols.filePath), asc(repositorySymbols.lineNumber));
+      const rows =
+        query.limit !== undefined
+          ? await base.limit(Math.max(1, Math.min(50_000, Math.floor(query.limit))))
+          : await base;
+      return rows.map((row) =>
+        redactForPersistence({
+          id: row.id,
+          indexId: row.indexId,
+          ownerId: row.ownerId,
+          filePath: row.filePath,
+          contentHash: row.contentHash,
+          language: row.language,
+          symbolName: row.symbolName,
+          symbolKind: row.symbolKind,
+          lineNumber: row.lineNumber,
+          signature: row.signature,
+          imports: row.importsJson ?? [],
+          parseStatus: row.parseStatus,
+          createdAt: toIso(row.createdAt),
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list repository symbols', error);
+    }
+  }
+
+  // Migration 012: Hierarchical Workforce Tasks, Swarms & Blackboard
+  async upsertWorkforceTask(task: WorkforceTaskNode): Promise<WorkforceTaskNode> {
+    try {
+      const clean = redactForPersistence(task);
+      const [row] = await this.db
+        .insert(workforceTasks)
+        .values({
+          taskId: clean.taskId,
+          ownerId: clean.ownerId,
+          runId: clean.runId,
+          parentTaskId: clean.parentTaskId,
+          rootTaskId: clean.rootTaskId,
+          depth: clean.depth,
+          swarmId: clean.swarmId,
+          department: clean.department,
+          roleId: clean.roleId,
+          title: clean.title,
+          objective: clean.objective,
+          priority: clean.priority,
+          status: clean.status,
+          dependsOnJson: clean.dependsOn,
+          assignedWorkerId: clean.assignedWorkerId,
+          budgetJson: clean.budget as unknown as Record<string, unknown>,
+          checkpointSummary: clean.checkpointSummary,
+          preemptCount: clean.preemptCount,
+          enqueuedAt: toDate(clean.enqueuedAt) ?? new Date(),
+          startedAt: toDate(clean.startedAt),
+          completedAt: toDate(clean.completedAt),
+          createdAt: toDate(clean.createdAt) ?? new Date(),
+          updatedAt: toDate(clean.updatedAt) ?? new Date(),
+        })
+        .onConflictDoUpdate({
+          target: workforceTasks.taskId,
+          set: {
+            parentTaskId: clean.parentTaskId,
+            rootTaskId: clean.rootTaskId,
+            depth: clean.depth,
+            swarmId: clean.swarmId,
+            priority: clean.priority,
+            status: clean.status,
+            dependsOnJson: clean.dependsOn,
+            assignedWorkerId: clean.assignedWorkerId,
+            budgetJson: clean.budget as unknown as Record<string, unknown>,
+            checkpointSummary: clean.checkpointSummary,
+            preemptCount: clean.preemptCount,
+            startedAt: toDate(clean.startedAt),
+            completedAt: toDate(clean.completedAt),
+            updatedAt: toDate(clean.updatedAt) ?? new Date(),
+          },
+        })
+        .returning();
+      return redactForPersistence({
+        taskId: row!.taskId,
+        ownerId: row!.ownerId,
+        runId: row!.runId,
+        parentTaskId: row!.parentTaskId ?? null,
+        rootTaskId: row!.rootTaskId,
+        depth: row!.depth,
+        swarmId: row!.swarmId ?? null,
+        department: row!.department as SpecialistDepartmentId,
+        roleId: row!.roleId as SpecialistRoleId,
+        title: row!.title,
+        objective: row!.objective,
+        priority: row!.priority as TaskPriority,
+        status: row!.status as TaskStatus,
+        dependsOn: row!.dependsOnJson ?? [],
+        assignedWorkerId: row!.assignedWorkerId ?? null,
+        budget: {
+          ...DEFAULT_WORKFORCE_TASK_BUDGET,
+          ...(row!.budgetJson as Partial<WorkforceTaskBudget>),
+        },
+        checkpointSummary: row!.checkpointSummary ?? null,
+        preemptCount: row!.preemptCount,
+        enqueuedAt: toIso(row!.enqueuedAt),
+        startedAt: toIsoOrNull(row!.startedAt),
+        completedAt: toIsoOrNull(row!.completedAt),
+        createdAt: toIso(row!.createdAt),
+        updatedAt: toIso(row!.updatedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert workforce task', error);
+    }
+  }
+
+  async listWorkforceTasks(query?: {
+    ownerId?: string;
+    runId?: string;
+    status?: string;
+  }): Promise<WorkforceTaskNode[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(workforceTasks.ownerId, query.ownerId));
+      if (query?.runId) conditions.push(eq(workforceTasks.runId, query.runId));
+      if (query?.status) conditions.push(eq(workforceTasks.status, query.status));
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(workforceTasks)
+              .where(and(...conditions))
+              .orderBy(asc(workforceTasks.createdAt))
+          : await this.db.select().from(workforceTasks).orderBy(asc(workforceTasks.createdAt));
+      return rows.map((row) =>
+        redactForPersistence({
+          taskId: row.taskId,
+          ownerId: row.ownerId,
+          runId: row.runId,
+          parentTaskId: row.parentTaskId ?? null,
+          rootTaskId: row.rootTaskId,
+          depth: row.depth,
+          swarmId: row.swarmId ?? null,
+          department: row.department as SpecialistDepartmentId,
+          roleId: row.roleId as SpecialistRoleId,
+          title: row.title,
+          objective: row.objective,
+          priority: row.priority as TaskPriority,
+          status: row.status as TaskStatus,
+          dependsOn: row.dependsOnJson ?? [],
+          assignedWorkerId: row.assignedWorkerId ?? null,
+          budget: {
+            ...DEFAULT_WORKFORCE_TASK_BUDGET,
+            ...(row.budgetJson as Partial<WorkforceTaskBudget>),
+          },
+          checkpointSummary: row.checkpointSummary ?? null,
+          preemptCount: row.preemptCount,
+          enqueuedAt: toIso(row.enqueuedAt),
+          startedAt: toIsoOrNull(row.startedAt),
+          completedAt: toIsoOrNull(row.completedAt),
+          createdAt: toIso(row.createdAt),
+          updatedAt: toIso(row.updatedAt),
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list workforce tasks', error);
+    }
+  }
+
+  async deleteWorkforceTask(ownerId: string, taskId: string): Promise<boolean> {
+    try {
+      const deleted = await this.db
+        .delete(workforceTasks)
+        .where(and(eq(workforceTasks.taskId, taskId), eq(workforceTasks.ownerId, ownerId)))
+        .returning({ taskId: workforceTasks.taskId });
+      return deleted.length > 0;
+    } catch (error) {
+      throw sanitizeDbError('delete workforce task', error);
+    }
+  }
+
+  async upsertTaskSwarm(swarm: PersistedTaskSwarmRecord): Promise<PersistedTaskSwarmRecord> {
+    try {
+      const clean = redactForPersistence(swarm);
+      const budgetEnvelope: Record<string, unknown> = {
+        ...clean.budget,
+        __swarmMeta: {
+          requestedRoleIds: clean.requestedRoleIds,
+          memberHistory: clean.memberHistory,
+          finalSummary: clean.finalSummary,
+        },
+      };
+      const [row] = await this.db
+        .insert(taskSwarms)
+        .values({
+          swarmId: clean.swarmId,
+          ownerId: clean.ownerId,
+          runId: clean.runId,
+          parentTaskId: clean.parentTaskId,
+          coordinatorWorkerId: clean.coordinatorWorkerId,
+          purpose: clean.purpose,
+          status: clean.status,
+          maxWorkers: clean.maxWorkers,
+          memberWorkerIdsJson: clean.memberWorkerIds,
+          budgetJson: budgetEnvelope,
+          deadlineAt: toDate(clean.deadlineAt),
+          dissolvedAt: toDate(clean.dissolvedAt),
+          createdAt: toDate(clean.createdAt) ?? new Date(),
+          updatedAt: toDate(clean.updatedAt) ?? new Date(),
+        })
+        .onConflictDoUpdate({
+          target: taskSwarms.swarmId,
+          set: {
+            coordinatorWorkerId: clean.coordinatorWorkerId,
+            status: clean.status,
+            maxWorkers: clean.maxWorkers,
+            memberWorkerIdsJson: clean.memberWorkerIds,
+            budgetJson: budgetEnvelope,
+            deadlineAt: toDate(clean.deadlineAt),
+            dissolvedAt: toDate(clean.dissolvedAt),
+            updatedAt: toDate(clean.updatedAt) ?? new Date(),
+          },
+        })
+        .returning();
+      const rawBudget = { ...(row!.budgetJson ?? {}) };
+      const meta = (rawBudget['__swarmMeta'] as Record<string, unknown> | undefined) ?? {};
+      delete rawBudget['__swarmMeta'];
+      return redactForPersistence({
+        swarmId: row!.swarmId,
+        ownerId: row!.ownerId,
+        runId: row!.runId,
+        parentTaskId: row!.parentTaskId,
+        coordinatorWorkerId: row!.coordinatorWorkerId ?? null,
+        purpose: row!.purpose,
+        status: row!.status,
+        maxWorkers: row!.maxWorkers,
+        requestedRoleIds: Array.isArray(meta['requestedRoleIds'])
+          ? (meta['requestedRoleIds'] as SpecialistRoleId[])
+          : [],
+        memberWorkerIds: row!.memberWorkerIdsJson ?? [],
+        memberHistory: Array.isArray(meta['memberHistory'])
+          ? (meta['memberHistory'] as PersistedTaskSwarmRecord['memberHistory'])
+          : [],
+        budget: rawBudget,
+        deadlineAt: toIso(row!.deadlineAt),
+        dissolvedAt: toIsoOrNull(row!.dissolvedAt),
+        finalSummary: typeof meta['finalSummary'] === 'string' ? meta['finalSummary'] : null,
+        createdAt: toIso(row!.createdAt),
+        updatedAt: toIso(row!.updatedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert task swarm', error);
+    }
+  }
+
+  async listTaskSwarms(query?: {
+    ownerId?: string;
+    runId?: string;
+    status?: string;
+  }): Promise<PersistedTaskSwarmRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(taskSwarms.ownerId, query.ownerId));
+      if (query?.runId) conditions.push(eq(taskSwarms.runId, query.runId));
+      if (query?.status) conditions.push(eq(taskSwarms.status, query.status));
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(taskSwarms)
+              .where(and(...conditions))
+              .orderBy(asc(taskSwarms.createdAt))
+          : await this.db.select().from(taskSwarms).orderBy(asc(taskSwarms.createdAt));
+      return rows.map((row) => {
+        const rawBudget = { ...(row.budgetJson ?? {}) };
+        const meta = (rawBudget['__swarmMeta'] as Record<string, unknown> | undefined) ?? {};
+        delete rawBudget['__swarmMeta'];
+        return redactForPersistence({
+          swarmId: row.swarmId,
+          ownerId: row.ownerId,
+          runId: row.runId,
+          parentTaskId: row.parentTaskId,
+          coordinatorWorkerId: row.coordinatorWorkerId ?? null,
+          purpose: row.purpose,
+          status: row.status,
+          maxWorkers: row.maxWorkers,
+          requestedRoleIds: Array.isArray(meta['requestedRoleIds'])
+            ? (meta['requestedRoleIds'] as SpecialistRoleId[])
+            : [],
+          memberWorkerIds: row.memberWorkerIdsJson ?? [],
+          memberHistory: Array.isArray(meta['memberHistory'])
+            ? (meta['memberHistory'] as PersistedTaskSwarmRecord['memberHistory'])
+            : [],
+          budget: rawBudget,
+          deadlineAt: toIso(row.deadlineAt),
+          dissolvedAt: toIsoOrNull(row.dissolvedAt),
+          finalSummary: typeof meta['finalSummary'] === 'string' ? meta['finalSummary'] : null,
+          createdAt: toIso(row.createdAt),
+          updatedAt: toIso(row.updatedAt),
+        });
+      });
+    } catch (error) {
+      throw sanitizeDbError('list task swarms', error);
+    }
+  }
+
+  async upsertBlackboardEntry(
+    entry: PersistedBlackboardEntryRecord,
+  ): Promise<PersistedBlackboardEntryRecord> {
+    try {
+      const clean = redactForPersistence(entry);
+      const valueEnvelope: Record<string, unknown> =
+        clean.disputedByEntryIds.length > 0
+          ? { __bbValue: clean.value, __disputedByEntryIds: clean.disputedByEntryIds }
+          : clean.value;
+      const [row] = await this.db
+        .insert(blackboardEntries)
+        .values({
+          entryId: clean.entryId,
+          ownerId: clean.ownerId,
+          projectId: clean.projectId,
+          runId: clean.runId,
+          swarmId: clean.swarmId,
+          entryType: clean.entryType,
+          key: clean.key,
+          valueJson: valueEnvelope,
+          sourceEvidenceIdsJson: clean.sourceEvidenceIds,
+          confidence: clean.confidence,
+          status: clean.status,
+          authorWorkerId: clean.authorWorkerId,
+          baseRevision: clean.baseRevision,
+          expiresAt: toDate(clean.expiresAt),
+          createdAt: toDate(clean.createdAt) ?? new Date(),
+          updatedAt: toDate(clean.updatedAt) ?? new Date(),
+        })
+        .onConflictDoUpdate({
+          target: blackboardEntries.entryId,
+          set: {
+            valueJson: valueEnvelope,
+            sourceEvidenceIdsJson: clean.sourceEvidenceIds,
+            confidence: clean.confidence,
+            status: clean.status,
+            baseRevision: clean.baseRevision,
+            expiresAt: toDate(clean.expiresAt),
+            updatedAt: toDate(clean.updatedAt) ?? new Date(),
+          },
+        })
+        .returning();
+      const raw = row!.valueJson ?? {};
+      const wrapped =
+        typeof raw['__bbValue'] === 'object' &&
+        raw['__bbValue'] !== null &&
+        Array.isArray(raw['__disputedByEntryIds']);
+      return redactForPersistence({
+        entryId: row!.entryId,
+        ownerId: row!.ownerId,
+        projectId: row!.projectId,
+        runId: row!.runId ?? null,
+        swarmId: row!.swarmId ?? null,
+        entryType: row!.entryType,
+        key: row!.key,
+        value: wrapped ? (raw['__bbValue'] as Record<string, unknown>) : raw,
+        sourceEvidenceIds: row!.sourceEvidenceIdsJson ?? [],
+        confidence: row!.confidence,
+        status: row!.status,
+        authorWorkerId: row!.authorWorkerId ?? null,
+        baseRevision: row!.baseRevision ?? null,
+        disputedByEntryIds: wrapped ? (raw['__disputedByEntryIds'] as string[]) : [],
+        expiresAt: toIsoOrNull(row!.expiresAt),
+        createdAt: toIso(row!.createdAt),
+        updatedAt: toIso(row!.updatedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert blackboard entry', error);
+    }
+  }
+
+  async listBlackboardEntries(query?: {
+    ownerId?: string;
+    projectId?: string;
+    entryType?: string;
+    status?: string;
+    swarmId?: string;
+  }): Promise<PersistedBlackboardEntryRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(blackboardEntries.ownerId, query.ownerId));
+      if (query?.projectId) conditions.push(eq(blackboardEntries.projectId, query.projectId));
+      if (query?.entryType) conditions.push(eq(blackboardEntries.entryType, query.entryType));
+      if (query?.status) conditions.push(eq(blackboardEntries.status, query.status));
+      if (query?.swarmId) conditions.push(eq(blackboardEntries.swarmId, query.swarmId));
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(blackboardEntries)
+              .where(and(...conditions))
+              .orderBy(asc(blackboardEntries.createdAt))
+          : await this.db.select().from(blackboardEntries).orderBy(asc(blackboardEntries.createdAt));
+      return rows.map((row) => {
+        const raw = row.valueJson ?? {};
+        const wrapped =
+          typeof raw['__bbValue'] === 'object' &&
+          raw['__bbValue'] !== null &&
+          Array.isArray(raw['__disputedByEntryIds']);
+        return redactForPersistence({
+          entryId: row.entryId,
+          ownerId: row.ownerId,
+          projectId: row.projectId,
+          runId: row.runId ?? null,
+          swarmId: row.swarmId ?? null,
+          entryType: row.entryType,
+          key: row.key,
+          value: wrapped ? (raw['__bbValue'] as Record<string, unknown>) : raw,
+          sourceEvidenceIds: row.sourceEvidenceIdsJson ?? [],
+          confidence: row.confidence,
+          status: row.status,
+          authorWorkerId: row.authorWorkerId ?? null,
+          baseRevision: row.baseRevision ?? null,
+          disputedByEntryIds: wrapped ? (raw['__disputedByEntryIds'] as string[]) : [],
+          expiresAt: toIsoOrNull(row.expiresAt),
+          createdAt: toIso(row.createdAt),
+          updatedAt: toIso(row.updatedAt),
+        });
+      });
+    } catch (error) {
+      throw sanitizeDbError('list blackboard entries', error);
+    }
+  }
+
+  // Migration 013: Outbox Events, Message Receipts & Dependency Subscriptions
+  async upsertWorkforceOutboxEvent(
+    event: PersistedOutboxEventRecord,
+  ): Promise<PersistedOutboxEventRecord> {
+    try {
+      const clean = redactForPersistence(event);
+      const [row] = await this.db
+        .insert(workforceOutboxEvents)
+        .values({
+          eventId: clean.eventId,
+          seq: clean.seq,
+          ownerId: clean.ownerId,
+          projectId: clean.projectId,
+          runId: clean.runId,
+          taskId: clean.taskId,
+          eventType: clean.eventType,
+          payloadJson: clean.payload,
+          correlationId: clean.correlationId,
+          idempotencyKey: clean.idempotencyKey,
+          deliveryStatus: clean.deliveryStatus,
+          attempts: clean.attempts,
+          maxAttempts: clean.maxAttempts,
+          nextAttemptAt: toDate(clean.nextAttemptAt) ?? new Date(),
+          lastError: clean.lastError,
+          createdAt: toDate(clean.createdAt) ?? new Date(),
+          publishedAt: toDate(clean.publishedAt),
+        })
+        .onConflictDoUpdate({
+          target: workforceOutboxEvents.eventId,
+          set: {
+            deliveryStatus: clean.deliveryStatus,
+            attempts: clean.attempts,
+            nextAttemptAt: toDate(clean.nextAttemptAt) ?? new Date(),
+            lastError: clean.lastError,
+            publishedAt: toDate(clean.publishedAt),
+          },
+        })
+        .returning();
+      return redactForPersistence({
+        eventId: row!.eventId,
+        seq: row!.seq,
+        cursor: encodeEventCursor({ seq: row!.seq, eventId: row!.eventId }),
+        schemaVersion: WORKFORCE_CONTRACT_SCHEMA_VERSION,
+        ownerId: row!.ownerId,
+        projectId: row!.projectId ?? null,
+        runId: row!.runId ?? null,
+        taskId: row!.taskId ?? null,
+        eventType: row!.eventType,
+        payload: row!.payloadJson ?? {},
+        correlationId: row!.correlationId ?? null,
+        idempotencyKey: row!.idempotencyKey ?? null,
+        deliveryStatus: row!.deliveryStatus as PersistedOutboxEventRecord['deliveryStatus'],
+        attempts: row!.attempts,
+        maxAttempts: row!.maxAttempts,
+        nextAttemptAt: toIso(row!.nextAttemptAt),
+        lastError: row!.lastError ?? null,
+        createdAt: toIso(row!.createdAt),
+        publishedAt: toIsoOrNull(row!.publishedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert workforce outbox event', error);
+    }
+  }
+
+  async listWorkforceOutboxEvents(query?: {
+    ownerId?: string;
+    projectId?: string;
+    runId?: string;
+    deliveryStatus?: string;
+    limit?: number;
+  }): Promise<PersistedOutboxEventRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(workforceOutboxEvents.ownerId, query.ownerId));
+      if (query?.projectId) conditions.push(eq(workforceOutboxEvents.projectId, query.projectId));
+      if (query?.runId) conditions.push(eq(workforceOutboxEvents.runId, query.runId));
+      if (query?.deliveryStatus) {
+        conditions.push(eq(workforceOutboxEvents.deliveryStatus, query.deliveryStatus));
+      }
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(workforceOutboxEvents)
+              .where(and(...conditions))
+              .orderBy(asc(workforceOutboxEvents.seq))
+          : await this.db.select().from(workforceOutboxEvents).orderBy(asc(workforceOutboxEvents.seq));
+      const slice =
+        query?.limit !== undefined
+          ? rows.slice(-Math.max(1, Math.min(10_000, Math.floor(query.limit))))
+          : rows;
+      return slice.map((row) =>
+        redactForPersistence({
+          eventId: row.eventId,
+          seq: row.seq,
+          cursor: encodeEventCursor({ seq: row.seq, eventId: row.eventId }),
+          schemaVersion: WORKFORCE_CONTRACT_SCHEMA_VERSION,
+          ownerId: row.ownerId,
+          projectId: row.projectId ?? null,
+          runId: row.runId ?? null,
+          taskId: row.taskId ?? null,
+          eventType: row.eventType,
+          payload: row.payloadJson ?? {},
+          correlationId: row.correlationId ?? null,
+          idempotencyKey: row.idempotencyKey ?? null,
+          deliveryStatus: row.deliveryStatus as PersistedOutboxEventRecord['deliveryStatus'],
+          attempts: row.attempts,
+          maxAttempts: row.maxAttempts,
+          nextAttemptAt: toIso(row.nextAttemptAt),
+          lastError: row.lastError ?? null,
+          createdAt: toIso(row.createdAt),
+          publishedAt: toIsoOrNull(row.publishedAt),
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list workforce outbox events', error);
+    }
+  }
+
+  async upsertWorkforceMessageReceipt(
+    receipt: PersistedMessageReceiptRecord,
+  ): Promise<PersistedMessageReceiptRecord> {
+    try {
+      const clean = redactForPersistence(receipt);
+      const [row] = await this.db
+        .insert(workforceMessageReceipts)
+        .values({
+          receiptId: clean.receiptId,
+          messageId: clean.messageId,
+          ownerId: clean.ownerId,
+          recipientId: clean.recipientId,
+          deliveryStatus: clean.deliveryStatus,
+          processingStatus: clean.processingStatus,
+          idempotencyKey: clean.idempotencyKey,
+          deliveredAt: toDate(clean.deliveredAt),
+          processedAt: toDate(clean.processedAt),
+          lastError: clean.lastError,
+          updatedAt: toDate(clean.updatedAt) ?? new Date(),
+        })
+        .onConflictDoUpdate({
+          target: workforceMessageReceipts.receiptId,
+          set: {
+            deliveryStatus: clean.deliveryStatus,
+            processingStatus: clean.processingStatus,
+            idempotencyKey: clean.idempotencyKey,
+            deliveredAt: toDate(clean.deliveredAt),
+            processedAt: toDate(clean.processedAt),
+            lastError: clean.lastError,
+            updatedAt: toDate(clean.updatedAt) ?? new Date(),
+          },
+        })
+        .returning();
+      return redactForPersistence({
+        receiptId: row!.receiptId,
+        messageId: row!.messageId,
+        ownerId: row!.ownerId,
+        recipientId: row!.recipientId,
+        deliveryStatus: row!.deliveryStatus as PersistedMessageReceiptRecord['deliveryStatus'],
+        processingStatus: row!.processingStatus as PersistedMessageReceiptRecord['processingStatus'],
+        idempotencyKey: row!.idempotencyKey ?? null,
+        deliveredAt: toIsoOrNull(row!.deliveredAt),
+        processedAt: toIsoOrNull(row!.processedAt),
+        lastError: row!.lastError ?? null,
+        updatedAt: toIso(row!.updatedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert workforce message receipt', error);
+    }
+  }
+
+  async listWorkforceMessageReceipts(query?: {
+    ownerId?: string;
+    messageId?: string;
+    recipientId?: string;
+  }): Promise<PersistedMessageReceiptRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(workforceMessageReceipts.ownerId, query.ownerId));
+      if (query?.messageId) conditions.push(eq(workforceMessageReceipts.messageId, query.messageId));
+      if (query?.recipientId) {
+        conditions.push(eq(workforceMessageReceipts.recipientId, query.recipientId));
+      }
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(workforceMessageReceipts)
+              .where(and(...conditions))
+          : await this.db.select().from(workforceMessageReceipts);
+      return rows.map((row) =>
+        redactForPersistence({
+          receiptId: row.receiptId,
+          messageId: row.messageId,
+          ownerId: row.ownerId,
+          recipientId: row.recipientId,
+          deliveryStatus: row.deliveryStatus as PersistedMessageReceiptRecord['deliveryStatus'],
+          processingStatus: row.processingStatus as PersistedMessageReceiptRecord['processingStatus'],
+          idempotencyKey: row.idempotencyKey ?? null,
+          deliveredAt: toIsoOrNull(row.deliveredAt),
+          processedAt: toIsoOrNull(row.processedAt),
+          lastError: row.lastError ?? null,
+          updatedAt: toIso(row.updatedAt),
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list workforce message receipts', error);
+    }
+  }
+
+  async upsertDependencySubscription(
+    subscription: PersistedDependencySubscriptionRecord,
+  ): Promise<PersistedDependencySubscriptionRecord> {
+    try {
+      const clean = redactForPersistence(subscription);
+      const encodedTargetSymbol =
+        clean.targetContract || clean.roleId
+          ? `__sub:${JSON.stringify({
+              s: clean.targetSymbol,
+              c: clean.targetContract,
+              r: clean.roleId,
+            })}`
+          : clean.targetSymbol;
+      const [row] = await this.db
+        .insert(workforceDependencySubscriptions)
+        .values({
+          subscriptionId: clean.subscriptionId,
+          ownerId: clean.ownerId,
+          projectId: clean.projectId,
+          subscriberWorkerId: clean.subscriberWorkerId,
+          taskId: clean.taskId,
+          targetPath: clean.targetPath,
+          targetSymbol: encodedTargetSymbol,
+          createdAt: toDate(clean.createdAt) ?? new Date(),
+        })
+        .onConflictDoUpdate({
+          target: workforceDependencySubscriptions.subscriptionId,
+          set: {
+            taskId: clean.taskId,
+            targetPath: clean.targetPath,
+            targetSymbol: encodedTargetSymbol,
+          },
+        })
+        .returning();
+      let targetSymbol: string | null = row!.targetSymbol ?? null;
+      let targetContract: string | null = null;
+      let roleId: SpecialistRoleId | null = null;
+      if (targetSymbol?.startsWith('__sub:')) {
+        try {
+          const parsed = JSON.parse(targetSymbol.slice(6)) as {
+            s?: string | null;
+            c?: string | null;
+            r?: SpecialistRoleId | null;
+          };
+          targetSymbol = typeof parsed.s === 'string' ? parsed.s : null;
+          targetContract = typeof parsed.c === 'string' ? parsed.c : null;
+          roleId = parsed.r ?? null;
+        } catch {
+          // Leave raw symbol intact if malformed
+        }
+      }
+      return redactForPersistence({
+        subscriptionId: row!.subscriptionId,
+        ownerId: row!.ownerId,
+        projectId: row!.projectId,
+        subscriberWorkerId: row!.subscriberWorkerId,
+        roleId,
+        taskId: row!.taskId ?? null,
+        targetPath: row!.targetPath ?? null,
+        targetSymbol,
+        targetContract,
+        createdAt: toIso(row!.createdAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert dependency subscription', error);
+    }
+  }
+
+  async listDependencySubscriptions(query?: {
+    ownerId?: string;
+    projectId?: string;
+    subscriberWorkerId?: string;
+  }): Promise<PersistedDependencySubscriptionRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) {
+        conditions.push(eq(workforceDependencySubscriptions.ownerId, query.ownerId));
+      }
+      if (query?.projectId) {
+        conditions.push(eq(workforceDependencySubscriptions.projectId, query.projectId));
+      }
+      if (query?.subscriberWorkerId) {
+        conditions.push(
+          eq(workforceDependencySubscriptions.subscriberWorkerId, query.subscriberWorkerId),
+        );
+      }
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(workforceDependencySubscriptions)
+              .where(and(...conditions))
+              .orderBy(asc(workforceDependencySubscriptions.createdAt))
+          : await this.db
+              .select()
+              .from(workforceDependencySubscriptions)
+              .orderBy(asc(workforceDependencySubscriptions.createdAt));
+      return rows.map((row) => {
+        let targetSymbol: string | null = row.targetSymbol ?? null;
+        let targetContract: string | null = null;
+        let roleId: SpecialistRoleId | null = null;
+        if (targetSymbol?.startsWith('__sub:')) {
+          try {
+            const parsed = JSON.parse(targetSymbol.slice(6)) as {
+              s?: string | null;
+              c?: string | null;
+              r?: SpecialistRoleId | null;
+            };
+            targetSymbol = typeof parsed.s === 'string' ? parsed.s : null;
+            targetContract = typeof parsed.c === 'string' ? parsed.c : null;
+            roleId = parsed.r ?? null;
+          } catch {
+            // Leave raw symbol intact if malformed
+          }
+        }
+        return redactForPersistence({
+          subscriptionId: row.subscriptionId,
+          ownerId: row.ownerId,
+          projectId: row.projectId,
+          subscriberWorkerId: row.subscriberWorkerId,
+          roleId,
+          taskId: row.taskId ?? null,
+          targetPath: row.targetPath ?? null,
+          targetSymbol,
+          targetContract,
+          createdAt: toIso(row.createdAt),
+        });
+      });
+    } catch (error) {
+      throw sanitizeDbError('list dependency subscriptions', error);
+    }
+  }
+
+  async deleteDependencySubscription(ownerId: string, subscriptionId: string): Promise<boolean> {
+    try {
+      const deleted = await this.db
+        .delete(workforceDependencySubscriptions)
+        .where(
+          and(
+            eq(workforceDependencySubscriptions.subscriptionId, subscriptionId),
+            eq(workforceDependencySubscriptions.ownerId, ownerId),
+          ),
+        )
+        .returning({ subscriptionId: workforceDependencySubscriptions.subscriptionId });
+      return deleted.length > 0;
+    } catch (error) {
+      throw sanitizeDbError('delete dependency subscription', error);
+    }
+  }
+
+  // Migration 014: Layered Project Memory & Workforce Missions
+  async upsertLayeredMemory(
+    record: PersistedLayeredMemoryRecord,
+  ): Promise<PersistedLayeredMemoryRecord> {
+    try {
+      const clean = redactForPersistence(record);
+      const now = new Date();
+      const [row] = await this.db
+        .insert(workforceLayeredMemories)
+        .values({
+          memoryId: clean.memoryId,
+          ownerId: clean.ownerId,
+          projectId: clean.projectId,
+          memoryClass: clean.memoryClass,
+          memoryKey: clean.key,
+          title: clean.title,
+          content: clean.content,
+          structuredJson: clean.structuredData,
+          contentHash: clean.contentHash,
+          sourceEvidenceIdsJson: clean.sourceEvidenceIds,
+          linkedPathsJson: clean.linkedPaths,
+          authorId: clean.authorId,
+          validatorId: clean.validatorId,
+          repoRevision: clean.repoRevision,
+          contractVersion: clean.contractVersion,
+          confidence: clean.confidence,
+          verificationStatus: clean.verificationStatus,
+          sensitivity: clean.sensitivity,
+          revalidationTrigger: clean.revalidationTrigger,
+          supersedesId: clean.supersedesId,
+          supersededById: clean.supersededById,
+          lastValidatedAt: toDate(clean.lastValidatedAt),
+          expiresAt: toDate(clean.expiresAt),
+          createdAt: toDate(clean.createdAt) ?? now,
+          updatedAt: toDate(clean.updatedAt) ?? now,
+        })
+        .onConflictDoUpdate({
+          target: workforceLayeredMemories.memoryId,
+          set: {
+            title: clean.title,
+            content: clean.content,
+            structuredJson: clean.structuredData,
+            contentHash: clean.contentHash,
+            sourceEvidenceIdsJson: clean.sourceEvidenceIds,
+            linkedPathsJson: clean.linkedPaths,
+            validatorId: clean.validatorId,
+            repoRevision: clean.repoRevision,
+            contractVersion: clean.contractVersion,
+            confidence: clean.confidence,
+            verificationStatus: clean.verificationStatus,
+            sensitivity: clean.sensitivity,
+            revalidationTrigger: clean.revalidationTrigger,
+            supersedesId: clean.supersedesId,
+            supersededById: clean.supersededById,
+            lastValidatedAt: toDate(clean.lastValidatedAt),
+            expiresAt: toDate(clean.expiresAt),
+            updatedAt: toDate(clean.updatedAt) ?? now,
+          },
+        })
+        .returning();
+      return redactForPersistence({
+        memoryId: row!.memoryId,
+        ownerId: row!.ownerId,
+        projectId: row!.projectId,
+        memoryClass: row!.memoryClass as PersistedLayeredMemoryRecord['memoryClass'],
+        key: row!.memoryKey,
+        title: row!.title,
+        content: row!.content,
+        structuredData: (row!.structuredJson ?? {}) as Record<string, unknown>,
+        contentHash: row!.contentHash,
+        sourceEvidenceIds: Array.isArray(row!.sourceEvidenceIdsJson)
+          ? row!.sourceEvidenceIdsJson
+          : [],
+        linkedPaths: Array.isArray(row!.linkedPathsJson) ? row!.linkedPathsJson : [],
+        authorId: row!.authorId,
+        validatorId: row!.validatorId ?? null,
+        repoRevision: row!.repoRevision ?? null,
+        contractVersion: row!.contractVersion ?? null,
+        confidence: row!.confidence as PersistedLayeredMemoryRecord['confidence'],
+        verificationStatus:
+          row!.verificationStatus as PersistedLayeredMemoryRecord['verificationStatus'],
+        sensitivity: row!.sensitivity as PersistedLayeredMemoryRecord['sensitivity'],
+        revalidationTrigger: row!.revalidationTrigger ?? null,
+        supersedesId: row!.supersedesId ?? null,
+        supersededById: row!.supersededById ?? null,
+        lastValidatedAt: toIsoOrNull(row!.lastValidatedAt),
+        expiresAt: toIsoOrNull(row!.expiresAt),
+        createdAt: toIso(row!.createdAt),
+        updatedAt: toIso(row!.updatedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert layered memory', error);
+    }
+  }
+
+  async listLayeredMemories(query?: {
+    ownerId?: string;
+    projectId?: string;
+    memoryClass?: string;
+    verificationStatus?: string;
+  }): Promise<PersistedLayeredMemoryRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(workforceLayeredMemories.ownerId, query.ownerId));
+      if (query?.projectId) {
+        conditions.push(eq(workforceLayeredMemories.projectId, query.projectId));
+      }
+      if (query?.memoryClass) {
+        conditions.push(eq(workforceLayeredMemories.memoryClass, query.memoryClass));
+      }
+      if (query?.verificationStatus) {
+        conditions.push(
+          eq(workforceLayeredMemories.verificationStatus, query.verificationStatus),
+        );
+      }
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(workforceLayeredMemories)
+              .where(and(...conditions))
+              .orderBy(asc(workforceLayeredMemories.createdAt))
+          : await this.db
+              .select()
+              .from(workforceLayeredMemories)
+              .orderBy(asc(workforceLayeredMemories.createdAt));
+      return rows.map((row) =>
+        redactForPersistence({
+          memoryId: row.memoryId,
+          ownerId: row.ownerId,
+          projectId: row.projectId,
+          memoryClass: row.memoryClass as PersistedLayeredMemoryRecord['memoryClass'],
+          key: row.memoryKey,
+          title: row.title,
+          content: row.content,
+          structuredData: (row.structuredJson ?? {}) as Record<string, unknown>,
+          contentHash: row.contentHash,
+          sourceEvidenceIds: Array.isArray(row.sourceEvidenceIdsJson)
+            ? row.sourceEvidenceIdsJson
+            : [],
+          linkedPaths: Array.isArray(row.linkedPathsJson) ? row.linkedPathsJson : [],
+          authorId: row.authorId,
+          validatorId: row.validatorId ?? null,
+          repoRevision: row.repoRevision ?? null,
+          contractVersion: row.contractVersion ?? null,
+          confidence: row.confidence as PersistedLayeredMemoryRecord['confidence'],
+          verificationStatus:
+            row.verificationStatus as PersistedLayeredMemoryRecord['verificationStatus'],
+          sensitivity: row.sensitivity as PersistedLayeredMemoryRecord['sensitivity'],
+          revalidationTrigger: row.revalidationTrigger ?? null,
+          supersedesId: row.supersedesId ?? null,
+          supersededById: row.supersededById ?? null,
+          lastValidatedAt: toIsoOrNull(row.lastValidatedAt),
+          expiresAt: toIsoOrNull(row.expiresAt),
+          createdAt: toIso(row.createdAt),
+          updatedAt: toIso(row.updatedAt),
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list layered memories', error);
+    }
+  }
+
+  async deleteLayeredMemoriesForProject(ownerId: string, projectId: string): Promise<number> {
+    try {
+      const deleted = await this.db
+        .delete(workforceLayeredMemories)
+        .where(
+          and(
+            eq(workforceLayeredMemories.ownerId, ownerId),
+            eq(workforceLayeredMemories.projectId, projectId),
+          ),
+        )
+        .returning({ memoryId: workforceLayeredMemories.memoryId });
+      return deleted.length;
+    } catch (error) {
+      throw sanitizeDbError('delete layered memories for project', error);
+    }
+  }
+
+  async upsertWorkforceMission(
+    mission: PersistedWorkforceMissionRecord,
+  ): Promise<PersistedWorkforceMissionRecord> {
+    try {
+      const clean = redactForPersistence(mission);
+      const now = new Date();
+      const packedBudget: Record<string, unknown> = {
+        ...clean.budget,
+        __missionMeta: {
+          successCriteria: clean.successCriteria,
+          nonGoals: clean.nonGoals,
+          targetRevision: clean.targetRevision,
+          stopConditions: clean.stopConditions,
+          planVersion: clean.planVersion,
+          completedMilestones: clean.completedMilestones,
+          lastCheckpointId: clean.lastCheckpointId,
+          completionReport: clean.completionReport,
+        },
+      };
+      const [row] = await this.db
+        .insert(workforceMissions)
+        .values({
+          missionId: clean.missionId,
+          ownerId: clean.ownerId,
+          projectId: clean.projectId,
+          runId: clean.runId,
+          goal: clean.goal,
+          stage: clean.stage,
+          status: clean.status,
+          autonomyLevel: clean.autonomyLevel,
+          stageHistoryJson: clean.stageHistory,
+          gateStatusJson: clean.gateStatus,
+          budgetJson: packedBudget,
+          pausedReason: clean.pausedReason,
+          createdAt: toDate(clean.createdAt) ?? now,
+          updatedAt: toDate(clean.updatedAt) ?? now,
+          completedAt: toDate(clean.completedAt),
+        })
+        .onConflictDoUpdate({
+          target: workforceMissions.missionId,
+          set: {
+            runId: clean.runId,
+            goal: clean.goal,
+            stage: clean.stage,
+            status: clean.status,
+            autonomyLevel: clean.autonomyLevel,
+            stageHistoryJson: clean.stageHistory,
+            gateStatusJson: clean.gateStatus,
+            budgetJson: packedBudget,
+            pausedReason: clean.pausedReason,
+            updatedAt: toDate(clean.updatedAt) ?? now,
+            completedAt: toDate(clean.completedAt),
+          },
+        })
+        .returning();
+      return mapPersistedMissionRow(row!);
+    } catch (error) {
+      throw sanitizeDbError('upsert workforce mission', error);
+    }
+  }
+
+  async listWorkforceMissions(query?: {
+    ownerId?: string;
+    projectId?: string;
+    status?: string;
+  }): Promise<PersistedWorkforceMissionRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(workforceMissions.ownerId, query.ownerId));
+      if (query?.projectId) conditions.push(eq(workforceMissions.projectId, query.projectId));
+      if (query?.status) conditions.push(eq(workforceMissions.status, query.status));
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(workforceMissions)
+              .where(and(...conditions))
+              .orderBy(asc(workforceMissions.createdAt))
+          : await this.db
+              .select()
+              .from(workforceMissions)
+              .orderBy(asc(workforceMissions.createdAt));
+      return rows.map(mapPersistedMissionRow);
+    } catch (error) {
+      throw sanitizeDbError('list workforce missions', error);
+    }
+  }
+
+  // Migration 015: Isolated Workspaces, File/Symbol Leases & Edit Transactions
+  async upsertWorkerWorkspace(
+    workspace: PersistedWorkerWorkspaceRecord,
+  ): Promise<PersistedWorkerWorkspaceRecord> {
+    try {
+      const clean = redactForPersistence(workspace);
+      const now = new Date();
+      const [row] = await this.db
+        .insert(workerWorkspaces)
+        .values({
+          workspaceId: clean.workspaceId,
+          ownerId: clean.ownerId,
+          projectId: clean.projectId,
+          runId: clean.runId,
+          taskId: clean.taskId,
+          workerId: clean.workerId,
+          isolationMode: clean.isolationMode,
+          baseRevision: clean.baseRevision,
+          status: clean.status,
+          stagedFilesJson: clean.stagedFiles,
+          preservedNote: clean.preservedNote,
+          createdAt: toDate(clean.createdAt) ?? now,
+          updatedAt: toDate(clean.updatedAt) ?? now,
+          closedAt: toDate(clean.closedAt),
+        })
+        .onConflictDoUpdate({
+          target: workerWorkspaces.workspaceId,
+          set: {
+            status: clean.status,
+            stagedFilesJson: clean.stagedFiles,
+            preservedNote: clean.preservedNote,
+            updatedAt: toDate(clean.updatedAt) ?? now,
+            closedAt: toDate(clean.closedAt),
+          },
+        })
+        .returning();
+      return redactForPersistence({
+        workspaceId: row!.workspaceId,
+        ownerId: row!.ownerId,
+        projectId: row!.projectId,
+        runId: row!.runId ?? null,
+        taskId: row!.taskId ?? null,
+        workerId: row!.workerId,
+        isolationMode: row!.isolationMode as PersistedWorkerWorkspaceRecord['isolationMode'],
+        baseRevision: row!.baseRevision,
+        status: row!.status as PersistedWorkerWorkspaceRecord['status'],
+        stagedFiles: (row!.stagedFilesJson ?? {}) as Record<string, string>,
+        preservedNote: row!.preservedNote ?? null,
+        createdAt: toIso(row!.createdAt),
+        updatedAt: toIso(row!.updatedAt),
+        closedAt: toIsoOrNull(row!.closedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert worker workspace', error);
+    }
+  }
+
+  async listWorkerWorkspaces(query?: {
+    ownerId?: string;
+    projectId?: string;
+    workerId?: string;
+    status?: string;
+  }): Promise<PersistedWorkerWorkspaceRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(workerWorkspaces.ownerId, query.ownerId));
+      if (query?.projectId) conditions.push(eq(workerWorkspaces.projectId, query.projectId));
+      if (query?.workerId) conditions.push(eq(workerWorkspaces.workerId, query.workerId));
+      if (query?.status) conditions.push(eq(workerWorkspaces.status, query.status));
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(workerWorkspaces)
+              .where(and(...conditions))
+              .orderBy(asc(workerWorkspaces.createdAt))
+          : await this.db
+              .select()
+              .from(workerWorkspaces)
+              .orderBy(asc(workerWorkspaces.createdAt));
+      return rows.map((row) =>
+        redactForPersistence({
+          workspaceId: row.workspaceId,
+          ownerId: row.ownerId,
+          projectId: row.projectId,
+          runId: row.runId ?? null,
+          taskId: row.taskId ?? null,
+          workerId: row.workerId,
+          isolationMode: row.isolationMode as PersistedWorkerWorkspaceRecord['isolationMode'],
+          baseRevision: row.baseRevision,
+          status: row.status as PersistedWorkerWorkspaceRecord['status'],
+          stagedFiles: (row.stagedFilesJson ?? {}) as Record<string, string>,
+          preservedNote: row.preservedNote ?? null,
+          createdAt: toIso(row.createdAt),
+          updatedAt: toIso(row.updatedAt),
+          closedAt: toIsoOrNull(row.closedAt),
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list worker workspaces', error);
+    }
+  }
+
+  async upsertWorkerFileLease(
+    lease: PersistedWorkerFileLeaseRecord,
+  ): Promise<PersistedWorkerFileLeaseRecord> {
+    try {
+      const clean = redactForPersistence(lease);
+      const now = new Date();
+      const [row] = await this.db
+        .insert(workerFileLeases)
+        .values({
+          leaseId: clean.leaseId,
+          ownerId: clean.ownerId,
+          projectId: clean.projectId,
+          taskId: clean.taskId,
+          workerId: clean.workerId,
+          resourceType: clean.resourceType,
+          resourcePath: clean.resourcePath,
+          symbolName: clean.symbolName,
+          baseRevision: clean.baseRevision,
+          fencingToken: clean.fencingToken,
+          status: clean.status,
+          acquiredAt: toDate(clean.acquiredAt) ?? now,
+          heartbeatAt: toDate(clean.heartbeatAt) ?? now,
+          expiresAt: toDate(clean.expiresAt) ?? now,
+          releasedAt: toDate(clean.releasedAt),
+        })
+        .onConflictDoUpdate({
+          target: workerFileLeases.leaseId,
+          set: {
+            status: clean.status,
+            heartbeatAt: toDate(clean.heartbeatAt) ?? now,
+            expiresAt: toDate(clean.expiresAt) ?? now,
+            releasedAt: toDate(clean.releasedAt),
+          },
+        })
+        .returning();
+      return redactForPersistence({
+        leaseId: row!.leaseId,
+        ownerId: row!.ownerId,
+        projectId: row!.projectId,
+        taskId: row!.taskId,
+        workerId: row!.workerId,
+        resourceType: row!.resourceType as PersistedWorkerFileLeaseRecord['resourceType'],
+        resourcePath: row!.resourcePath,
+        symbolName: row!.symbolName ?? null,
+        baseRevision: row!.baseRevision,
+        fencingToken: row!.fencingToken,
+        status: row!.status as PersistedWorkerFileLeaseRecord['status'],
+        acquiredAt: toIso(row!.acquiredAt),
+        heartbeatAt: toIso(row!.heartbeatAt),
+        expiresAt: toIso(row!.expiresAt),
+        releasedAt: toIsoOrNull(row!.releasedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert worker file lease', error);
+    }
+  }
+
+  async listWorkerFileLeases(query?: {
+    ownerId?: string;
+    projectId?: string;
+    workerId?: string;
+    status?: string;
+  }): Promise<PersistedWorkerFileLeaseRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(workerFileLeases.ownerId, query.ownerId));
+      if (query?.projectId) conditions.push(eq(workerFileLeases.projectId, query.projectId));
+      if (query?.workerId) conditions.push(eq(workerFileLeases.workerId, query.workerId));
+      if (query?.status) conditions.push(eq(workerFileLeases.status, query.status));
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(workerFileLeases)
+              .where(and(...conditions))
+              .orderBy(asc(workerFileLeases.fencingToken))
+          : await this.db
+              .select()
+              .from(workerFileLeases)
+              .orderBy(asc(workerFileLeases.fencingToken));
+      return rows.map((row) =>
+        redactForPersistence({
+          leaseId: row.leaseId,
+          ownerId: row.ownerId,
+          projectId: row.projectId,
+          taskId: row.taskId,
+          workerId: row.workerId,
+          resourceType: row.resourceType as PersistedWorkerFileLeaseRecord['resourceType'],
+          resourcePath: row.resourcePath,
+          symbolName: row.symbolName ?? null,
+          baseRevision: row.baseRevision,
+          fencingToken: row.fencingToken,
+          status: row.status as PersistedWorkerFileLeaseRecord['status'],
+          acquiredAt: toIso(row.acquiredAt),
+          heartbeatAt: toIso(row.heartbeatAt),
+          expiresAt: toIso(row.expiresAt),
+          releasedAt: toIsoOrNull(row.releasedAt),
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list worker file leases', error);
+    }
+  }
+
+  async upsertEditTransaction(
+    tx: PersistedEditTransactionRecord,
+  ): Promise<PersistedEditTransactionRecord> {
+    try {
+      const clean = redactForPersistence(tx);
+      const now = new Date();
+      const packedSnapshot: Record<string, unknown> = {
+        __snapshot: clean.rollbackSnapshot,
+        __txMeta: {
+          parentTxId: clean.parentTxId,
+          committedRevision: clean.committedRevision,
+          mergedFiles: clean.mergedFiles,
+          conflicts: clean.conflicts,
+        },
+      };
+      const [row] = await this.db
+        .insert(editTransactions)
+        .values({
+          txId: clean.txId,
+          ownerId: clean.ownerId,
+          projectId: clean.projectId,
+          runId: clean.runId,
+          taskId: clean.taskId,
+          workerId: clean.workerId,
+          workspaceId: clean.workspaceId,
+          changesetId: clean.changesetId,
+          baseRevision: clean.baseRevision,
+          fencingToken: clean.fencingToken,
+          status: clean.status,
+          targetPathsJson: clean.targetPaths,
+          conflictSummary: clean.conflictSummary,
+          rollbackSnapshotJson: packedSnapshot,
+          createdAt: toDate(clean.createdAt) ?? now,
+          updatedAt: toDate(clean.updatedAt) ?? now,
+          committedAt: toDate(clean.committedAt),
+        })
+        .onConflictDoUpdate({
+          target: editTransactions.txId,
+          set: {
+            changesetId: clean.changesetId,
+            status: clean.status,
+            targetPathsJson: clean.targetPaths,
+            conflictSummary: clean.conflictSummary,
+            rollbackSnapshotJson: packedSnapshot,
+            updatedAt: toDate(clean.updatedAt) ?? now,
+            committedAt: toDate(clean.committedAt),
+          },
+        })
+        .returning();
+      return mapPersistedEditTxRow(row!);
+    } catch (error) {
+      throw sanitizeDbError('upsert edit transaction', error);
+    }
+  }
+
+  async listEditTransactions(query?: {
+    ownerId?: string;
+    projectId?: string;
+    status?: string;
+  }): Promise<PersistedEditTransactionRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(editTransactions.ownerId, query.ownerId));
+      if (query?.projectId) conditions.push(eq(editTransactions.projectId, query.projectId));
+      if (query?.status) conditions.push(eq(editTransactions.status, query.status));
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(editTransactions)
+              .where(and(...conditions))
+              .orderBy(asc(editTransactions.createdAt))
+          : await this.db
+              .select()
+              .from(editTransactions)
+              .orderBy(asc(editTransactions.createdAt));
+      return rows.map(mapPersistedEditTxRow);
+    } catch (error) {
+      throw sanitizeDbError('list edit transactions', error);
+    }
+  }
+
+  // Migration 016: War Room Alerts, Rules & Presence Heartbeats
+  async upsertWarRoomAlert(
+    alert: PersistedWarRoomAlertRecord,
+  ): Promise<PersistedWarRoomAlertRecord> {
+    try {
+      const clean = redactForPersistence(alert);
+      const now = new Date();
+      const [row] = await this.db
+        .insert(warRoomAlerts)
+        .values({
+          alertId: clean.alertId,
+          ownerId: clean.ownerId,
+          projectId: clean.projectId,
+          dedupKey: clean.dedupKey,
+          category: clean.category,
+          severity: clean.severity,
+          title: clean.title,
+          message: clean.message,
+          sourceType: clean.sourceType,
+          sourceId: clean.sourceId,
+          occurrenceCount: clean.occurrenceCount,
+          status: clean.status,
+          acknowledgedBy: clean.acknowledgedBy,
+          acknowledgedAt: toDate(clean.acknowledgedAt),
+          resolvedBy: clean.resolvedBy,
+          resolutionNote: clean.resolutionNote,
+          resolvedAt: toDate(clean.resolvedAt),
+          firstSeenAt: toDate(clean.firstSeenAt) ?? now,
+          lastSeenAt: toDate(clean.lastSeenAt) ?? now,
+          metadataJson: clean.metadata,
+        })
+        .onConflictDoUpdate({
+          target: warRoomAlerts.alertId,
+          set: {
+            severity: clean.severity,
+            title: clean.title,
+            message: clean.message,
+            occurrenceCount: clean.occurrenceCount,
+            status: clean.status,
+            acknowledgedBy: clean.acknowledgedBy,
+            acknowledgedAt: toDate(clean.acknowledgedAt),
+            resolvedBy: clean.resolvedBy,
+            resolutionNote: clean.resolutionNote,
+            resolvedAt: toDate(clean.resolvedAt),
+            lastSeenAt: toDate(clean.lastSeenAt) ?? now,
+            metadataJson: clean.metadata,
+          },
+        })
+        .returning();
+      return redactForPersistence({
+        alertId: row!.alertId,
+        ownerId: row!.ownerId,
+        projectId: row!.projectId,
+        dedupKey: row!.dedupKey,
+        category: row!.category,
+        severity: row!.severity as PersistedWarRoomAlertRecord['severity'],
+        title: row!.title,
+        message: row!.message,
+        sourceType: row!.sourceType ?? null,
+        sourceId: row!.sourceId ?? null,
+        occurrenceCount: row!.occurrenceCount,
+        status: row!.status as PersistedWarRoomAlertRecord['status'],
+        acknowledgedBy: row!.acknowledgedBy ?? null,
+        acknowledgedAt: toIsoOrNull(row!.acknowledgedAt),
+        resolvedBy: row!.resolvedBy ?? null,
+        resolutionNote: row!.resolutionNote ?? null,
+        resolvedAt: toIsoOrNull(row!.resolvedAt),
+        firstSeenAt: toIso(row!.firstSeenAt),
+        lastSeenAt: toIso(row!.lastSeenAt),
+        metadata: (row!.metadataJson ?? {}) as Record<string, unknown>,
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert war room alert', error);
+    }
+  }
+
+  async listWarRoomAlerts(query?: {
+    ownerId?: string;
+    projectId?: string;
+    status?: string;
+    severity?: string;
+    limit?: number;
+  }): Promise<PersistedWarRoomAlertRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(warRoomAlerts.ownerId, query.ownerId));
+      if (query?.projectId) conditions.push(eq(warRoomAlerts.projectId, query.projectId));
+      if (query?.status) conditions.push(eq(warRoomAlerts.status, query.status));
+      if (query?.severity) conditions.push(eq(warRoomAlerts.severity, query.severity));
+      const baseQuery =
+        conditions.length > 0
+          ? this.db
+              .select()
+              .from(warRoomAlerts)
+              .where(and(...conditions))
+              .orderBy(desc(warRoomAlerts.lastSeenAt))
+          : this.db.select().from(warRoomAlerts).orderBy(desc(warRoomAlerts.lastSeenAt));
+      const rows =
+        query?.limit !== undefined
+          ? await baseQuery.limit(Math.max(1, Math.min(2000, Math.floor(query.limit))))
+          : await baseQuery;
+      return rows.map((row) =>
+        redactForPersistence({
+          alertId: row.alertId,
+          ownerId: row.ownerId,
+          projectId: row.projectId,
+          dedupKey: row.dedupKey,
+          category: row.category,
+          severity: row.severity as PersistedWarRoomAlertRecord['severity'],
+          title: row.title,
+          message: row.message,
+          sourceType: row.sourceType ?? null,
+          sourceId: row.sourceId ?? null,
+          occurrenceCount: row.occurrenceCount,
+          status: row.status as PersistedWarRoomAlertRecord['status'],
+          acknowledgedBy: row.acknowledgedBy ?? null,
+          acknowledgedAt: toIsoOrNull(row.acknowledgedAt),
+          resolvedBy: row.resolvedBy ?? null,
+          resolutionNote: row.resolutionNote ?? null,
+          resolvedAt: toIsoOrNull(row.resolvedAt),
+          firstSeenAt: toIso(row.firstSeenAt),
+          lastSeenAt: toIso(row.lastSeenAt),
+          metadata: (row.metadataJson ?? {}) as Record<string, unknown>,
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list war room alerts', error);
+    }
+  }
+
+  async deleteWarRoomAlert(ownerId: string, alertId: string): Promise<boolean> {
+    try {
+      const deleted = await this.db
+        .delete(warRoomAlerts)
+        .where(and(eq(warRoomAlerts.alertId, alertId), eq(warRoomAlerts.ownerId, ownerId)))
+        .returning({ alertId: warRoomAlerts.alertId });
+      return deleted.length > 0;
+    } catch (error) {
+      throw sanitizeDbError('delete war room alert', error);
+    }
+  }
+
+  async upsertWarRoomAlertRule(
+    rule: PersistedWarRoomAlertRuleRecord,
+  ): Promise<PersistedWarRoomAlertRuleRecord> {
+    try {
+      const clean = redactForPersistence(rule);
+      const now = new Date();
+      const [row] = await this.db
+        .insert(warRoomAlertRules)
+        .values({
+          ruleId: clean.ruleId,
+          ownerId: clean.ownerId,
+          projectId: clean.projectId,
+          category: clean.category,
+          enabled: clean.enabled,
+          severity: clean.severity,
+          threshold: clean.threshold,
+          updatedAt: toDate(clean.updatedAt) ?? now,
+        })
+        .onConflictDoUpdate({
+          target: warRoomAlertRules.ruleId,
+          set: {
+            enabled: clean.enabled,
+            severity: clean.severity,
+            threshold: clean.threshold,
+            updatedAt: toDate(clean.updatedAt) ?? now,
+          },
+        })
+        .returning();
+      return redactForPersistence({
+        ruleId: row!.ruleId,
+        ownerId: row!.ownerId,
+        projectId: row!.projectId,
+        category: row!.category,
+        enabled: row!.enabled,
+        severity: row!.severity as PersistedWarRoomAlertRuleRecord['severity'],
+        threshold: row!.threshold,
+        updatedAt: toIso(row!.updatedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert war room alert rule', error);
+    }
+  }
+
+  async listWarRoomAlertRules(query?: {
+    ownerId?: string;
+    projectId?: string;
+  }): Promise<PersistedWarRoomAlertRuleRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(warRoomAlertRules.ownerId, query.ownerId));
+      if (query?.projectId) conditions.push(eq(warRoomAlertRules.projectId, query.projectId));
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(warRoomAlertRules)
+              .where(and(...conditions))
+              .orderBy(asc(warRoomAlertRules.updatedAt))
+          : await this.db
+              .select()
+              .from(warRoomAlertRules)
+              .orderBy(asc(warRoomAlertRules.updatedAt));
+      return rows.map((row) =>
+        redactForPersistence({
+          ruleId: row.ruleId,
+          ownerId: row.ownerId,
+          projectId: row.projectId,
+          category: row.category,
+          enabled: row.enabled,
+          severity: row.severity as PersistedWarRoomAlertRuleRecord['severity'],
+          threshold: row.threshold,
+          updatedAt: toIso(row.updatedAt),
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list war room alert rules', error);
+    }
+  }
+
+  async recordPresenceHeartbeat(
+    heartbeat: PersistedPresenceHeartbeatRecord,
+  ): Promise<PersistedPresenceHeartbeatRecord> {
+    try {
+      const clean = redactForPersistence(heartbeat);
+      const now = new Date();
+      const [row] = await this.db
+        .insert(warRoomPresenceHeartbeats)
+        .values({
+          heartbeatId: clean.heartbeatId,
+          ownerId: clean.ownerId,
+          projectId: clean.projectId,
+          workerId: clean.workerId,
+          nodeType: clean.nodeType,
+          presenceState: clean.presenceState,
+          staleAfterMs: clean.staleAfterMs,
+          recordedAt: toDate(clean.recordedAt) ?? now,
+          metadataJson: clean.metadata,
+        })
+        .onConflictDoUpdate({
+          target: warRoomPresenceHeartbeats.heartbeatId,
+          set: {
+            presenceState: clean.presenceState,
+            staleAfterMs: clean.staleAfterMs,
+            recordedAt: toDate(clean.recordedAt) ?? now,
+            metadataJson: clean.metadata,
+          },
+        })
+        .returning();
+      return redactForPersistence({
+        heartbeatId: row!.heartbeatId,
+        ownerId: row!.ownerId,
+        projectId: row!.projectId,
+        workerId: row!.workerId,
+        nodeType: row!.nodeType,
+        presenceState: row!.presenceState,
+        staleAfterMs: row!.staleAfterMs,
+        recordedAt: toIso(row!.recordedAt),
+        metadata: (row!.metadataJson ?? {}) as Record<string, unknown>,
+      });
+    } catch (error) {
+      throw sanitizeDbError('record presence heartbeat', error);
+    }
+  }
+
+  async listPresenceHeartbeats(query?: {
+    ownerId?: string;
+    projectId?: string;
+    workerId?: string;
+    limit?: number;
+  }): Promise<PersistedPresenceHeartbeatRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(warRoomPresenceHeartbeats.ownerId, query.ownerId));
+      if (query?.projectId) {
+        conditions.push(eq(warRoomPresenceHeartbeats.projectId, query.projectId));
+      }
+      if (query?.workerId) {
+        conditions.push(eq(warRoomPresenceHeartbeats.workerId, query.workerId));
+      }
+      const baseQuery =
+        conditions.length > 0
+          ? this.db
+              .select()
+              .from(warRoomPresenceHeartbeats)
+              .where(and(...conditions))
+              .orderBy(desc(warRoomPresenceHeartbeats.recordedAt))
+          : this.db
+              .select()
+              .from(warRoomPresenceHeartbeats)
+              .orderBy(desc(warRoomPresenceHeartbeats.recordedAt));
+      const rows =
+        query?.limit !== undefined
+          ? await baseQuery.limit(Math.max(1, Math.min(2000, Math.floor(query.limit))))
+          : await baseQuery;
+      return rows.map((row) =>
+        redactForPersistence({
+          heartbeatId: row.heartbeatId,
+          ownerId: row.ownerId,
+          projectId: row.projectId,
+          workerId: row.workerId,
+          nodeType: row.nodeType,
+          presenceState: row.presenceState,
+          staleAfterMs: row.staleAfterMs,
+          recordedAt: toIso(row.recordedAt),
+          metadata: (row.metadataJson ?? {}) as Record<string, unknown>,
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list presence heartbeats', error);
     }
   }
 

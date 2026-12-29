@@ -49,7 +49,9 @@ export class DurableJobWorker {
   private started = false;
   private shuttingDown = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private maintenanceTimer: ReturnType<typeof setInterval> | null = null;
   private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly trackedOwners = new Map<string, string | null>(); // ownerId -> latest projectId
   private tickRunning = false;
   private seq = 0;
 
@@ -150,9 +152,94 @@ export class DurableJobWorker {
       this.pollTimer.unref();
     }
 
+    const maintenanceIntervalMs = Math.max(15_000, this.leaseDurationMs);
+    this.maintenanceTimer = setInterval(() => {
+      void this.runMaintenance();
+    }, maintenanceIntervalMs);
+    if (typeof this.maintenanceTimer.unref === 'function') {
+      this.maintenanceTimer.unref();
+    }
+
     // Immediately try claiming any recovered or queued work
     void this.tick();
     return recovered;
+  }
+
+  /**
+   * Reconciles expired jobs/leases, emits lease-expiry alerts, and records
+   * presence heartbeats for active owners when Workforce V2 flags are enabled.
+   * Exposed publicly so tests can invoke deterministic maintenance cycles.
+   */
+  async runMaintenance(nowIso = this.nowIsoFn()): Promise<{
+    recoveredJobs: { requeued: number; deadLettered: number };
+    expiredLeases: number;
+  }> {
+    const recoveredJobs = await this.orchestrator.store
+      .recoverExpiredJobs(nowIso)
+      .catch(() => ({ requeued: 0, deadLettered: 0 }));
+
+    let expiredLeases = 0;
+    const flags = this.orchestrator.getWorkforceFlags();
+    if (flags.effective.workforce_v2_enabled) {
+      const nowMs = Date.parse(nowIso) || Date.now();
+      for (const [ownerId, projectId] of this.trackedOwners.entries()) {
+        if (projectId) {
+          this.seq += 1;
+          await this.orchestrator.store
+            .recordPresenceHeartbeat({
+              heartbeatId: `hb_w_${Date.now()}_${this.seq}`,
+              ownerId,
+              projectId,
+              workerId: this.workerId,
+              nodeType: 'worker',
+              presenceState: this.inFlight.size > 0 ? 'busy' : 'idle',
+              staleAfterMs: this.leaseDurationMs * 2,
+              recordedAt: nowIso,
+              metadata: { activeJobs: this.inFlight.size },
+            })
+            .catch(() => {});
+        }
+        if (flags.effective.isolated_workspaces_enabled) {
+          const expired = this.orchestrator.leases.reconcileExpiredLeases(ownerId, nowMs);
+          expiredLeases += expired.length;
+          for (const lease of expired) {
+            this.orchestrator.alerts.recordAlert({
+              ownerId,
+              projectId: lease.projectId,
+              dedupKey: `lease-expired:${lease.leaseId}`,
+              category: 'lease_expiry',
+              severity: 'warning',
+              title: `Lease expired: ${lease.resourcePath}`,
+              message: `Worker "${lease.workerId}" lease on "${lease.resourcePath}" expired (fencingToken=${lease.fencingToken}).`,
+              sourceType: 'lease',
+              sourceId: lease.leaseId,
+              metadata: { taskId: lease.taskId, fencingToken: lease.fencingToken },
+              nowIso,
+            });
+            await this.orchestrator.liveStream
+              .publishAndBroadcast({
+                ownerId,
+                projectId: lease.projectId,
+                runId: null,
+                eventType: 'LEASE_EXPIRED',
+                payload: {
+                  leaseId: lease.leaseId,
+                  workerId: lease.workerId,
+                  taskId: lease.taskId,
+                  resourcePath: lease.resourcePath,
+                  fencingToken: lease.fencingToken,
+                },
+                idempotencyKey: `lease-expired:${lease.leaseId}`,
+                nowIso,
+              })
+              .catch(() => {});
+          }
+        }
+      }
+      await this.orchestrator.flushWorkforceState();
+    }
+
+    return { recoveredJobs, expiredLeases };
   }
 
   async stop(): Promise<void> {
@@ -161,6 +248,10 @@ export class DurableJobWorker {
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
+    }
+    if (this.maintenanceTimer) {
+      clearInterval(this.maintenanceTimer);
+      this.maintenanceTimer = null;
     }
 
     const active = Array.from(this.inFlight.entries());
@@ -190,6 +281,7 @@ export class DurableJobWorker {
       );
     }
 
+    await this.orchestrator.flushWorkforceState().catch(() => {});
     this.started = false;
   }
 
@@ -236,6 +328,9 @@ export class DurableJobWorker {
 
   private async runClaimedJob(job: AgentJobRecord): Promise<void> {
     const startNow = this.nowIsoFn();
+    const runMeta = await this.orchestrator.store.getRun(job.runId, job.ownerId).catch(() => null);
+    const projectId = runMeta?.projectId ?? this.trackedOwners.get(job.ownerId) ?? null;
+    this.trackedOwners.set(job.ownerId, projectId);
     if (job.cancelRequested) {
       await this.orchestrator.store.completeJobAtomic({
         jobId: job.id,
@@ -412,12 +507,44 @@ export class DurableJobWorker {
       return;
     }
 
+    const safeError = String(redactForPersistence(classified.sanitizedMessage)).slice(0, 420);
     await this.orchestrator.store.completeJobAtomic({
       jobId: job.id,
       workerId: this.workerId,
       status: 'dead_letter',
       nowIso,
-      lastError: String(redactForPersistence(classified.sanitizedMessage)).slice(0, 420),
+      lastError: safeError,
     });
+    if (this.orchestrator.getWorkforceFlags().effective.workforce_v2_enabled) {
+      const runMeta = await this.orchestrator.store.getRun(job.runId, job.ownerId).catch(() => null);
+      const projectId = runMeta?.projectId ?? this.trackedOwners.get(job.ownerId) ?? null;
+      if (projectId) {
+        this.orchestrator.alerts.recordAlert({
+          ownerId: job.ownerId,
+          projectId,
+          dedupKey: `job-dead-letter:${job.id}`,
+          category: 'worker_crash',
+          severity: 'critical',
+          title: `Worker job dead-lettered`,
+          message: `Job "${job.id}" for run "${job.runId}" exhausted retries: ${safeError}`,
+          sourceType: 'job',
+          sourceId: job.id,
+          metadata: { runId: job.runId, attemptCount: job.attemptCount },
+          nowIso,
+        });
+      }
+      await this.orchestrator.liveStream
+        .publishAndBroadcast({
+          ownerId: job.ownerId,
+          projectId,
+          runId: job.runId,
+          eventType: 'JOB_DEAD_LETTERED',
+          payload: { jobId: job.id, attemptCount: job.attemptCount, error: safeError },
+          idempotencyKey: `dead-letter:${job.id}`,
+          nowIso,
+        })
+        .catch(() => {});
+      await this.orchestrator.flushWorkforceState().catch(() => {});
+    }
   }
 }

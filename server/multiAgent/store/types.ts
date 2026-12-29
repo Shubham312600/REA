@@ -29,7 +29,307 @@ import type {
 import type {
   SpecialistDepartmentId,
   SpecialistRoleId,
-} from '../../../src/features/ai/multiAgent/workforceContracts.ts';
+  WorkforceTaskNode,
+} from '../../../src/features/ai/multiAgent/index.ts';
+
+export interface PersistedRepoIndexStats {
+  totalInputFiles: number;
+  indexedFiles: number;
+  unchangedFiles: number;
+  reparsedFiles: number;
+  removedFiles: number;
+  skippedIgnored: number;
+  skippedOversized: number;
+  skippedBinary: number;
+  unsupportedFiles: number;
+  partialFiles: number;
+  totalSymbols: number;
+  durationMs: number;
+}
+
+export interface PersistedRepositoryIndexRecord {
+  indexId: string;
+  ownerId: string;
+  repoKey: string;
+  projectId: string | null;
+  baseRevision: string;
+  indexRevision: number;
+  status: 'ready' | 'stale' | 'partial';
+  fileHashes: Record<string, string>;
+  stats: PersistedRepoIndexStats;
+  disclosures: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersistedRepoSymbolRecord {
+  id: string;
+  indexId: string;
+  ownerId: string;
+  filePath: string;
+  contentHash: string;
+  language: string;
+  symbolName: string;
+  symbolKind: string;
+  lineNumber: number;
+  signature: string;
+  imports: string[];
+  parseStatus: string;
+  createdAt: string;
+}
+
+export interface PersistedTaskSwarmRecord {
+  swarmId: string;
+  ownerId: string;
+  runId: string;
+  parentTaskId: string;
+  coordinatorWorkerId: string | null;
+  purpose: string;
+  status: string;
+  maxWorkers: number;
+  requestedRoleIds: SpecialistRoleId[];
+  memberWorkerIds: string[];
+  memberHistory: Array<{
+    workerId: string;
+    roleId: SpecialistRoleId;
+    joinedAt: string;
+    releasedAt: string | null;
+  }>;
+  budget: Record<string, unknown>;
+  deadlineAt: string;
+  dissolvedAt: string | null;
+  finalSummary: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersistedBlackboardEntryRecord {
+  entryId: string;
+  ownerId: string;
+  projectId: string;
+  runId: string | null;
+  swarmId: string | null;
+  entryType: string;
+  key: string;
+  value: Record<string, unknown>;
+  sourceEvidenceIds: string[];
+  confidence: string;
+  status: string;
+  authorWorkerId: string | null;
+  baseRevision: string | null;
+  disputedByEntryIds: string[];
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersistedOutboxEventRecord {
+  eventId: string;
+  seq: number;
+  cursor: string;
+  schemaVersion: number;
+  ownerId: string;
+  projectId: string | null;
+  runId: string | null;
+  taskId: string | null;
+  eventType: string;
+  payload: Record<string, unknown>;
+  correlationId: string | null;
+  idempotencyKey: string | null;
+  deliveryStatus: 'pending' | 'published' | 'retrying' | 'dead_letter';
+  attempts: number;
+  maxAttempts: number;
+  nextAttemptAt: string;
+  lastError: string | null;
+  createdAt: string;
+  publishedAt: string | null;
+}
+
+export interface PersistedMessageReceiptRecord {
+  receiptId: string;
+  messageId: string;
+  ownerId: string;
+  recipientId: string;
+  deliveryStatus: 'pending' | 'delivered' | 'failed';
+  processingStatus: 'pending' | 'processed' | 'failed';
+  idempotencyKey: string | null;
+  deliveredAt: string | null;
+  processedAt: string | null;
+  lastError: string | null;
+  updatedAt: string;
+}
+
+export interface PersistedDependencySubscriptionRecord {
+  subscriptionId: string;
+  ownerId: string;
+  projectId: string;
+  subscriberWorkerId: string;
+  roleId: SpecialistRoleId | null;
+  taskId: string | null;
+  targetPath: string | null;
+  targetSymbol: string | null;
+  targetContract: string | null;
+  createdAt: string;
+}
+
+export interface PersistedLayeredMemoryRecord {
+  memoryId: string;
+  ownerId: string;
+  projectId: string;
+  memoryClass: 'project' | 'technical' | 'task' | 'failure' | 'operational';
+  key: string;
+  title: string;
+  content: string;
+  structuredData: Record<string, unknown>;
+  contentHash: string;
+  sourceEvidenceIds: string[];
+  linkedPaths: string[];
+  authorId: string;
+  validatorId: string | null;
+  repoRevision: string | null;
+  contractVersion: string | null;
+  confidence: 'LOW' | 'MEDIUM' | 'HIGH';
+  verificationStatus: 'proposed' | 'confirmed' | 'disputed' | 'stale' | 'archived';
+  sensitivity: 'internal' | 'restricted' | 'public_summary';
+  revalidationTrigger: string | null;
+  supersedesId: string | null;
+  supersededById: string | null;
+  lastValidatedAt: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersistedWorkforceMissionRecord {
+  missionId: string;
+  ownerId: string;
+  projectId: string;
+  runId: string | null;
+  goal: string;
+  stage: string;
+  status: string;
+  autonomyLevel: number;
+  stageHistory: Array<Record<string, unknown>>;
+  gateStatus: Record<string, unknown>;
+  budget: Record<string, unknown>;
+  successCriteria: string[];
+  nonGoals: string[];
+  targetRevision: string | null;
+  stopConditions: string[];
+  planVersion: number;
+  completedMilestones: string[];
+  lastCheckpointId: string | null;
+  completionReport: Record<string, unknown> | null;
+  pausedReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface PersistedWorkerWorkspaceRecord {
+  workspaceId: string;
+  ownerId: string;
+  projectId: string;
+  runId: string | null;
+  taskId: string | null;
+  workerId: string;
+  isolationMode: 'patch_overlay' | 'git_worktree';
+  baseRevision: string;
+  status: 'active' | 'preserved' | 'committed' | 'archived';
+  stagedFiles: Record<string, string>;
+  preservedNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+  closedAt: string | null;
+}
+
+export interface PersistedWorkerFileLeaseRecord {
+  leaseId: string;
+  ownerId: string;
+  projectId: string;
+  taskId: string;
+  workerId: string;
+  resourceType: 'file' | 'symbol' | 'module';
+  resourcePath: string;
+  symbolName: string | null;
+  baseRevision: string;
+  fencingToken: number;
+  status: 'active' | 'expired' | 'released';
+  acquiredAt: string;
+  heartbeatAt: string;
+  expiresAt: string;
+  releasedAt: string | null;
+}
+
+export interface PersistedEditTransactionRecord {
+  txId: string;
+  ownerId: string;
+  projectId: string;
+  runId: string | null;
+  taskId: string;
+  workerId: string;
+  workspaceId: string;
+  parentTxId: string | null;
+  changesetId: string | null;
+  baseRevision: string;
+  committedRevision: string | null;
+  fencingToken: number;
+  status: 'staged' | 'conflict' | 'committed' | 'rolled_back' | 'rejected';
+  targetPaths: string[];
+  mergedFiles: Record<string, string>;
+  rollbackSnapshot: Record<string, string | null>;
+  conflicts: Array<{ path: string; hunks: Array<Record<string, unknown>> }>;
+  conflictSummary: string | null;
+  createdAt: string;
+  updatedAt: string;
+  committedAt: string | null;
+}
+
+export interface PersistedWarRoomAlertRecord {
+  alertId: string;
+  ownerId: string;
+  projectId: string;
+  dedupKey: string;
+  category: string;
+  severity: 'info' | 'warning' | 'error' | 'critical';
+  title: string;
+  message: string;
+  sourceType: string | null;
+  sourceId: string | null;
+  occurrenceCount: number;
+  status: 'open' | 'acknowledged' | 'resolved';
+  acknowledgedBy: string | null;
+  acknowledgedAt: string | null;
+  resolvedBy: string | null;
+  resolutionNote: string | null;
+  resolvedAt: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface PersistedWarRoomAlertRuleRecord {
+  ruleId: string;
+  ownerId: string;
+  projectId: string;
+  category: string;
+  enabled: boolean;
+  severity: 'info' | 'warning' | 'error' | 'critical';
+  threshold: number;
+  updatedAt: string;
+}
+
+export interface PersistedPresenceHeartbeatRecord {
+  heartbeatId: string;
+  ownerId: string;
+  projectId: string;
+  workerId: string;
+  nodeType: string;
+  presenceState: string;
+  staleAfterMs: number;
+  recordedAt: string;
+  metadata: Record<string, unknown>;
+}
 
 export interface MultiAgentStoreInfo {
   mode: 'memory' | 'postgres';
@@ -314,6 +614,151 @@ export interface MultiAgentStore {
     workerId?: string;
     limit?: number;
   }): Promise<WorkforceEventRecord[]>;
+
+  // Repository Intelligence Index & Symbols (migration 011)
+  upsertRepositoryIndex(index: PersistedRepositoryIndexRecord): Promise<PersistedRepositoryIndexRecord>;
+  getRepositoryIndex(ownerId: string, repoKey: string): Promise<PersistedRepositoryIndexRecord | null>;
+  listRepositoryIndexes(ownerId?: string): Promise<PersistedRepositoryIndexRecord[]>;
+  replaceRepositorySymbols(
+    indexId: string,
+    ownerId: string,
+    symbols: readonly PersistedRepoSymbolRecord[],
+  ): Promise<void>;
+  listRepositorySymbols(query: {
+    indexId: string;
+    ownerId: string;
+    filePath?: string;
+    language?: string;
+    limit?: number;
+  }): Promise<PersistedRepoSymbolRecord[]>;
+
+  // Hierarchical Workforce Tasks, Swarms & Blackboard (migration 012)
+  upsertWorkforceTask(task: WorkforceTaskNode): Promise<WorkforceTaskNode>;
+  listWorkforceTasks(query?: {
+    ownerId?: string;
+    runId?: string;
+    status?: string;
+  }): Promise<WorkforceTaskNode[]>;
+  deleteWorkforceTask(ownerId: string, taskId: string): Promise<boolean>;
+
+  upsertTaskSwarm(swarm: PersistedTaskSwarmRecord): Promise<PersistedTaskSwarmRecord>;
+  listTaskSwarms(query?: {
+    ownerId?: string;
+    runId?: string;
+    status?: string;
+  }): Promise<PersistedTaskSwarmRecord[]>;
+
+  upsertBlackboardEntry(entry: PersistedBlackboardEntryRecord): Promise<PersistedBlackboardEntryRecord>;
+  listBlackboardEntries(query?: {
+    ownerId?: string;
+    projectId?: string;
+    entryType?: string;
+    status?: string;
+    swarmId?: string;
+  }): Promise<PersistedBlackboardEntryRecord[]>;
+
+  // Transactional Outbox, Message Receipts & Dependency Subscriptions (migration 013)
+  upsertWorkforceOutboxEvent(event: PersistedOutboxEventRecord): Promise<PersistedOutboxEventRecord>;
+  listWorkforceOutboxEvents(query?: {
+    ownerId?: string;
+    projectId?: string;
+    runId?: string;
+    deliveryStatus?: string;
+    limit?: number;
+  }): Promise<PersistedOutboxEventRecord[]>;
+
+  upsertWorkforceMessageReceipt(receipt: PersistedMessageReceiptRecord): Promise<PersistedMessageReceiptRecord>;
+  listWorkforceMessageReceipts(query?: {
+    ownerId?: string;
+    messageId?: string;
+    recipientId?: string;
+  }): Promise<PersistedMessageReceiptRecord[]>;
+
+  upsertDependencySubscription(
+    subscription: PersistedDependencySubscriptionRecord,
+  ): Promise<PersistedDependencySubscriptionRecord>;
+  listDependencySubscriptions(query?: {
+    ownerId?: string;
+    projectId?: string;
+    subscriberWorkerId?: string;
+  }): Promise<PersistedDependencySubscriptionRecord[]>;
+  deleteDependencySubscription(ownerId: string, subscriptionId: string): Promise<boolean>;
+
+  // Layered Project Memory & Project Missions (migration 014)
+  upsertLayeredMemory(record: PersistedLayeredMemoryRecord): Promise<PersistedLayeredMemoryRecord>;
+  listLayeredMemories(query?: {
+    ownerId?: string;
+    projectId?: string;
+    memoryClass?: string;
+    verificationStatus?: string;
+  }): Promise<PersistedLayeredMemoryRecord[]>;
+  deleteLayeredMemoriesForProject(ownerId: string, projectId: string): Promise<number>;
+
+  upsertWorkforceMission(
+    mission: PersistedWorkforceMissionRecord,
+  ): Promise<PersistedWorkforceMissionRecord>;
+  listWorkforceMissions(query?: {
+    ownerId?: string;
+    projectId?: string;
+    status?: string;
+  }): Promise<PersistedWorkforceMissionRecord[]>;
+
+  // Isolated Workspaces, File/Symbol Leases & Edit Transactions (migration 015)
+  upsertWorkerWorkspace(
+    workspace: PersistedWorkerWorkspaceRecord,
+  ): Promise<PersistedWorkerWorkspaceRecord>;
+  listWorkerWorkspaces(query?: {
+    ownerId?: string;
+    projectId?: string;
+    workerId?: string;
+    status?: string;
+  }): Promise<PersistedWorkerWorkspaceRecord[]>;
+
+  upsertWorkerFileLease(
+    lease: PersistedWorkerFileLeaseRecord,
+  ): Promise<PersistedWorkerFileLeaseRecord>;
+  listWorkerFileLeases(query?: {
+    ownerId?: string;
+    projectId?: string;
+    workerId?: string;
+    status?: string;
+  }): Promise<PersistedWorkerFileLeaseRecord[]>;
+
+  upsertEditTransaction(tx: PersistedEditTransactionRecord): Promise<PersistedEditTransactionRecord>;
+  listEditTransactions(query?: {
+    ownerId?: string;
+    projectId?: string;
+    status?: string;
+  }): Promise<PersistedEditTransactionRecord[]>;
+
+  // War Room Alerts, Rules & Presence Heartbeats (migration 016)
+  upsertWarRoomAlert(alert: PersistedWarRoomAlertRecord): Promise<PersistedWarRoomAlertRecord>;
+  listWarRoomAlerts(query?: {
+    ownerId?: string;
+    projectId?: string;
+    status?: string;
+    severity?: string;
+    limit?: number;
+  }): Promise<PersistedWarRoomAlertRecord[]>;
+  deleteWarRoomAlert(ownerId: string, alertId: string): Promise<boolean>;
+
+  upsertWarRoomAlertRule(
+    rule: PersistedWarRoomAlertRuleRecord,
+  ): Promise<PersistedWarRoomAlertRuleRecord>;
+  listWarRoomAlertRules(query?: {
+    ownerId?: string;
+    projectId?: string;
+  }): Promise<PersistedWarRoomAlertRuleRecord[]>;
+
+  recordPresenceHeartbeat(
+    heartbeat: PersistedPresenceHeartbeatRecord,
+  ): Promise<PersistedPresenceHeartbeatRecord>;
+  listPresenceHeartbeats(query?: {
+    ownerId?: string;
+    projectId?: string;
+    workerId?: string;
+    limit?: number;
+  }): Promise<PersistedPresenceHeartbeatRecord[]>;
 
   // Retention
   pruneExpired(opts?: {

@@ -1,4 +1,8 @@
-import { CORE_AGENT_IDS } from '../../src/features/ai/multiAgent/index.ts';
+import {
+  CORE_AGENT_IDS,
+  compareEventCursors,
+  decodeEventCursor,
+} from '../../src/features/ai/multiAgent/index.ts';
 import type { AlertAggregator, WarRoomAlertRecord, WarRoomAlertSummary } from './alertAggregator.ts';
 import type { BlackboardService } from './blackboardService.ts';
 import type { BuildFailureInvestigator } from './buildFailureInvestigator.ts';
@@ -260,6 +264,7 @@ export class WarRoomService {
     nextCursor: string | null;
     hasMore: boolean;
     historyGap: boolean;
+    earliestRetainedCursor: string | null;
   } {
     const page = this.deps.outbox.listAfterCursor({
       ownerId: input.ownerId,
@@ -268,21 +273,28 @@ export class WarRoomService {
       limit: input.limit ?? 50,
     });
 
-    // Detect if a caller passed an older cursor whose earlier sequence is no longer retained
+    const earliest = this.deps.outbox.listAfterCursor({
+      ownerId: input.ownerId,
+      projectId: input.projectId,
+      afterCursor: null,
+      limit: 1,
+    }).events[0];
+    const earliestRetainedCursor = earliest?.cursor ?? null;
+
+    // Detect if a caller passed a cursor strictly older than the earliest retained event
+    // (or unparseable) so clients never see a false gap when already caught up at head.
     let historyGap = false;
     if (input.afterCursor) {
-      const earliest = this.deps.outbox.listAfterCursor({
-        ownerId: input.ownerId,
-        projectId: input.projectId,
-        afterCursor: null,
-        limit: 1,
-      }).events[0];
-      if (earliest && page.events.length === 0 && earliest.cursor !== input.afterCursor) {
+      const parsedAfter = decodeEventCursor(input.afterCursor);
+      const parsedEarliest = earliest ? decodeEventCursor(earliest.cursor) : null;
+      if (!parsedAfter) {
+        historyGap = earliest !== undefined;
+      } else if (parsedEarliest && compareEventCursors(parsedAfter, parsedEarliest) < 0) {
         historyGap = true;
       }
     }
 
-    return { ...page, historyGap };
+    return { ...page, historyGap, earliestRetainedCursor };
   }
 
   async getProjectSnapshot(input: {

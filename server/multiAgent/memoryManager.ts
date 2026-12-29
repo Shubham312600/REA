@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { redactForPersistence } from './store/redact.ts';
+import type { MultiAgentStore } from './store/types.ts';
 import { normalizeScopePath } from './taskAwarenessService.ts';
 
 export const LAYERED_MEMORY_CLASSES = [
@@ -104,6 +105,41 @@ function cloneMemory(m: LayeredMemoryRecord): LayeredMemoryRecord {
 export class LayeredMemoryManager {
   private seq = 0;
   private readonly recordsById = new Map<string, LayeredMemoryRecord>();
+  private readonly pendingWrites = new Set<Promise<unknown>>();
+
+  constructor(private readonly store?: MultiAgentStore) {}
+
+  private trackWrite(promise: Promise<unknown>): void {
+    this.pendingWrites.add(promise);
+    void promise.finally(() => {
+      this.pendingWrites.delete(promise);
+    });
+  }
+
+  private persistRecord(record: LayeredMemoryRecord): void {
+    if (!this.store) return;
+    this.trackWrite(this.store.upsertLayeredMemory(cloneMemory(record)));
+  }
+
+  async flushPendingWrites(): Promise<void> {
+    while (this.pendingWrites.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingWrites));
+    }
+  }
+
+  async hydrateFromStore(ownerId?: string): Promise<number> {
+    if (!this.store) return 0;
+    const rows = await this.store.listLayeredMemories(ownerId ? { ownerId } : undefined);
+    for (const row of rows) {
+      this.recordsById.set(row.memoryId, {
+        ...row,
+        structuredData: { ...row.structuredData },
+        sourceEvidenceIds: [...row.sourceEvidenceIds],
+        linkedPaths: [...row.linkedPaths],
+      });
+    }
+    return rows.length;
+  }
 
   private nextId(): string {
     this.seq += 1;
@@ -183,6 +219,7 @@ export class LayeredMemoryManager {
           new Set([...duplicate.sourceEvidenceIds, ...sourceEvidenceIds]),
         ).slice(0, 30);
       }
+      this.persistRecord(duplicate);
       return {
         ok: true,
         result: {
@@ -220,6 +257,7 @@ export class LayeredMemoryManager {
         existing.verificationStatus = 'disputed';
         existing.updatedAt = nowIso;
         disputedMemoryIds.push(existing.memoryId);
+        this.persistRecord(existing);
       }
     }
 
@@ -257,10 +295,12 @@ export class LayeredMemoryManager {
         prior.supersededById = record.memoryId;
         prior.verificationStatus = 'archived';
         prior.updatedAt = nowIso;
+        this.persistRecord(prior);
       }
     }
 
     this.recordsById.set(record.memoryId, record);
+    this.persistRecord(record);
 
     return {
       ok: true,
@@ -316,6 +356,7 @@ export class LayeredMemoryManager {
     rec.confidence = 'HIGH';
     rec.lastValidatedAt = nowIso;
     rec.updatedAt = nowIso;
+    this.persistRecord(rec);
 
     const archivedConflictIds: string[] = [];
     if (input.supersedeDisputed !== false) {
@@ -332,6 +373,7 @@ export class LayeredMemoryManager {
           other.supersededById = rec.memoryId;
           other.updatedAt = nowIso;
           archivedConflictIds.push(other.memoryId);
+          this.persistRecord(other);
         }
       }
     }
@@ -370,6 +412,7 @@ export class LayeredMemoryManager {
           (pathMatch ? 'Linked source path changed.' : `Repository moved to revision ${newRev}.`);
         rec.updatedAt = nowIso;
         invalidatedIds.push(rec.memoryId);
+        this.persistRecord(rec);
       }
     }
 
@@ -496,6 +539,7 @@ export class LayeredMemoryManager {
         rec.verificationStatus = 'archived';
         rec.updatedAt = nowIso;
         archivedExpired += 1;
+        this.persistRecord(rec);
         continue;
       }
 
@@ -503,6 +547,7 @@ export class LayeredMemoryManager {
         rec.verificationStatus = 'archived';
         rec.updatedAt = nowIso;
         deduplicated += 1;
+        this.persistRecord(rec);
         continue;
       }
       seenHashes.add(rec.contentHash);
@@ -512,6 +557,7 @@ export class LayeredMemoryManager {
         rec.verificationStatus = 'archived';
         rec.updatedAt = nowIso;
         archivedRetention += 1;
+        this.persistRecord(rec);
         continue;
       }
 
@@ -528,6 +574,9 @@ export class LayeredMemoryManager {
         this.recordsById.delete(id);
         deleted += 1;
       }
+    }
+    if (this.store) {
+      this.trackWrite(this.store.deleteLayeredMemoriesForProject(ownerId, projectId));
     }
     return deleted;
   }

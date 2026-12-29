@@ -4,12 +4,14 @@ import {
   type ReleaseReadinessCheck,
 } from './releaseReadinessEvaluator.ts';
 import { redactForPersistence } from './store/redact.ts';
+import type { MultiAgentStore, PersistedWorkforceMissionRecord } from './store/types.ts';
 import {
   MISSION_STAGE_TRANSITIONS,
   type MissionBudget,
   type MissionCompletionReport,
   type MissionRecord,
   type MissionStage,
+  type MissionStatus,
 } from './missionTypes.ts';
 
 const MAX_MISSIONS_PER_OWNER = 100;
@@ -49,8 +51,129 @@ function cloneMission(m: MissionRecord): MissionRecord {
 export class MissionController {
   private seq = 0;
   private readonly missions = new Map<string, MissionRecord>();
+  private readonly pendingWrites = new Set<Promise<unknown>>();
 
-  constructor(private readonly liveStream?: LiveEventStream) {}
+  constructor(
+    private readonly liveStream?: LiveEventStream,
+    private readonly store?: MultiAgentStore,
+  ) {}
+
+  private trackWrite(promise: Promise<unknown>): void {
+    this.pendingWrites.add(promise);
+    void promise.finally(() => {
+      this.pendingWrites.delete(promise);
+    });
+  }
+
+  private persistMission(mission: MissionRecord): void {
+    if (!this.store) return;
+    const payload: PersistedWorkforceMissionRecord = {
+      missionId: mission.missionId,
+      ownerId: mission.ownerId,
+      projectId: mission.projectId,
+      runId: mission.runId,
+      goal: mission.goal,
+      stage: mission.stage,
+      status: mission.status,
+      autonomyLevel: mission.autonomyLevel,
+      stageHistory: mission.stageHistory.map((h) => ({ ...h })),
+      gateStatus: {
+        ...mission.gateStatus,
+        verificationEvidenceIds: [...mission.gateStatus.verificationEvidenceIds],
+      },
+      budget: { ...mission.budget },
+      successCriteria: [...mission.successCriteria],
+      nonGoals: [...mission.nonGoals],
+      targetRevision: mission.targetRevision,
+      stopConditions: [...mission.stopConditions],
+      planVersion: mission.planVersion,
+      completedMilestones: [...mission.completedMilestones],
+      lastCheckpointId: mission.lastCheckpointId,
+      completionReport: mission.completionReport
+        ? ({
+            ...mission.completionReport,
+            successCriteria: [...mission.completionReport.successCriteria],
+            completedMilestones: [...mission.completionReport.completedMilestones],
+            incompleteMilestones: [...mission.completionReport.incompleteMilestones],
+            verificationEvidenceIds: [...mission.completionReport.verificationEvidenceIds],
+            limitations: [...mission.completionReport.limitations],
+            unresolvedRisks: [...mission.completionReport.unresolvedRisks],
+          } as unknown as Record<string, unknown>)
+        : null,
+      pausedReason: mission.pausedReason,
+      createdAt: mission.createdAt,
+      updatedAt: mission.updatedAt,
+      completedAt: mission.completedAt,
+    };
+    this.trackWrite(this.store.upsertWorkforceMission(payload));
+  }
+
+  async flushPendingWrites(): Promise<void> {
+    while (this.pendingWrites.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingWrites));
+    }
+  }
+
+  async hydrateFromStore(ownerId?: string): Promise<number> {
+    if (!this.store) return 0;
+    const rows = await this.store.listWorkforceMissions(ownerId ? { ownerId } : undefined);
+    for (const row of rows) {
+      const gate = row.gateStatus ?? {};
+      const budget = row.budget ?? {};
+      const record: MissionRecord = {
+        missionId: row.missionId,
+        ownerId: row.ownerId,
+        projectId: row.projectId,
+        runId: row.runId ?? null,
+        goal: row.goal,
+        successCriteria: [...row.successCriteria],
+        nonGoals: [...row.nonGoals],
+        targetRevision: row.targetRevision ?? null,
+        stopConditions: [...row.stopConditions],
+        stage: row.stage as MissionStage,
+        status: row.status as MissionStatus,
+        autonomyLevel: row.autonomyLevel,
+        planVersion: row.planVersion,
+        completedMilestones: [...row.completedMilestones],
+        budget: {
+          maxSteps: typeof budget.maxSteps === 'number' ? budget.maxSteps : 40,
+          maxToolCalls: typeof budget.maxToolCalls === 'number' ? budget.maxToolCalls : 60,
+          maxTokens: typeof budget.maxTokens === 'number' ? budget.maxTokens : 200_000,
+          maxDurationMs:
+            budget.maxDurationMs === null || typeof budget.maxDurationMs === 'number'
+              ? (budget.maxDurationMs as number | null)
+              : null,
+        },
+        gateStatus: {
+          approvedByHuman: Boolean(gate.approvedByHuman),
+          approvedBy: typeof gate.approvedBy === 'string' ? gate.approvedBy : null,
+          approvedAt: typeof gate.approvedAt === 'string' ? gate.approvedAt : null,
+          verificationPassed: Boolean(gate.verificationPassed),
+          verificationEvidenceIds: Array.isArray(gate.verificationEvidenceIds)
+            ? gate.verificationEvidenceIds.map((v) => String(v))
+            : [],
+          requiresReapproval: Boolean(gate.requiresReapproval),
+        },
+        stageHistory: row.stageHistory.map((h) => ({
+          from: (h.from ?? null) as MissionStage | null,
+          to: h.to as MissionStage,
+          actorId: String(h.actorId ?? ''),
+          reason: String(h.reason ?? ''),
+          timestamp: String(h.timestamp ?? row.createdAt),
+        })),
+        pausedReason: row.pausedReason ?? null,
+        lastCheckpointId: row.lastCheckpointId ?? null,
+        completionReport: row.completionReport
+          ? (row.completionReport as unknown as MissionCompletionReport)
+          : null,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        completedAt: row.completedAt ?? null,
+      };
+      this.missions.set(record.missionId, record);
+    }
+    return rows.length;
+  }
 
   private nextId(prefix = 'msn'): string {
     this.seq += 1;
@@ -163,6 +286,7 @@ export class MissionController {
     };
 
     this.missions.set(record.missionId, record);
+    this.persistMission(record);
     await this.emit(record, 'MISSION_CREATED', { goal: record.goal.slice(0, 200) }, nowIso);
     return { ok: true, mission: cloneMission(record) };
   }
@@ -204,6 +328,7 @@ export class MissionController {
     m.gateStatus.requiresReapproval = false;
     if (m.status === 'awaiting_approval') m.status = 'active';
     m.updatedAt = nowIso;
+    this.persistMission(m);
     await this.emit(m, 'MISSION_APPROVED', { approvedBy: m.gateStatus.approvedBy }, nowIso);
     return { ok: true, mission: cloneMission(m) };
   }
@@ -246,6 +371,7 @@ export class MissionController {
     ) {
       if (!m.gateStatus.approvedByHuman || m.gateStatus.requiresReapproval) {
         m.status = 'awaiting_approval';
+        this.persistMission(m);
         return {
           ok: false,
           code: 'APPROVAL_REQUIRED',
@@ -283,6 +409,7 @@ export class MissionController {
       timestamp: nowIso,
     });
 
+    this.persistMission(m);
     await this.emit(m, 'MISSION_STAGE_ADVANCED', { from, to: input.targetStage }, nowIso);
     return { ok: true, mission: cloneMission(m) };
   }
@@ -307,6 +434,7 @@ export class MissionController {
     m.pausedReason = String(redactForPersistence(input.reason?.trim() || 'Paused at safe checkpoint.')).slice(0, 300);
     if (input.checkpointId?.trim()) m.lastCheckpointId = input.checkpointId.trim();
     m.updatedAt = nowIso;
+    this.persistMission(m);
     await this.emit(m, 'MISSION_PAUSED', { reason: m.pausedReason, checkpointId: m.lastCheckpointId }, nowIso);
     return { ok: true, mission: cloneMission(m) };
   }
@@ -328,6 +456,7 @@ export class MissionController {
     m.status = m.stage === 'approval' || m.gateStatus.requiresReapproval ? 'awaiting_approval' : 'active';
     m.pausedReason = null;
     m.updatedAt = nowIso;
+    this.persistMission(m);
     await this.emit(m, 'MISSION_RESUMED', { checkpointId: m.lastCheckpointId }, nowIso);
     return { ok: true, mission: cloneMission(m) };
   }
@@ -372,6 +501,7 @@ export class MissionController {
       reason: `Plan v${m.planVersion}: ${String(redactForPersistence(input.reason.trim())).slice(0, 260)}`,
       timestamp: nowIso,
     });
+    this.persistMission(m);
     await this.emit(
       m,
       'MISSION_REPLANNED',
@@ -437,6 +567,7 @@ export class MissionController {
     m.completedAt = nowIso;
     m.updatedAt = nowIso;
 
+    this.persistMission(m);
     await this.emit(m, 'MISSION_COMPLETED', { releaseDecision: report.releaseDecision }, nowIso);
     return { ok: true, mission: cloneMission(m), report };
   }
@@ -457,6 +588,7 @@ export class MissionController {
     m.pausedReason = String(redactForPersistence(input.reason?.trim() || 'Cancelled by user.')).slice(0, 300);
     m.completedAt = nowIso;
     m.updatedAt = nowIso;
+    this.persistMission(m);
     await this.emit(m, 'MISSION_CANCELLED', { reason: m.pausedReason }, nowIso);
     return { ok: true, mission: cloneMission(m) };
   }

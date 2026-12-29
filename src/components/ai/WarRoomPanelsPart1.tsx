@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  BarChart3,
+  Bell,
+  Boxes,
+  Compass,
+  FolderGit2,
   GitBranch,
+  Layers,
   MessageSquare,
   Network,
   Pause,
@@ -20,10 +26,26 @@ import {
   type WarRoomEventClient,
   type WarRoomPresenceNodeClient,
   type WarRoomSnapshotClient,
+  type WarRoomStreamStatus,
 } from '../../features/ai/multiAgent/warRoomClient';
 import { getFirebaseIdTokenOrNull } from '../../lib/firebase';
+import { WarRoomPanelsPart2, type WarRoomPart2Tab } from './WarRoomPanelsPart2';
 
-export type WarRoomPanelTab = 'activity' | 'conversations' | 'workforce' | 'tasks';
+export type WarRoomPanelTab =
+  | 'activity'
+  | 'conversations'
+  | 'workforce'
+  | 'tasks'
+  | WarRoomPart2Tab;
+
+const PART2_TAB_SET = new Set<string>([
+  'alerts',
+  'metrics',
+  'missions',
+  'workspaces',
+  'repo',
+  'knowledge',
+]);
 
 export interface WarRoomPanelsPart1Props {
   projectId: string | null;
@@ -87,7 +109,10 @@ export function WarRoomPanelsPart1({
   const [error, setError] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [feedPaused, setFeedPaused] = useState(false);
+  const [streamStatus, setStreamStatus] = useState<WarRoomStreamStatus>('connecting');
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
+  const feedPausedRef = useRef(false);
+  feedPausedRef.current = feedPaused;
 
   // Panel 1: Activity Feed filters
   const [activitySearch, setActivitySearch] = useState('');
@@ -136,6 +161,36 @@ export function WarRoomPanelsPart1({
   useEffect(() => {
     void loadSnapshot();
   }, [loadSnapshot]);
+
+  // Authenticated live SSE stream with Last-Event-ID replay & gap warning
+  useEffect(() => {
+    const client = clientRef.current!;
+    const handle = client.streamProjectEvents(effectiveProjectId, {
+      onStatus: (status) => setStreamStatus(status),
+      onReady: (payload) => {
+        if (payload.historyGap) setHistoryGap(true);
+      },
+      onHistoryGap: () => {
+        setHistoryGap(true);
+      },
+      onEvent: (incoming) => {
+        if (feedPausedRef.current) return;
+        setEvents((prev) => {
+          if (prev.some((e) => e.eventId === incoming.eventId)) return prev;
+          const next = [...prev, incoming];
+          return next.length > 200 ? next.slice(next.length - 200) : next;
+        });
+      },
+      onError: (err, fatal) => {
+        if (fatal && /401|403/.test(err.message)) {
+          setAuthRequired(true);
+        }
+      },
+    });
+    return () => {
+      handle.close();
+    };
+  }, [effectiveProjectId]);
 
   // Manual cursor replay check (fetch newer events after high-watermark)
   const handleReplayNewer = async () => {
@@ -257,11 +312,27 @@ export function WarRoomPanelsPart1({
   const metrics = snapshot?.metrics;
 
   const panelTabs: Array<{ id: WarRoomPanelTab; label: string; Icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'activity', label: 'Activity Feed', Icon: Activity },
+    { id: 'activity', label: 'Activity', Icon: Activity },
     { id: 'conversations', label: 'Conversations', Icon: MessageSquare },
-    { id: 'workforce', label: 'Workforce Map', Icon: Network },
-    { id: 'tasks', label: 'Task Board', Icon: GitBranch },
+    { id: 'workforce', label: 'Workforce', Icon: Network },
+    { id: 'tasks', label: 'Tasks', Icon: GitBranch },
+    { id: 'alerts', label: 'Alerts', Icon: Bell },
+    { id: 'metrics', label: 'Metrics', Icon: BarChart3 },
+    { id: 'missions', label: 'Missions', Icon: Compass },
+    { id: 'workspaces', label: 'Workspaces', Icon: Boxes },
+    { id: 'repo', label: 'Repo Intel', Icon: FolderGit2 },
+    { id: 'knowledge', label: 'Memory', Icon: Layers },
   ];
+
+  const streamLabel = feedPaused
+    ? 'Feed paused'
+    : streamStatus === 'live'
+      ? 'Stream live'
+      : streamStatus === 'reconnecting'
+        ? 'Reconnecting'
+        : streamStatus === 'error'
+          ? 'Stream offline'
+          : 'Connecting';
 
   return (
     <div className="flex flex-col gap-4 w-full min-w-0">
@@ -274,7 +345,9 @@ export function WarRoomPanelsPart1({
           <p className="text-xs text-ink-secondary">
             <span>{projectName ?? effectiveProjectId}</span>
             <span aria-hidden="true"> · </span>
-            <span>Read-only supervision over real backend records</span>
+            <span className={streamStatus === 'live' && !feedPaused ? 'text-ready font-medium' : ''}>
+              {streamLabel}
+            </span>
             {lastRefreshedAt && (
               <>
                 <span aria-hidden="true"> · </span>
@@ -392,10 +465,10 @@ export function WarRoomPanelsPart1({
         </div>
       )}
 
-      {/* Segmented Panel Navigation (Panels 1–4) */}
+      {/* Segmented Panel Navigation (Panels 1–10) */}
       <nav
         aria-label="War Room panels"
-        className="flex items-center gap-1 p-1 rounded-lg bg-surface-container overflow-x-auto"
+        className="flex items-center gap-1 p-1 rounded-lg bg-surface-container overflow-x-auto md:flex-wrap"
       >
         {panelTabs.map(({ id, label, Icon }) => {
           const active = activePanel === id;
@@ -405,7 +478,7 @@ export function WarRoomPanelsPart1({
               type="button"
               onClick={() => setActivePanel(id)}
               aria-current={active ? 'page' : undefined}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 active
                   ? 'bg-surface text-ink-primary shadow-sm'
                   : 'text-ink-secondary hover:text-ink-primary'
@@ -851,6 +924,18 @@ export function WarRoomPanelsPart1({
             </div>
           )}
         </section>
+      )}
+
+      {PART2_TAB_SET.has(activePanel) && (
+        <WarRoomPanelsPart2
+          activePanel={activePanel as WarRoomPart2Tab}
+          projectId={effectiveProjectId}
+          client={clientRef.current!}
+          snapshot={snapshot}
+          authRequired={authRequired}
+          onRefreshSnapshot={loadSnapshot}
+          onShowSnackbar={onShowSnackbar}
+        />
       )}
     </div>
   );

@@ -13,6 +13,7 @@ import {
   isHumanApproverId,
   isTerminalRunStatus,
   isTerminalTaskStatus,
+  readWorkforceFeatureFlagsFromEnv,
   recordTaskCompleted,
   recordTaskPaused,
   recordTaskStarted,
@@ -29,9 +30,11 @@ import {
   type AuditActorType,
   type AuditOutcome,
   type CheckpointRecord,
+  type EffectiveWorkforceFlags,
   type EvidenceRecord,
   type LeadPlan,
   type RunRecord,
+  type SpecialistRoleId,
   type TaskRecord,
 } from '../../src/features/ai/multiAgent/index.ts';
 import { REA_AI_MODEL } from '../../src/features/ai/reaAgentTools.ts';
@@ -81,6 +84,7 @@ export interface OrchestratorOptions {
   agentInvoker?: AgentTurnInvoker;
   modelName?: string;
   workerId?: string;
+  env?: Readonly<Record<string, string | undefined>>;
 }
 
 export interface RunSnapshot {
@@ -226,6 +230,7 @@ export class MultiAgentOrchestrator {
   private readonly agentInvoker: AgentTurnInvoker;
   private readonly modelName: string;
   private readonly workerId: string;
+  private readonly env: Readonly<Record<string, string | undefined>>;
   private readonly reviewCyclesByRun = new Map<string, number>();
   private seq = 0;
 
@@ -243,19 +248,19 @@ export class MultiAgentOrchestrator {
     this.resumableRunner = new ResumableRunner(this.store);
     this.providerHealth = new ProviderHealthTracker();
     this.workerPool = new WorkerPoolManager(this.store);
-    this.allocator = new DynamicTaskAllocator(this.workerPool, this.providerHealth);
-    this.swarms = new SwarmManager(this.workerPool, this.allocator);
-    this.blackboard = new BlackboardService();
-    this.outbox = new OutboxPublisher();
+    this.allocator = new DynamicTaskAllocator(this.workerPool, this.providerHealth, this.store);
+    this.swarms = new SwarmManager(this.workerPool, this.allocator, this.store);
+    this.blackboard = new BlackboardService(this.store);
+    this.outbox = new OutboxPublisher({ store: this.store });
     this.liveStream = new LiveEventStream(this.outbox);
-    this.awareness = new TaskAwarenessService(this.allocator, this.liveStream);
-    this.layeredMemory = new LayeredMemoryManager();
-    this.workspaces = new WorkspaceManager();
-    this.leases = new LeaseManager();
+    this.awareness = new TaskAwarenessService(this.allocator, this.liveStream, this.store);
+    this.layeredMemory = new LayeredMemoryManager(this.store);
+    this.workspaces = new WorkspaceManager(this.store);
+    this.leases = new LeaseManager(this.store);
     this.editTransactions = new EditTransactionManager(this.store, this.workspaces, this.leases);
     this.buildInvestigator = new BuildFailureInvestigator();
-    this.missions = new MissionController(this.liveStream);
-    this.alerts = new AlertAggregator();
+    this.missions = new MissionController(this.liveStream, this.store);
+    this.alerts = new AlertAggregator(this.store);
     this.warRoom = new WarRoomService({
       store: this.store,
       messageBus: this.messageBus,
@@ -273,10 +278,139 @@ export class MultiAgentOrchestrator {
       providerHealth: this.providerHealth,
       alerts: this.alerts,
     });
-    this.repoIndex = new RepositoryIndexService();
+    this.repoIndex = new RepositoryIndexService(this.store);
     this.agentInvoker = opts.agentInvoker ?? invokeAgentTurn;
     this.modelName = opts.modelName ?? REA_AI_MODEL;
     this.workerId = opts.workerId ?? 'rea_orchestrator_1';
+    this.env = opts.env ?? process.env;
+  }
+
+  getWorkforceFlags(): EffectiveWorkforceFlags {
+    return readWorkforceFeatureFlagsFromEnv(this.env);
+  }
+
+  private mapAgentToSpecialistRole(agentId: AgentId): SpecialistRoleId {
+    switch (agentId) {
+      case 'lead':
+        return 'integration';
+      case 'developer':
+        return 'backend';
+      case 'reviewer':
+        return 'code_architecture_review';
+      case 'research':
+        return 'repository_explorer';
+      case 'testing':
+        return 'unit_integration_testing';
+      default:
+        return 'backend';
+    }
+  }
+
+  private workforceTaskId(runId: string, taskId: string): string {
+    return `${runId}:${taskId}`;
+  }
+
+  private async emitWorkforceEvent(input: {
+    ownerId: string;
+    projectId: string | null;
+    runId: string;
+    taskId?: string | null;
+    eventType: string;
+    payload: Record<string, unknown>;
+    nowIso: string;
+    idempotencyKey?: string;
+  }): Promise<void> {
+    if (!this.getWorkforceFlags().effective.workforce_v2_enabled) return;
+    await this.liveStream
+      .publishAndBroadcast({
+        ownerId: input.ownerId,
+        projectId: input.projectId,
+        runId: input.runId,
+        taskId: input.taskId ?? null,
+        eventType: input.eventType,
+        payload: input.payload,
+        idempotencyKey: input.idempotencyKey,
+        nowIso: input.nowIso,
+      })
+      .catch(() => {});
+  }
+
+  async hydrateWorkforceState(ownerId?: string): Promise<{
+    repoIndexes: number;
+    tasks: number;
+    swarms: number;
+    blackboardEntries: number;
+    outboxEvents: number;
+    messageReceipts: number;
+    subscriptions: number;
+    layeredMemories: number;
+    missions: number;
+    workspaces: number;
+    leases: number;
+    editTransactions: number;
+    alerts: number;
+    alertRules: number;
+  }> {
+    const [
+      repoIndexes,
+      tasks,
+      swarms,
+      blackboardEntries,
+      outboxHydrated,
+      subscriptions,
+      layeredMemories,
+      missions,
+      workspaces,
+      leases,
+      editTransactions,
+      alertsHydrated,
+    ] = await Promise.all([
+      this.repoIndex.hydrateFromStore(ownerId),
+      this.allocator.hydrateFromStore(ownerId),
+      this.swarms.hydrateFromStore(ownerId),
+      this.blackboard.hydrateFromStore(ownerId),
+      this.outbox.hydrateFromStore(ownerId),
+      this.awareness.hydrateFromStore(ownerId),
+      this.layeredMemory.hydrateFromStore(ownerId),
+      this.missions.hydrateFromStore(ownerId),
+      this.workspaces.hydrateFromStore(ownerId),
+      this.leases.hydrateFromStore(ownerId),
+      this.editTransactions.hydrateFromStore(ownerId),
+      this.alerts.hydrateFromStore(ownerId),
+    ]);
+    return {
+      repoIndexes,
+      tasks,
+      swarms,
+      blackboardEntries,
+      outboxEvents: outboxHydrated.events,
+      messageReceipts: outboxHydrated.receipts,
+      subscriptions,
+      layeredMemories,
+      missions,
+      workspaces,
+      leases,
+      editTransactions,
+      alerts: alertsHydrated.alerts,
+      alertRules: alertsHydrated.rules,
+    };
+  }
+
+  async flushWorkforceState(): Promise<void> {
+    await Promise.all([
+      this.repoIndex.flushPendingWrites(),
+      this.allocator.flushPendingWrites(),
+      this.swarms.flushPendingWrites(),
+      this.blackboard.flushPendingWrites(),
+      this.outbox.flushPendingWrites(),
+      this.awareness.flushPendingWrites(),
+      this.layeredMemory.flushPendingWrites(),
+      this.missions.flushPendingWrites(),
+      this.workspaces.flushPendingWrites(),
+      this.leases.flushPendingWrites(),
+      this.editTransactions.flushPendingWrites(),
+      this.alerts.flushPendingWrites(),
+    ]);
   }
 
   private nextId(prefix: string): string {
@@ -518,6 +652,14 @@ export class MultiAgentOrchestrator {
       safePayload: { from: run.status, to: tx.status },
       createdAt: nowIso,
     });
+    await this.emitWorkforceEvent({
+      ownerId: run.ownerId,
+      projectId: run.projectId,
+      runId: run.id,
+      eventType: `RUN_STATUS_${tx.status}`,
+      payload: { from: run.status, to: tx.status },
+      nowIso,
+    });
     return updated ?? { ...run, status: tx.status };
   }
 
@@ -608,6 +750,46 @@ export class MultiAgentOrchestrator {
           .catch(() => {});
       }
       run = await this.setRunStatus(run, 'EXECUTING', startNow);
+      if (this.getWorkforceFlags().effective.workforce_v2_enabled) {
+        const wfInputs = taskRecords.map((t) => ({
+          taskId: this.workforceTaskId(run!.id, t.taskId),
+          ownerId: run!.ownerId,
+          runId: run!.id,
+          roleId: this.mapAgentToSpecialistRole(t.assignedAgent),
+          title: t.title,
+          objective: t.objective,
+          priority: t.priority,
+          dependsOn: t.dependsOn.map((depId) => this.workforceTaskId(run!.id, depId)),
+        }));
+        const reg = this.allocator.registerTaskTree(run.ownerId, wfInputs, startNow);
+        if (reg.ok && run.projectId) {
+          await this.store
+            .recordPresenceHeartbeat({
+              heartbeatId: this.nextId('hb'),
+              ownerId: run.ownerId,
+              projectId: run.projectId,
+              workerId: this.workerId,
+              nodeType: 'service',
+              presenceState: 'busy',
+              staleAfterMs: 60_000,
+              recordedAt: startNow,
+              metadata: { runId: run.id, taskCount: taskRecords.length },
+            })
+            .catch(() => {});
+        }
+        await this.emitWorkforceEvent({
+          ownerId: run.ownerId,
+          projectId: run.projectId,
+          runId: run.id,
+          eventType: 'RUN_PLAN_VALIDATED',
+          payload: {
+            taskCount: taskRecords.length,
+            registeredWorkforceTasks: reg.ok ? reg.tasks.length : 0,
+          },
+          nowIso: startNow,
+          idempotencyKey: `plan:${run.id}:v1`,
+        });
+      }
       await this.resumableRunner.saveCheckpoint(run.id, { phase: 'EXECUTING' }, startNow);
     }
 
@@ -643,10 +825,63 @@ export class MultiAgentOrchestrator {
         break;
       }
 
+      const wfEnabled = this.getWorkforceFlags().effective.workforce_v2_enabled;
+      if (wfEnabled) {
+        for (const task of batch.claimed) {
+          this.allocator.transitionTaskStatus({
+            ownerId: run.ownerId,
+            taskId: this.workforceTaskId(run.id, task.taskId),
+            nextStatus: 'RUNNING',
+            nowIso,
+          });
+        }
+      }
+
       // Execute ready independent tasks concurrently within budget
       const outcomes = await Promise.all(
         batch.claimed.map((task) => this.executeSingleTask(run!, task)),
       );
+
+      if (wfEnabled) {
+        const doneIso = new Date().toISOString();
+        const refreshedTasks = await this.store.listTasks(run.id);
+        const byId = new Map(refreshedTasks.map((t) => [t.taskId, t]));
+        for (const task of batch.claimed) {
+          const latest = byId.get(task.taskId);
+          if (!latest) continue;
+          const mappedStatus =
+            latest.status === 'COMPLETED' ||
+            latest.status === 'FAILED' ||
+            latest.status === 'CANCELLED' ||
+            latest.status === 'BLOCKED' ||
+            latest.status === 'PAUSED'
+              ? latest.status
+              : latest.status === 'WAITING_FOR_APPROVAL'
+                ? 'WAITING_APPROVAL'
+                : 'READY';
+          this.allocator.transitionTaskStatus({
+            ownerId: run.ownerId,
+            taskId: this.workforceTaskId(run.id, task.taskId),
+            nextStatus: mappedStatus,
+            nowIso: doneIso,
+          });
+          if (latest.status === 'FAILED' && run.projectId) {
+            this.alerts.recordAlert({
+              ownerId: run.ownerId,
+              projectId: run.projectId,
+              dedupKey: `task-failed:${run.id}:${task.taskId}`,
+              category: task.assignedAgent === 'testing' ? 'failed_build_or_test' : 'tool_failure',
+              severity: 'warning',
+              title: `Task failed: ${task.title}`,
+              message: latest.lastError ?? `${task.assignedAgent} task failed during run ${run.id}.`,
+              sourceType: 'task',
+              sourceId: task.taskId,
+              metadata: { runId: run.id, agentId: task.assignedAgent },
+              nowIso: doneIso,
+            });
+          }
+        }
+      }
 
       let pausedForQuota: { retryAfterSeconds: number | null; message: string } | null = null;
       for (const outcome of outcomes) {
@@ -662,6 +897,21 @@ export class MultiAgentOrchestrator {
       }
 
       if (pausedForQuota) {
+        if (wfEnabled && run.projectId) {
+          this.alerts.recordAlert({
+            ownerId: run.ownerId,
+            projectId: run.projectId,
+            dedupKey: `quota-paused:${run.id}`,
+            category: 'provider_failure',
+            severity: 'warning',
+            title: 'Run paused on provider quota',
+            message: pausedForQuota.message,
+            sourceType: 'run',
+            sourceId: run.id,
+            metadata: { retryAfterSeconds: pausedForQuota.retryAfterSeconds },
+            nowIso,
+          });
+        }
         await this.resumableRunner.pauseRun({
           runId: run.id,
           reason: 'QUOTA_EXHAUSTED',
@@ -763,7 +1013,56 @@ export class MultiAgentOrchestrator {
         updatedAt: finalNow,
       });
       await this.setRunStatus(finalizing, finalStatus, finalNow);
+      if (this.getWorkforceFlags().effective.workforce_v2_enabled) {
+        if (run.projectId) {
+          this.layeredMemory.proposeMemory({
+            ownerId: run.ownerId,
+            projectId: run.projectId,
+            memoryClass: 'task',
+            key: `run:${run.id}:summary`,
+            title: `Run ${finalStatus}: ${run.userRequest.slice(0, 80)}`,
+            content: safeSnippet(
+              `${finalStatus} (${allTasks.filter((t) => t.status === 'COMPLETED').length}/${allTasks.length} tasks completed, ${allEvidence.length} evidence item(s)).`,
+              1000,
+            ),
+            sourceEvidenceIds: allEvidence.slice(-5).map((e) => e.id),
+            authorId: 'lead',
+            validatorId: allEvidence.length > 0 ? 'lead' : null,
+            nowIso: finalNow,
+          });
+          await this.store
+            .recordPresenceHeartbeat({
+              heartbeatId: this.nextId('hb'),
+              ownerId: run.ownerId,
+              projectId: run.projectId,
+              workerId: this.workerId,
+              nodeType: 'service',
+              presenceState: 'idle',
+              staleAfterMs: 60_000,
+              recordedAt: finalNow,
+              metadata: { runId: run.id, finalStatus },
+            })
+            .catch(() => {});
+        }
+        await this.emitWorkforceEvent({
+          ownerId: run.ownerId,
+          projectId: run.projectId,
+          runId: run.id,
+          eventType: 'RUN_FINALIZED',
+          payload: {
+            finalStatus,
+            taskCount: allTasks.length,
+            failedCount: failedTasks.length,
+            evidenceCount: allEvidence.length,
+          },
+          nowIso: finalNow,
+          idempotencyKey: `finalized:${run.id}`,
+        });
+        await this.flushWorkforceState();
+      }
       await this.resumableRunner.saveCheckpoint(run.id, { phase: finalStatus }, finalNow);
+    } else if (this.getWorkforceFlags().effective.workforce_v2_enabled) {
+      await this.flushWorkforceState();
     }
 
     const snapshot = await this.getRunSnapshot({ ownerId: input.ownerId, runId: run.id });
@@ -1703,6 +2002,33 @@ export class MultiAgentOrchestrator {
     const timing = aggregateRunTiming(run.id, run.createdAt, nowIso, updatedTasks, nowIso);
     await this.store.updateRun(run.id, { timing, updatedAt: nowIso });
     const cancelled = await this.setRunStatus(run, 'CANCELLED', nowIso);
+    const flags = this.getWorkforceFlags();
+    if (flags.effective.workforce_v2_enabled) {
+      for (const t of tasks) {
+        const wfTaskId = this.workforceTaskId(run.id, t.taskId);
+        if (!isTerminalTaskStatus(t.status)) {
+          this.allocator.transitionTaskStatus({
+            ownerId: run.ownerId,
+            taskId: wfTaskId,
+            nextStatus: 'CANCELLED',
+            nowIso,
+          });
+        }
+        if (flags.effective.isolated_workspaces_enabled) {
+          this.leases.releaseAllForTask(run.ownerId, wfTaskId, Date.parse(nowIso) || Date.now());
+        }
+      }
+      await this.emitWorkforceEvent({
+        ownerId: run.ownerId,
+        projectId: run.projectId,
+        runId: run.id,
+        eventType: 'RUN_CANCELLED',
+        payload: { taskCount: tasks.length },
+        nowIso,
+        idempotencyKey: `cancelled:${run.id}`,
+      });
+      await this.flushWorkforceState();
+    }
     await this.recordAudit({
       ownerId: run.ownerId,
       projectId: run.projectId,

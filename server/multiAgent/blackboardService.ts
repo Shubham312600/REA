@@ -1,4 +1,5 @@
 import { redactForPersistence } from './store/redact.ts';
+import type { MultiAgentStore } from './store/types.ts';
 
 export const BLACKBOARD_ENTRY_TYPES = [
   'project_map',
@@ -60,7 +61,52 @@ function stableJson(value: Record<string, unknown>): string {
  */
 export class BlackboardService {
   private readonly entries = new Map<string, BlackboardEntryRecord>();
+  private readonly pendingWrites = new Set<Promise<unknown>>();
   private seq = 0;
+
+  constructor(private readonly store?: MultiAgentStore) {}
+
+  private trackWrite(promise: Promise<unknown> | undefined): void {
+    if (!promise) return;
+    const wrapped = promise
+      .catch((err) => {
+        console.warn(
+          'BlackboardService persistence error:',
+          err instanceof Error ? err.message : String(err),
+        );
+      })
+      .finally(() => {
+        this.pendingWrites.delete(wrapped);
+      });
+    this.pendingWrites.add(wrapped);
+  }
+
+  private persistEntry(entry: BlackboardEntryRecord): void {
+    if (!this.store) return;
+    this.trackWrite(this.store.upsertBlackboardEntry(this.clone(entry)));
+  }
+
+  async flushPendingWrites(): Promise<void> {
+    if (this.pendingWrites.size === 0) return;
+    await Promise.all(Array.from(this.pendingWrites));
+  }
+
+  async hydrateFromStore(ownerId?: string): Promise<number> {
+    if (!this.store) return 0;
+    const rows = await this.store.listBlackboardEntries(ownerId ? { ownerId } : undefined);
+    for (const r of rows) {
+      this.entries.set(r.entryId, {
+        ...r,
+        entryType: r.entryType as BlackboardEntryType,
+        confidence: r.confidence as BlackboardConfidence,
+        status: r.status as BlackboardStatus,
+        value: { ...r.value },
+        sourceEvidenceIds: [...r.sourceEvidenceIds],
+        disputedByEntryIds: [...r.disputedByEntryIds],
+      });
+    }
+    return rows.length;
+  }
 
   private nextId(): string {
     this.seq += 1;
@@ -113,6 +159,7 @@ export class BlackboardService {
           existing.disputedByEntryIds.push(entryId);
         }
         existing.updatedAt = nowIso;
+        this.persistEntry(existing);
       }
     }
 
@@ -137,6 +184,7 @@ export class BlackboardService {
     };
 
     this.entries.set(entryId, record);
+    this.persistEntry(record);
     return { entry: this.clone(record), conflictedEntryIds };
   }
 
@@ -177,12 +225,14 @@ export class BlackboardService {
         if (other && other.ownerId === input.ownerId && other.status === 'disputed') {
           other.status = 'stale';
           other.updatedAt = nowIso;
+          this.persistEntry(other);
           supersededEntryIds.push(otherId);
         }
       }
       entry.disputedByEntryIds = [];
     }
 
+    this.persistEntry(entry);
     return { ok: true, entry: this.clone(entry), supersededEntryIds };
   }
 
@@ -198,6 +248,7 @@ export class BlackboardService {
       if (entry.baseRevision && entry.baseRevision !== currentRevision) {
         entry.status = 'stale';
         entry.updatedAt = nowIso;
+        this.persistEntry(entry);
         count += 1;
       }
     }

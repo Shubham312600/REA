@@ -15,6 +15,7 @@ import {
   type StoredRepoSymbol,
 } from './scanner.ts';
 import type { SupportedRepoLanguage } from './parser.ts';
+import type { MultiAgentStore } from '../store/types.ts';
 
 export interface RepoSearchQuery {
   ownerId: string;
@@ -38,6 +39,57 @@ export interface RepoIndexSnapshot {
 export class RepositoryIndexService {
   private readonly indexes = new Map<string, RepositoryIndexRecord>();
   private readonly symbolsByIndex = new Map<string, StoredRepoSymbol[]>();
+  private readonly pendingWrites = new Set<Promise<unknown>>();
+
+  constructor(private readonly store?: MultiAgentStore) {}
+
+  private trackWrite(promise: Promise<unknown> | undefined): void {
+    if (!promise) return;
+    const wrapped = promise
+      .catch((err) => {
+        console.warn(
+          'RepositoryIndexService persistence error:',
+          err instanceof Error ? err.message : String(err),
+        );
+      })
+      .finally(() => {
+        this.pendingWrites.delete(wrapped);
+      });
+    this.pendingWrites.add(wrapped);
+  }
+
+  async flushPendingWrites(): Promise<void> {
+    if (this.pendingWrites.size === 0) return;
+    await Promise.all(Array.from(this.pendingWrites));
+  }
+
+  async hydrateFromStore(ownerId?: string): Promise<number> {
+    if (!this.store) return 0;
+    const indexes = await this.store.listRepositoryIndexes(ownerId);
+    let loaded = 0;
+    for (const idx of indexes) {
+      const mapKey = this.key(idx.ownerId, idx.repoKey);
+      const current = this.indexes.get(mapKey);
+      if (current && current.indexRevision > idx.indexRevision) continue;
+      this.indexes.set(mapKey, idx);
+      const symbols = await this.store.listRepositorySymbols({
+        indexId: idx.indexId,
+        ownerId: idx.ownerId,
+      });
+      this.symbolsByIndex.set(
+        idx.indexId,
+        symbols.map((s) => ({
+          ...s,
+          language: s.language as SupportedRepoLanguage,
+          symbolKind: s.symbolKind as StoredRepoSymbol['symbolKind'],
+          parseStatus: s.parseStatus as StoredRepoSymbol['parseStatus'],
+          imports: [...s.imports],
+        })),
+      );
+      loaded += 1;
+    }
+    return loaded;
+  }
 
   private key(ownerId: string, repoKey: string): string {
     return `${ownerId}::${repoKey}`;
@@ -74,6 +126,20 @@ export class RepositoryIndexService {
 
     this.indexes.set(mapKey, result.index);
     this.symbolsByIndex.set(result.index.indexId, result.symbols);
+    if (this.store) {
+      const storeRef = this.store;
+      this.trackWrite(
+        storeRef
+          .upsertRepositoryIndex(result.index)
+          .then(() =>
+            storeRef.replaceRepositorySymbols(
+              result.index.indexId,
+              result.index.ownerId,
+              result.symbols,
+            ),
+          ),
+      );
+    }
     return {
       index: result.index,
       changedPaths: result.changedPaths,
@@ -130,7 +196,7 @@ export class RepositoryIndexService {
     const index = this.indexes.get(mapKey);
     if (!index) return false;
     if (index.baseRevision === currentRevision) return false;
-    this.indexes.set(mapKey, {
+    const updated: RepositoryIndexRecord = {
       ...index,
       status: 'stale',
       disclosures: [
@@ -138,7 +204,11 @@ export class RepositoryIndexService {
         `Index base revision "${index.baseRevision}" differs from current revision "${currentRevision}".`,
       ],
       updatedAt: new Date().toISOString(),
-    });
+    };
+    this.indexes.set(mapKey, updated);
+    if (this.store) {
+      this.trackWrite(this.store.upsertRepositoryIndex(updated));
+    }
     return true;
   }
 
