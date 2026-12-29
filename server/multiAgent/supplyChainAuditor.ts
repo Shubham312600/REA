@@ -32,6 +32,19 @@ export interface SupplyChainFinding {
   autoApplyAllowed: false;
 }
 
+export type AdvisoryProvenanceSource =
+  | 'offline_static'
+  | 'live_osv'
+  | 'mixed_osv_and_caller';
+
+export interface LiveAdvisoryAuditMeta {
+  provider: 'osv.dev';
+  queriedPackages: number;
+  cacheHits: number;
+  fetchedAdvisories: number;
+  error: string | null;
+}
+
 export interface AuditSupplyChainInput {
   packageJsonContent: string;
   previousPackageJsonContent?: string;
@@ -40,6 +53,9 @@ export interface AuditSupplyChainInput {
   advisories?: readonly DependencyAdvisory[];
   licenseInventory?: Readonly<Record<string, string>>;
   approvedLicenses?: readonly string[];
+  advisorySource?: AdvisoryProvenanceSource;
+  liveAdvisoryStatus?: 'disabled' | 'queried' | 'rate_limited' | 'unavailable';
+  liveAdvisoryMeta?: LiveAdvisoryAuditMeta;
 }
 
 export interface SupplyChainAuditReport {
@@ -63,6 +79,9 @@ export interface SupplyChainAuditReport {
     medium: number;
     low: number;
   };
+  advisorySource: AdvisoryProvenanceSource;
+  liveAdvisoryStatus: 'disabled' | 'queried' | 'rate_limited' | 'unavailable';
+  liveAdvisoryMeta?: LiveAdvisoryAuditMeta;
   disclosure: string;
 }
 
@@ -190,6 +209,9 @@ export function auditSupplyChain(input: AuditSupplyChainInput): SupplyChainAudit
       ],
       proposedUpgrades: [],
       summary: { critical: 0, high: 1, medium: 0, low: 0 },
+      advisorySource: input.advisorySource ?? 'offline_static',
+      liveAdvisoryStatus: input.liveAdvisoryStatus ?? 'disabled',
+      ...(input.liveAdvisoryMeta ? { liveAdvisoryMeta: input.liveAdvisoryMeta } : {}),
       disclosure: 'Offline static audit failed because package.json was invalid JSON.',
     };
   }
@@ -416,6 +438,17 @@ export function auditSupplyChain(input: AuditSupplyChainInput): SupplyChainAudit
     else summary.low += 1;
   }
 
+  const advisorySource: AdvisoryProvenanceSource = input.advisorySource ?? 'offline_static';
+  const liveAdvisoryStatus = input.liveAdvisoryStatus ?? 'disabled';
+  const disclosure =
+    advisorySource === 'live_osv'
+      ? `Supply-chain audit enriched with live OSV.dev advisories (${input.liveAdvisoryMeta?.queriedPackages ?? 0} packages checked, ${input.liveAdvisoryMeta?.cacheHits ?? 0} cache hits). No dependency was modified.`
+      : advisorySource === 'mixed_osv_and_caller'
+        ? `Supply-chain audit combined live OSV.dev advisories (${input.liveAdvisoryMeta?.queriedPackages ?? 0} packages checked, ${input.liveAdvisoryMeta?.cacheHits ?? 0} cache hits) with caller-supplied advisories. No dependency was modified.`
+        : liveAdvisoryStatus === 'rate_limited' || liveAdvisoryStatus === 'unavailable'
+          ? `Supply-chain audit fell back to offline static checks (${input.liveAdvisoryMeta?.error ?? `OSV.dev ${liveAdvisoryStatus}`}). No dependency was modified.`
+          : 'Offline static supply-chain audit completed. No live external CVE network lookup was performed; advisory checks reflect only caller-supplied advisories. No dependency was modified.';
+
   return {
     ok: true,
     overallRisk,
@@ -425,7 +458,9 @@ export function auditSupplyChain(input: AuditSupplyChainInput): SupplyChainAudit
     findings,
     proposedUpgrades,
     summary,
-    disclosure:
-      'Offline static supply-chain audit completed. No live external CVE network lookup was performed; advisory checks reflect only caller-supplied advisories. No dependency was modified.',
+    advisorySource,
+    liveAdvisoryStatus,
+    ...(input.liveAdvisoryMeta ? { liveAdvisoryMeta: input.liveAdvisoryMeta } : {}),
+    disclosure,
   };
 }

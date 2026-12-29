@@ -1,11 +1,19 @@
 import { redactForPersistence } from '../store/redact.ts';
 import { parseTypeScriptWithAst } from './tsAstParser.ts';
+import {
+  parseCFamilyFile,
+  parseKotlinOrJavaFile,
+  parsePythonFile,
+} from './multiLanguageParser.ts';
 
 export type SupportedRepoLanguage =
   | 'typescript'
   | 'javascript'
   | 'kotlin'
   | 'java'
+  | 'python'
+  | 'c'
+  | 'cpp'
   | 'xml'
   | 'sql'
   | 'json'
@@ -61,6 +69,18 @@ export function detectRepoLanguage(filePath: string): SupportedRepoLanguage {
     return lower.endsWith('.gradle.kts') ? 'gradle' : 'kotlin';
   }
   if (lower.endsWith('.java')) return 'java';
+  if (lower.endsWith('.py') || lower.endsWith('.pyi') || lower.endsWith('.pyw')) return 'python';
+  if (lower.endsWith('.c') || lower.endsWith('.h')) return 'c';
+  if (
+    lower.endsWith('.cc') ||
+    lower.endsWith('.cpp') ||
+    lower.endsWith('.cxx') ||
+    lower.endsWith('.hpp') ||
+    lower.endsWith('.hh') ||
+    lower.endsWith('.hxx')
+  ) {
+    return 'cpp';
+  }
   if (lower.endsWith('.gradle')) return 'gradle';
   if (lower.endsWith('.xml')) return 'xml';
   if (lower.endsWith('.sql')) return 'sql';
@@ -151,39 +171,32 @@ export function parseRepositoryFile(filePath: string, content: string): ParsedFi
       disclosure: astResult.disclosure,
     };
   } else if (language === 'kotlin' || language === 'java') {
-    const lines = content.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!;
-      const lineNo = i + 1;
-      const imp = line.match(/^\s*import\s+([A-Za-z0-9_.*]+)/);
-      if (imp?.[1]) imports.add(imp[1].slice(0, 200));
-
-      const typeMatch = line.match(
-        /^\s*(?:public|private|internal|protected|open|abstract|data|sealed|final|\s)*(class|interface|object|enum\s+class|enum)\s+([A-Za-z_][A-Za-z0-9_]*)/,
-      );
-      if (typeMatch?.[1] && typeMatch?.[2]) {
-        const kind: RepoSymbolKind = typeMatch[1].includes('interface')
-          ? 'interface'
-          : typeMatch[1].includes('enum')
-            ? 'enum'
-            : 'class';
-        pushUniqueSymbol(symbols, seen, {
-          symbolName: typeMatch[2],
-          symbolKind: kind,
-          lineNumber: lineNo,
-          signature: line,
-        });
-      }
-      const fnMatch = line.match(/^\s*(?:override\s+|suspend\s+|private\s+|public\s+|internal\s+|protected\s+)*fun\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/);
-      if (fnMatch?.[1]) {
-        pushUniqueSymbol(symbols, seen, {
-          symbolName: fnMatch[1],
-          symbolKind: 'method',
-          lineNumber: lineNo,
-          signature: line,
-        });
-      }
-    }
+    const ml = parseKotlinOrJavaFile(filePath, content, language);
+    return {
+      language: ml.language,
+      parseStatus: ml.parseStatus,
+      symbols: ml.symbols,
+      imports: ml.imports,
+      disclosure: ml.disclosure,
+    };
+  } else if (language === 'python') {
+    const ml = parsePythonFile(filePath, content);
+    return {
+      language: ml.language,
+      parseStatus: ml.parseStatus,
+      symbols: ml.symbols,
+      imports: ml.imports,
+      disclosure: ml.disclosure,
+    };
+  } else if (language === 'c' || language === 'cpp') {
+    const ml = parseCFamilyFile(filePath, content, language);
+    return {
+      language: ml.language,
+      parseStatus: ml.parseStatus,
+      symbols: ml.symbols,
+      imports: ml.imports,
+      disclosure: ml.disclosure,
+    };
   } else if (language === 'sql') {
     const re = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_."]+)/gi;
     let m: RegExpExecArray | null;

@@ -1,3 +1,46 @@
+# REA v2.0.99 (`versionCode: 201`, tag `v2.0.99`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce Live Postgres Verification Harness, CI Job & Go-Live Runbook Batch 11 (Final Spec 28 Extra Batch):**
+  - Added `scripts/verify-live-workforce.mjs` supporting `--dry-run` (lists all 16 migrations and 20 Workforce tables), `--postgres` (checksum-verified idempotent migration apply using `SQL_*` env vars with zero `DATABASE_URL`, table verification, and rolled-back owner-isolation smoke probes), and `--base-url` (HTTPS/loopback-only `/api/ai/health`, fail-closed `401` auth guards, and optional signed-in E2E checks via `REA_VERIFY_BEARER_TOKEN`). Verified exact `war_room_alerts` schema columns (`project_id`, `dedup_key`) and top-level `rename-preview` JSON contract.
+  - Added the `postgres-workforce` GitHub Actions job in `.github/workflows/ci.yml` using a `postgres:16-alpine` service container to run both cold migration apply and warm idempotency verification automatically on push/PR.
+  - Added `docs/WORKFORCE_GO_LIVE_RUNBOOK.md` documenting the verified in-container baseline, remaining external `NO-GO` → `GO` gates, phased `REA_FF_*` rollout order (including `REA_FF_EXTERNAL_PARSERS` and `REA_FF_LIVE_ADVISORIES`), and non-destructive rollback steps.
+  - Added `src/engines/workforceBatch11LiveHarness.test.ts`, synced `docs/RELEASE_CHECKLIST.md` with the final verified test count, and bumped version parity to `2.0.99` / `201`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.99` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.98 (`versionCode: 200`, tag `v2.0.98`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce Opt-In Live OSV.dev Advisory Provider Batch 10:**
+  - Added `server/multiAgent/advisoryProvider.ts` (`OsvAdvisoryProvider`, `extractPackageQueriesFromManifests`, `isLiveAdvisoriesEnabled`) strictly gated behind `REA_FF_LIVE_ADVISORIES=true` (default `false`). Enforces an HTTPS-only `api.osv.dev` host allowlist with `redirect: "error"`, bounded TTL caching (15 min, 500 entries), per-owner rate limiting (10 req/min), 5s timeouts, 512 KB response caps, original-case GHSA/OSV ID validation, and secret redaction.
+  - Extended `server/multiAgent/supplyChainAuditor.ts` and authenticated `POST /workforce/supply-chain/audit` (`server/multiAgent/router.ts`) with explicit provenance fields (`advisorySource: "offline_static" | "live_osv" | "mixed_osv_and_caller"`, `liveAdvisoryStatus`, `liveAdvisoryMeta`) and honest fallback disclosures whenever the server flag is off, rate-limited, or unreachable.
+  - Updated `WarRoomApiClient` (`src/features/ai/multiAgent/warRoomClient.ts`) and the **Supply-Chain Audit** tab inside `src/components/ai/WarRoomQualityTools.tsx` with an unchecked opt-in toggle and live provenance readout, while preserving `autoApplyAllowed=false`.
+  - Declared `REA_FF_LIVE_ADVISORIES=false` in `render.yaml`, `.env.example`, and `docs/RENDER_BACKEND_DEPLOY.md`, and added `src/engines/workforceBatch10LiveAdvisories.test.ts` (catching and fixing uppercase GHSA ID normalization for OSV detail lookups).
+  - Synced `docs/RELEASE_CHECKLIST.md` with final verified test count and bumped version parity to `2.0.98` / `200`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.98` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.97 (`versionCode: 199`, tag `v2.0.97`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce Multi-Language Parsers & External Toolchain Hooks Batch 9:**
+  - Added `server/multiAgent/repoIntelligence/multiLanguageParser.ts` with linear-time, comment- and string-safe v2 lexical parsers for **Kotlin** (nested `/* /* */ */`, `"""..."""` raw strings, `data class`, `sealed interface`, `fun interface`, `enum class`, `typealias`, extension functions, `const val`, `import ... as Alias`), **Java** (`record`, `enum`, `@interface`, `interface`, `class`, control-flow-filtered methods), **Python** (`#` comments, triple-quoted docstrings, indentation-scoped `class`/`method`/`function`, `import`/`from ... import`, `UPPER_CONST`), and **C/C++** (C++ `R"(...)"` raw strings, `#include`, `struct`, `enum class`, `class`, `typedef`, `using`, top-level functions & `Class::method`). All parsers redact secrets and truthfully flag unbalanced delimiters or unclosed comments/strings as `partial`.
+  - Added `server/multiAgent/repoIntelligence/externalToolchainAdapter.ts` providing opt-in (`REA_FF_EXTERNAL_PARSERS=true`, default off) `shell: false` subprocess adapters with executable allowlisting (`python3`, `kotlinc`, `clangd`), timeouts, and byte caps: read-only `python3 -I -c` `ast.parse()` via stdin (zero user code execution) plus honest availability probes and fallback disclosures to the in-process v2 parsers whenever tools are absent, fail, time out, or lack project build metadata (`Gradle classpath` / `compile_commands.json`).
+  - Extended `SupportedRepoLanguage` and `detectRepoLanguage()` in `server/multiAgent/repoIntelligence/parser.ts` with `python`, `c`, and `cpp`, delegated Kotlin/Java/Python/C/C++ parsing to the v2 engine, and re-exported both modules from `server/multiAgent/repoIntelligence/index.ts`.
+  - Added `src/engines/workforceBatch9MultiLangParsers.test.ts` (including live in-container `python3` `ast.parse` safety verification and fallback tests) and kept the 20,000-file mixed-language benchmark under 1.7 seconds.
+  - Synced `docs/RELEASE_CHECKLIST.md` with final verified test count and bumped version parity to `2.0.97` / `199`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.97` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.96 (`versionCode: 198`, tag `v2.0.96`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce War Room Quality Tools UI Batch 8 (Batch 6 Engine Surfaces in Repo Intel):**
+  - Extended `WarRoomApiClient` (`src/features/ai/multiAgent/warRoomClient.ts`) with typed methods `previewSemanticRename()`, `generateCandidateTests()`, and `auditSupplyChain()`, reading `message || reason` on API errors and returning structured HTTP `400` rename guard rejections (e.g., `AMBIGUOUS_SYMBOL`, `GENERATED_FILE_BLOCKED`) instead of discarding details while still throwing on `401/403/>=500`.
+  - Added `src/components/ai/WarRoomQualityTools.tsx` with flat dual-theme surfaces, hairline dividers, zero-pill metadata, and honest disclosures for all three Batch 6 engines: **Semantic Rename Preview** (TS AST, disk untouched, dynamic virtual workspace files up to 10, `allowGenerated` opt-in, guard/diagnostic display, copy updated code), **Test Generation Engine** (`reviewStatus: requires_review`, `verified=false`, assertion audit, copy test), and **Offline Supply-Chain Audit** (`offline_static`, `autoApplyAllowed=false`, 5-cell risk summary grid, findings table).
+  - Wired a compact segmented sub-tablist (`Index & Drift` | `Semantic Rename` | `Test Generator` | `Supply Chain`) inside the Repo Intel panel of `src/components/ai/WarRoomPanelsPart2.tsx`, keeping the top 10-tab War Room strip unclipped.
+  - Added `src/engines/workforceBatch8QualityUi.test.ts` covering Bearer auth headers, structured HTTP `400` rename rejection handling, test/audit endpoint contracts, and UI hygiene/honest-disclosure assertions; visually verified desktop (`1440×900`) and mobile (`390×844`) screenshots in headless Chromium with zero console warnings.
+  - Synced `docs/RELEASE_CHECKLIST.md` with final verified test count and bumped version parity to `2.0.96` / `198`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.96` from the owner workstation and deploy updated Firestore rules manually.
+
 # REA v2.0.95 (`versionCode: 197`, tag `v2.0.95`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

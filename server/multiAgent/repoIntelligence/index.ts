@@ -1,5 +1,7 @@
 export * from './parser.ts';
 export * from './tsAstParser.ts';
+export * from './multiLanguageParser.ts';
+export * from './externalToolchainAdapter.ts';
 export * from './scanner.ts';
 export * from './indexStore.ts';
 export * from './graphFusion.ts';

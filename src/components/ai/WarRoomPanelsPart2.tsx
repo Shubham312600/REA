@@ -16,6 +16,7 @@ import {
   type WarRoomSnapshotClient,
   formatRelativeAge,
 } from '../../features/ai/multiAgent/warRoomClient';
+import { WarRoomQualityTools, type WarRoomQualityToolId } from './WarRoomQualityTools';
 
 export type WarRoomPart2Tab =
   | 'alerts'
@@ -117,6 +118,7 @@ export function WarRoomPanelsPart2({
   const [repoResults, setRepoResults] = useState<Array<Record<string, unknown>>>([]);
   const [repoSearched, setRepoSearched] = useState(false);
   const [driftReport, setDriftReport] = useState<Record<string, unknown> | null>(null);
+  const [repoSubTool, setRepoSubTool] = useState<'index' | WarRoomQualityToolId>('index');
 
   // Swarms, Blackboard & Memory
   const [swarms, setSwarms] = useState<Array<Record<string, unknown>>>([]);
@@ -985,6 +987,45 @@ export function WarRoomPanelsPart2({
         : [];
     return (
       <div className="flex flex-col gap-4">
+        <div
+          role="tablist"
+          aria-label="Repository and quality tools"
+          className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-surface-container border border-outline-variant w-fit max-w-full"
+        >
+          {(
+            [
+              ['index', 'Index & Drift'],
+              ['rename', 'Semantic Rename'],
+              ['tests', 'Test Generator'],
+              ['supply_chain', 'Supply Chain'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={repoSubTool === id}
+              onClick={() => setRepoSubTool(id)}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                repoSubTool === id
+                  ? 'bg-surface text-ink-primary shadow-sm'
+                  : 'text-ink-secondary hover:text-ink-primary'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {repoSubTool !== 'index' ? (
+          <WarRoomQualityTools
+            tool={repoSubTool}
+            client={client}
+            authRequired={authRequired}
+            onShowSnackbar={onShowSnackbar}
+          />
+        ) : (
+        <>
         {renderPanelError()}
         <section className="rounded-xl border border-outline-variant bg-surface overflow-hidden">
           <div className="px-4 py-3 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
@@ -1074,6 +1115,8 @@ export function WarRoomPanelsPart2({
               </div>
             )}
           </section>
+        )}
+        </>
         )}
       </div>
     );

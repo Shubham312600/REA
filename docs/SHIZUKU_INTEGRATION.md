@@ -1,6 +1,6 @@
 # Shizuku Integration Guide — REA / APK Inspector Studio
 
-> **Truthfulness Notice (`v2.0.95`, `versionCode: 197`):** Shizuku integration is source-staged in `native/android/plugins/ReaShizukuPlugin.kt`, `native/android/services/ReaShizukuSupport.kt`, and `scripts/inject-android-plugins.mjs`. **Maven resolution in GitHub Actions CI (`dev.rikka.shizuku:api` & `dev.rikka.shizuku:provider`) and real ADB/Root device tests have not yet run inside this container.**
+> **Truthfulness Notice (`v2.0.99`, `versionCode: 201`):** Shizuku integration is source-staged in `native/android/plugins/ReaShizukuPlugin.kt`, `native/android/services/ReaShizukuSupport.kt`, and `scripts/inject-android-plugins.mjs`. **Maven resolution in GitHub Actions CI (`dev.rikka.shizuku:api` & `dev.rikka.shizuku:provider`) and real ADB/Root device tests have not yet run inside this container.**
 
 ## 1. Official References
 - Shizuku project: <https://github.com/RikkaApps/Shizuku>

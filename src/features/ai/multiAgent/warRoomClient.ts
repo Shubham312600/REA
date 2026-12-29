@@ -256,11 +256,9 @@ export class WarRoomApiClient {
       abortLink.cleanup();
     }
 
-    const parsed = parseAiJsonResponse<T & { ok?: boolean; code?: string; message?: string }>(
-      rawText,
-      res.headers.get('content-type'),
-      endpoint,
-    );
+    const parsed = parseAiJsonResponse<
+      T & { ok?: boolean; code?: string; message?: string; reason?: string }
+    >(rawText, res.headers.get('content-type'), endpoint);
     if (!parsed.ok || !parsed.data) {
       throw new AiApiError(
         redactPotentialSecrets(parsed.error || `Request failed with HTTP ${res.status}.`),
@@ -269,7 +267,9 @@ export class WarRoomApiClient {
     }
     if (!res.ok || parsed.data.ok === false) {
       throw new AiApiError(
-        redactPotentialSecrets(parsed.data.message || `Request failed with HTTP ${res.status}.`),
+        redactPotentialSecrets(
+          parsed.data.message || parsed.data.reason || `Request failed with HTTP ${res.status}.`,
+        ),
         { status: res.status, code: parsed.data.code },
       );
     }
@@ -601,6 +601,88 @@ export class WarRoomApiClient {
     });
   }
 
+  async previewSemanticRename(input: SemanticRenamePreviewInputClient): Promise<SemanticRenamePreviewClient> {
+    const url = resolveAiApiUrl('/api/ai/workforce/repo/rename-preview');
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    };
+    if (this.getAuthToken) {
+      const token = await this.getAuthToken().catch(() => null);
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+    }
+    const abortLink = createFetchTimeoutSignal(DEFAULT_MULTI_AGENT_REQUEST_TIMEOUT_MS);
+    let res: Response;
+    let rawText = '';
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify(input),
+        signal: abortLink.signal,
+      });
+      rawText = await res.text();
+    } finally {
+      abortLink.cleanup();
+    }
+    const parsed = parseAiJsonResponse<
+      SemanticRenamePreviewClient & { message?: string }
+    >(rawText, res.headers.get('content-type'), '/api/ai/workforce/repo/rename-preview');
+    if (!parsed.ok || !parsed.data) {
+      throw new AiApiError(
+        redactPotentialSecrets(parsed.error || `Request failed with HTTP ${res.status}.`),
+        { status: res.status },
+      );
+    }
+    if (res.status === 401 || res.status === 403 || res.status >= 500) {
+      throw new AiApiError(
+        redactPotentialSecrets(parsed.data.message || parsed.data.reason || `Request failed with HTTP ${res.status}.`),
+        { status: res.status, code: parsed.data.code },
+      );
+    }
+    return parsed.data;
+  }
+
+  async generateCandidateTests(input: {
+    sourcePath: string;
+    sourceContent?: string;
+    acceptanceCriteria?: string[];
+    uncoveredBranches?: string[];
+    bugHistory?: Array<{ id: string; summary: string; reproHint?: string }>;
+    targetKind?: 'unit' | 'integration' | 'contract' | 'ui' | 'regression';
+    maxCandidates?: number;
+  }): Promise<TestGenerationReportClient> {
+    const data = await this.requestJson<{ ok: true; report: TestGenerationReportClient }>(
+      '/api/ai/workforce/tests/generate',
+      { method: 'POST', body: input },
+    );
+    return data.report;
+  }
+
+  async auditSupplyChain(input: {
+    packageJsonContent: string;
+    previousPackageJsonContent?: string;
+    lockfileNames?: string[];
+    gradleFiles?: Array<{ path: string; content: string }>;
+    advisories?: Array<{
+      packageName: string;
+      severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+      id: string;
+      summary: string;
+      fixedVersion?: string;
+    }>;
+    licenseInventory?: Record<string, string>;
+    approvedLicenses?: string[];
+    enableLiveAdvisories?: boolean;
+  }): Promise<SupplyChainAuditReportClient> {
+    const data = await this.requestJson<{ ok: boolean; report: SupplyChainAuditReportClient }>(
+      '/api/ai/workforce/supply-chain/audit',
+      { method: 'POST', body: input },
+    );
+    return data.report;
+  }
+
   streamProjectEvents(
     projectId: string,
     options: Omit<WarRoomEventStreamOptions, 'endpoint' | 'getAuthToken'>,
@@ -611,6 +693,104 @@ export class WarRoomApiClient {
       getAuthToken: this.getAuthToken,
     });
   }
+}
+
+export interface SemanticRenamePreviewInputClient {
+  files: Array<{ path: string; content: string }>;
+  targetFile: string;
+  symbolName: string;
+  newName: string;
+  line?: number;
+  column?: number;
+  allowGenerated?: boolean;
+}
+
+export interface SemanticRenamePreviewClient {
+  ok: boolean;
+  code: string;
+  reason: string;
+  targetFile: string;
+  oldName: string;
+  newName: string;
+  totalEdits: number;
+  files: Array<{
+    filePath: string;
+    editCount: number;
+    edits: Array<{
+      filePath: string;
+      line: number;
+      column: number;
+      oldText: string;
+      newText: string;
+      isDefinition: boolean;
+      previewLine: string;
+    }>;
+    updatedContent: string;
+  }>;
+  skippedGeneratedFiles: string[];
+  diagnostics: string[];
+  validationStatus: 'clean' | 'warnings' | 'blocked';
+  parserEngine: 'typescript_ast';
+}
+
+export interface TestGenerationReportClient {
+  sourcePath: string;
+  suggestedTestPath: string;
+  discoveredSymbols: string[];
+  branchCount: number;
+  candidates: Array<{
+    id: string;
+    title: string;
+    category: string;
+    suggestedTestPath: string;
+    targetSymbol: string | null;
+    rationale: string;
+    reviewStatus: 'requires_review';
+    verified: false;
+    assertionAudit: { meaningful: boolean; warnings: string[] };
+    code: string;
+  }>;
+  warnings: string[];
+  disclosure: string;
+}
+
+export interface SupplyChainAuditReportClient {
+  ok: boolean;
+  overallRisk: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  totalDirectDependencies: number;
+  totalGradleDependencies: number;
+  lockfilesDetected: string[];
+  findings: Array<{
+    id: string;
+    ecosystem: string;
+    packageName: string;
+    specifier: string;
+    severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+    category: string;
+    message: string;
+    proposedAction: string;
+    requiresReview: true;
+    autoApplyAllowed: false;
+  }>;
+  proposedUpgrades: Array<{
+    packageName: string;
+    fromVersion: string;
+    toVersion: string;
+    isMajor: boolean;
+    requiresReview: true;
+    autoApplyAllowed: false;
+  }>;
+  summary: { critical: number; high: number; medium: number; low: number };
+  advisorySource?: 'offline_static' | 'live_osv' | 'mixed_osv_and_caller';
+  liveAdvisoryStatus?: 'disabled' | 'queried' | 'rate_limited' | 'unavailable';
+  liveAdvisoryMeta?: {
+    provider: 'osv.dev';
+    queriedPackages: number;
+    cacheHits: number;
+    fetchedAdvisories: number;
+    error: string | null;
+  };
+  disclosure: string;
 }
 
 export interface WarRoomAlertRuleClient {

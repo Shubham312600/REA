@@ -23,6 +23,7 @@ export * from './editTransactionManager.ts';
 export * from './verificationGate.ts';
 export * from './testGenerator.ts';
 export * from './supplyChainAuditor.ts';
+export * from './advisoryProvider.ts';
 export * from './buildFailureInvestigator.ts';
 export * from './releaseReadinessEvaluator.ts';
 export * from './missionTypes.ts';

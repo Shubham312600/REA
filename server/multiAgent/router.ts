@@ -56,8 +56,13 @@ import {
 } from './testGenerator.ts';
 import {
   auditSupplyChain,
+  type AdvisoryProvenanceSource,
   type DependencyAdvisory,
 } from './supplyChainAuditor.ts';
+import {
+  OsvAdvisoryProvider,
+  extractPackageQueriesFromManifests,
+} from './advisoryProvider.ts';
 import type { ReviewerGateInput } from '../../src/features/ai/multiAgent/challengeProtocol.ts';
 import { MISSION_STAGES, type MissionStage } from './missionTypes.ts';
 import {
@@ -100,6 +105,7 @@ export interface MultiAgentRouterOptions {
   isTrustedOrigin: (req: express.Request) => boolean;
   rateLimitPerMin?: number;
   env?: NodeJS.ProcessEnv;
+  advisoryProvider?: OsvAdvisoryProvider;
 }
 
 function toSafeJobView(job: AgentJobRecord | null) {
@@ -219,6 +225,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
 
   const rateBuckets = new Map<string, number[]>();
   const activeExecutions = new Set<string>();
+  const advisoryProvider = options.advisoryProvider ?? new OsvAdvisoryProvider({ env: options.env });
 
   function checkRateLimit(req: express.Request, res: express.Response): boolean {
     const now = Date.now();
@@ -3432,8 +3439,8 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     res.json({ ok: true, report });
   });
 
-  // POST /workforce/supply-chain/audit — offline dependency & supply-chain audit (Spec 28.6.5)
-  router.post('/workforce/supply-chain/audit', (req, res) => {
+  // POST /workforce/supply-chain/audit — offline dependency & supply-chain audit + optional OSV.dev enrichment (Spec 28.6.5)
+  router.post('/workforce/supply-chain/audit', async (req, res) => {
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
@@ -3445,6 +3452,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       advisories?: unknown;
       licenseInventory?: unknown;
       approvedLicenses?: unknown;
+      enableLiveAdvisories?: unknown;
     };
     if (typeof body.packageJsonContent !== 'string' || !body.packageJsonContent.trim()) {
       res.status(400).json({
@@ -3454,6 +3462,48 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       });
       return;
     }
+    const gradleFiles = Array.isArray(body.gradleFiles)
+      ? body.gradleFiles
+          .filter(
+            (g): g is { path: string; content: string } =>
+              Boolean(g) &&
+              typeof g === 'object' &&
+              typeof (g as { path?: unknown }).path === 'string' &&
+              typeof (g as { content?: unknown }).content === 'string',
+          )
+          .slice(0, 20)
+      : undefined;
+    const callerAdvisories = Array.isArray(body.advisories)
+      ? (body.advisories as DependencyAdvisory[]).slice(0, 200)
+      : [];
+
+    const wantsLive = body.enableLiveAdvisories === true;
+    const queries = wantsLive
+      ? extractPackageQueriesFromManifests(body.packageJsonContent, gradleFiles ?? [])
+      : [];
+    const liveResult = await advisoryProvider.queryAdvisories({
+      ownerId: caller.ownerId,
+      packages: queries,
+      requested: wantsLive,
+    });
+
+    const mergedAdvisories: DependencyAdvisory[] = [];
+    const seenAdv = new Set<string>();
+    for (const adv of [...liveResult.advisories, ...callerAdvisories]) {
+      if (!adv || typeof adv.packageName !== 'string' || typeof adv.id !== 'string') continue;
+      const key = `${adv.packageName}:${adv.id}`;
+      if (seenAdv.has(key)) continue;
+      seenAdv.add(key);
+      mergedAdvisories.push(adv);
+    }
+
+    const advisorySource: AdvisoryProvenanceSource =
+      liveResult.status === 'queried' && wantsLive
+        ? callerAdvisories.length > 0
+          ? 'mixed_osv_and_caller'
+          : 'live_osv'
+        : 'offline_static';
+
     const report = auditSupplyChain({
       packageJsonContent: body.packageJsonContent,
       previousPackageJsonContent:
@@ -3461,20 +3511,8 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       lockfileNames: Array.isArray(body.lockfileNames)
         ? body.lockfileNames.filter((x): x is string => typeof x === 'string').slice(0, 20)
         : undefined,
-      gradleFiles: Array.isArray(body.gradleFiles)
-        ? body.gradleFiles
-            .filter(
-              (g): g is { path: string; content: string } =>
-                Boolean(g) &&
-                typeof g === 'object' &&
-                typeof (g as { path?: unknown }).path === 'string' &&
-                typeof (g as { content?: unknown }).content === 'string',
-            )
-            .slice(0, 20)
-        : undefined,
-      advisories: Array.isArray(body.advisories)
-        ? (body.advisories as DependencyAdvisory[]).slice(0, 200)
-        : undefined,
+      gradleFiles,
+      advisories: mergedAdvisories.length > 0 ? mergedAdvisories : undefined,
       licenseInventory:
         body.licenseInventory && typeof body.licenseInventory === 'object' && !Array.isArray(body.licenseInventory)
           ? (body.licenseInventory as Record<string, string>)
@@ -3482,6 +3520,9 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       approvedLicenses: Array.isArray(body.approvedLicenses)
         ? body.approvedLicenses.filter((x): x is string => typeof x === 'string').slice(0, 50)
         : undefined,
+      advisorySource,
+      liveAdvisoryStatus: liveResult.status,
+      ...(wantsLive ? { liveAdvisoryMeta: liveResult.meta } : {}),
     });
     res.json({ ok: report.ok, report });
   });

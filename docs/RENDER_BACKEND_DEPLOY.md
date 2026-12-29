@@ -42,6 +42,7 @@ All flags default to `"false"` in `render.yaml` and `.env.example` so staged rol
 - `REA_FF_ISOLATED_WORKSPACES` *(requires `REA_FF_WORKFORCE_V2=true`)* — isolated worker workspaces, leases, edit transactions
 - `REA_FF_WAR_ROOM_LIVE` *(requires `REA_FF_WORKFORCE_V2=true`)* — live SSE War Room event stream, presence, alert aggregation
 - `REA_FF_MISSION_MODE` *(requires `REA_FF_WORKFORCE_V2=true` AND `REA_FF_TASK_SWARMS=true`)* — 10-stage Project Mission Mode controller
+- `REA_FF_LIVE_ADVISORIES` *(independent opt-in, default `false`)* — cached, rate-limited HTTPS-only `api.osv.dev` enrichment for `POST /workforce/supply-chain/audit` (`live_osv` vs `offline_static` provenance)
 
 > **Persistence Guarantee:** In production (`NODE_ENV=production` or `REA_REQUIRE_DURABLE_STORE=true`), the server **fails closed** instead of silently falling back to `InMemoryMultiAgentStore` whenever `SQL_*` variables are missing or migrations fail. In-memory mode is permitted only in development/test or when `REA_ALLOW_MEMORY_STORE=true` is explicitly configured.
 
@@ -54,7 +55,7 @@ The GitHub Actions workflow (`.github/workflows/android-apk.yml`) automatically 
    ```text
    https://apk-inspector-rea-backend.onrender.com
    ```
-3. Push a new version tag (e.g., `v2.0.95`) or run the **Public Android Release** workflow.
+3. Push a new version tag (e.g., `v2.0.99`) or run the **Public Android Release** workflow.
 
 ### Security Guarantees
 - `GEMINI_API_KEY` and all optional `GEMINI_*_API_KEY` role keys are read strictly on the Render server from `process.env`.

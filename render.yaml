@@ -66,6 +66,9 @@ services:
         value: "false"
       - key: REA_FF_MISSION_MODE
         value: "false"
+      # Optional live OSV.dev advisory lookup for supply-chain auditing (default off)
+      - key: REA_FF_LIVE_ADVISORIES
+        value: "false"
 
 databases:
   - name: apk-inspector-rea-db
