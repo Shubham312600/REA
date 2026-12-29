@@ -1,3 +1,13 @@
+# REA v2.0.103 (`versionCode: 205`, tag `v2.0.103`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Feature — 12 Dedicated Optional API Keys for Specialist Helper AIs:**
+  - Added unique `GEMINI_<ROLE>_API_KEY` env var mappings on all 12 specialist helper roles in `src/features/ai/multiAgent/specialistRegistry.ts` (`frontend`, `backend`, `android`, `database`, `integration`, `repository_explorer`, `architecture_research`, `documentation_research`, `code_architecture_review`, `security_regression_review`, `unit_integration_testing`, and `ui_android_build_testing`).
+  - Updated `server/multiAgent/geminiAdapter.ts` with `getSpecialistCredentialStatus`, `createSpecialistGeminiClient`, and optional `specialistRoleId` support on `invokeAgentTurn` resolving keys in strict order: `role_key` (dedicated specialist key) → `parent_role_key` (parent core agent key) → `shared_fallback` (`GEMINI_API_KEY`) → `missing`, while keeping specialist tool filtering strictly intersected with the parent agent allowlist.
+  - Exposed secret-free `specialistCount`, `allDedicatedSpecialistKeys`, `specialistUsingFallback`, and `specialists` statuses in `GET /api/ai/health` (`server/multiAgent/router.ts` & `src/features/ai/multiAgent/multiAgentClient.ts`).
+  - Added placeholders/docs across `.env.example`, `render.yaml` (`sync: false`, including the 5 optional core agent keys), and `docs/RENDER_BACKEND_DEPLOY.md`, plus `src/engines/workforceSpecialistApiKeys.test.ts`, synced `docs/RELEASE_CHECKLIST.md`, and bumped version parity to `2.0.103` / `205`.
+- **Git Note:** No `.git` directory exists inside the build container; push `v2.0.103` via the GitHub integration and deploy updated Firestore rules manually.
+
 # REA v2.0.102 (`versionCode: 204`, tag `v2.0.102`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

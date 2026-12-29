@@ -41,6 +41,42 @@ services:
         value: "false"
       - key: GEMINI_API_KEY
         sync: false
+      # Optional dedicated per-agent Gemini API keys (fall back to GEMINI_API_KEY)
+      - key: GEMINI_LEAD_API_KEY
+        sync: false
+      - key: GEMINI_DEVELOPER_API_KEY
+        sync: false
+      - key: GEMINI_REVIEWER_API_KEY
+        sync: false
+      - key: GEMINI_RESEARCH_API_KEY
+        sync: false
+      - key: GEMINI_TESTING_API_KEY
+        sync: false
+      # Optional dedicated per-specialist helper Gemini API keys (fall back to parent agent key, then GEMINI_API_KEY)
+      - key: GEMINI_FRONTEND_API_KEY
+        sync: false
+      - key: GEMINI_BACKEND_API_KEY
+        sync: false
+      - key: GEMINI_ANDROID_API_KEY
+        sync: false
+      - key: GEMINI_DATABASE_API_KEY
+        sync: false
+      - key: GEMINI_INTEGRATION_API_KEY
+        sync: false
+      - key: GEMINI_REPOSITORY_EXPLORER_API_KEY
+        sync: false
+      - key: GEMINI_ARCHITECTURE_RESEARCH_API_KEY
+        sync: false
+      - key: GEMINI_DOCUMENTATION_RESEARCH_API_KEY
+        sync: false
+      - key: GEMINI_CODE_ARCHITECTURE_REVIEW_API_KEY
+        sync: false
+      - key: GEMINI_SECURITY_REGRESSION_REVIEW_API_KEY
+        sync: false
+      - key: GEMINI_UNIT_INTEGRATION_TESTING_API_KEY
+        sync: false
+      - key: GEMINI_UI_ANDROID_BUILD_TESTING_API_KEY
+        sync: false
       - key: REA_ALLOWED_ORIGINS
         sync: false
       - key: REA_AI_RATE_LIMIT_PER_MIN

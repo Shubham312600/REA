@@ -53,6 +53,8 @@ export interface SpecialistRoleProfile {
   allowedToolNames: readonly string[];
   capabilities: readonly string[];
   systemDirective: string;
+  /** Optional server-only dedicated API key env var; falls back to parent core agent key then the shared server key. */
+  apiKeyEnvVar: string;
 }
 
 export interface AgentWorkerRecord {
@@ -141,6 +143,7 @@ export const SPECIALIST_ROLE_REGISTRY: Readonly<Record<SpecialistRoleId, Special
     capabilities: ['react', 'typescript', 'accessibility', 'responsive_ui', 'layout_ir'],
     systemDirective:
       'Operate as Frontend AI under Developer AI. Produce accessible, responsive UI patches and preserve existing design tokens and state handlers.',
+    apiKeyEnvVar: 'GEMINI_FRONTEND_API_KEY',
   },
   backend: {
     roleId: 'backend',
@@ -168,6 +171,7 @@ export const SPECIALIST_ROLE_REGISTRY: Readonly<Record<SpecialistRoleId, Special
     capabilities: ['express', 'api_contracts', 'authz', 'validation', 'server_services'],
     systemDirective:
       'Operate as Backend AI under Developer AI. Enforce server-side validation, owner scoping, secret redaction, and backward-compatible API contracts.',
+    apiKeyEnvVar: 'GEMINI_BACKEND_API_KEY',
   },
   android: {
     roleId: 'android',
@@ -204,6 +208,7 @@ export const SPECIALIST_ROLE_REGISTRY: Readonly<Record<SpecialistRoleId, Special
     capabilities: ['kotlin', 'capacitor', 'android_manifest', 'shizuku', 'native_lifecycle'],
     systemDirective:
       'Operate as Android AI under Developer AI. Never claim browser checks prove Kotlin compilation, Shizuku resolution, or physical-device behavior.',
+    apiKeyEnvVar: 'GEMINI_ANDROID_API_KEY',
   },
   database: {
     roleId: 'database',
@@ -229,6 +234,7 @@ export const SPECIALIST_ROLE_REGISTRY: Readonly<Record<SpecialistRoleId, Special
     capabilities: ['postgres', 'drizzle', 'migrations', 'indexing', 'sqlite_inspection'],
     systemDirective:
       'Operate as Database AI under Developer AI. Author additive, idempotent migrations only; keep existing migrations immutable and maintain store parity.',
+    apiKeyEnvVar: 'GEMINI_DATABASE_API_KEY',
   },
   integration: {
     roleId: 'integration',
@@ -265,6 +271,7 @@ export const SPECIALIST_ROLE_REGISTRY: Readonly<Record<SpecialistRoleId, Special
     capabilities: ['cross_module', 'merge_coordination', 'compatibility', 'refactoring'],
     systemDirective:
       'Operate as Integration AI under Developer AI. Verify cross-module contracts and conflicts; never bypass independent review or approval gates.',
+    apiKeyEnvVar: 'GEMINI_INTEGRATION_API_KEY',
   },
 
   // Research (3)
@@ -294,6 +301,7 @@ export const SPECIALIST_ROLE_REGISTRY: Readonly<Record<SpecialistRoleId, Special
     capabilities: ['file_mapping', 'symbol_search', 'boundary_discovery'],
     systemDirective:
       'Operate as Repository Explorer AI under Research AI. Cite only verified repository files and symbols; never invent paths or endpoints.',
+    apiKeyEnvVar: 'GEMINI_REPOSITORY_EXPLORER_API_KEY',
   },
   architecture_research: {
     roleId: 'architecture_research',
@@ -318,6 +326,7 @@ export const SPECIALIST_ROLE_REGISTRY: Readonly<Record<SpecialistRoleId, Special
     capabilities: ['dependency_graph', 'call_graph', 'impact_analysis'],
     systemDirective:
       'Operate as Architecture Research AI under Research AI. Separate observed call/dependency edges from inferred risks.',
+    apiKeyEnvVar: 'GEMINI_ARCHITECTURE_RESEARCH_API_KEY',
   },
   documentation_research: {
     roleId: 'documentation_research',
@@ -339,6 +348,7 @@ export const SPECIALIST_ROLE_REGISTRY: Readonly<Record<SpecialistRoleId, Special
     capabilities: ['docs_research', 'api_compatibility', 'tradeoff_analysis'],
     systemDirective:
       'Operate as Documentation Research AI under Research AI. Label official docs, community notes, and inference distinctly.',
+    apiKeyEnvVar: 'GEMINI_DOCUMENTATION_RESEARCH_API_KEY',
   },
 
   // Reviewer (2)
@@ -369,6 +379,7 @@ export const SPECIALIST_ROLE_REGISTRY: Readonly<Record<SpecialistRoleId, Special
     capabilities: ['code_review', 'contract_review', 'architecture_review'],
     systemDirective:
       'Operate as Code and Architecture Reviewer under Reviewer AI. Inspect actual diffs and evidence independently; never modify files.',
+    apiKeyEnvVar: 'GEMINI_CODE_ARCHITECTURE_REVIEW_API_KEY',
   },
   security_regression_review: {
     roleId: 'security_regression_review',
@@ -398,6 +409,7 @@ export const SPECIALIST_ROLE_REGISTRY: Readonly<Record<SpecialistRoleId, Special
     capabilities: ['security_review', 'regression_review', 'data_exposure_check'],
     systemDirective:
       'Operate as Security and Regression Reviewer under Reviewer AI (not a 6th core AI). Deterministic server policy checks remain authoritative; never modify files.',
+    apiKeyEnvVar: 'GEMINI_SECURITY_REGRESSION_REVIEW_API_KEY',
   },
 
   // Testing (2)
@@ -426,6 +438,7 @@ export const SPECIALIST_ROLE_REGISTRY: Readonly<Record<SpecialistRoleId, Special
     capabilities: ['unit_tests', 'integration_tests', 'contract_verification'],
     systemDirective:
       'Operate as Unit and Integration Testing AI under Testing AI. Record exact evidence; mark unrun checks NOT_RUN and never fabricate passes.',
+    apiKeyEnvVar: 'GEMINI_UNIT_INTEGRATION_TESTING_API_KEY',
   },
   ui_android_build_testing: {
     roleId: 'ui_android_build_testing',
@@ -452,6 +465,7 @@ export const SPECIALIST_ROLE_REGISTRY: Readonly<Record<SpecialistRoleId, Special
     capabilities: ['ui_verification', 'rebuild_preflight', 'android_build_verification'],
     systemDirective:
       'Operate as UI, Android and Build Testing AI under Testing AI. Clearly state browser checks do not prove native Android compilation or physical-device execution.',
+    apiKeyEnvVar: 'GEMINI_UI_ANDROID_BUILD_TESTING_API_KEY',
   },
 };
 
@@ -507,6 +521,9 @@ export function validateSpecialistRegistryInvariants(): { ok: boolean; errors: s
     }
     if (parent.readOnlyByDefault && !profile.readOnlyByDefault) {
       errors.push(`Read-only department "${parent.id}" cannot contain writable role "${roleId}".`);
+    }
+    if (!/^GEMINI_[A-Z0-9_]+_API_KEY$/.test(profile.apiKeyEnvVar)) {
+      errors.push(`Role "${roleId}" has invalid apiKeyEnvVar "${profile.apiKeyEnvVar}".`);
     }
     for (const toolName of profile.allowedToolNames) {
       if (!parent.allowedToolNames.includes(toolName)) {

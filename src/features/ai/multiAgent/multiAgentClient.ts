@@ -106,8 +106,19 @@ export interface AgentCredentialStatusClient {
   agentId: AgentId;
   displayName: string;
   available: boolean;
-  source: 'role_key' | 'shared_fallback' | 'missing';
+  source: 'role_key' | 'parent_role_key' | 'shared_fallback' | 'missing';
   envVarChecked: string;
+  sharedQuotaDisclosure: string | null;
+}
+
+export interface SpecialistCredentialStatusClient {
+  roleId: string;
+  parentAgentId: AgentId;
+  displayName: string;
+  available: boolean;
+  source: 'role_key' | 'parent_role_key' | 'shared_fallback' | 'missing';
+  envVarChecked: string;
+  fallbackEnvVarChecked: string;
   sharedQuotaDisclosure: string | null;
 }
 
@@ -120,6 +131,10 @@ export interface MultiAgentHealthInfo {
   allDedicatedKeys: boolean;
   usingSharedFallback: boolean;
   agents: AgentCredentialStatusClient[];
+  specialistCount?: number;
+  allDedicatedSpecialistKeys?: boolean;
+  specialistUsingFallback?: boolean;
+  specialists?: SpecialistCredentialStatusClient[];
   store: MultiAgentStoreInfoClient;
   unlimitedRunDuration: boolean;
   maxRunDurationMs: number | null;

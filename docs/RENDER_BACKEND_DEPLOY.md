@@ -25,6 +25,11 @@ This repository includes a ready-to-deploy Render Blueprint (`render.yaml`) and 
      - `GEMINI_REVIEWER_API_KEY`
      - `GEMINI_RESEARCH_API_KEY`
      - `GEMINI_TESTING_API_KEY`
+   - *(Optional dedicated per-specialist helper keys — fall back to parent core agent key, then `GEMINI_API_KEY`)*:
+     - **Developer helpers:** `GEMINI_FRONTEND_API_KEY`, `GEMINI_BACKEND_API_KEY`, `GEMINI_ANDROID_API_KEY`, `GEMINI_DATABASE_API_KEY`, `GEMINI_INTEGRATION_API_KEY`
+     - **Research helpers:** `GEMINI_REPOSITORY_EXPLORER_API_KEY`, `GEMINI_ARCHITECTURE_RESEARCH_API_KEY`, `GEMINI_DOCUMENTATION_RESEARCH_API_KEY`
+     - **Reviewer helpers:** `GEMINI_CODE_ARCHITECTURE_REVIEW_API_KEY`, `GEMINI_SECURITY_REGRESSION_REVIEW_API_KEY`
+     - **Testing helpers:** `GEMINI_UNIT_INTEGRATION_TESTING_API_KEY`, `GEMINI_UI_ANDROID_BUILD_TESTING_API_KEY`
    - `REA_ALLOWED_ORIGINS`: Comma-separated exact origins allowed to call your Render API from outside the hosted web page. For a Capacitor Android APK, use:
      ```text
      https://localhost,capacitor://localhost
@@ -55,7 +60,7 @@ The GitHub Actions workflow (`.github/workflows/android-apk.yml`) automatically 
    ```text
    https://apk-inspector-rea-backend.onrender.com
    ```
-3. Push a new version tag (e.g., `v2.0.102`) or run the **Public Android Release** workflow.
+3. Push a new version tag (e.g., `v2.0.103`) or run the **Public Android Release** workflow.
 
 ### Security Guarantees
 - `GEMINI_API_KEY` and all optional `GEMINI_*_API_KEY` role keys are read strictly on the Render server from `process.env`.

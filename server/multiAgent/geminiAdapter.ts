@@ -8,12 +8,16 @@ import {
 import { sanitizeReplayStepsForThoughtSignatures } from '../../src/features/ai/reaAgentMemory.ts';
 import {
   CORE_AGENT_IDS,
+  SPECIALIST_ROLE_IDS,
   getAgentDefinition,
+  getSpecialistRoleProfile,
   isToolAllowedForAgent,
+  isToolAllowedForSpecialistRole,
   type AgentId,
+  type SpecialistRoleId,
 } from '../../src/features/ai/multiAgent/index.ts';
 
-export type CredentialSource = 'role_key' | 'shared_fallback' | 'missing';
+export type CredentialSource = 'role_key' | 'parent_role_key' | 'shared_fallback' | 'missing';
 
 export interface AgentCredentialStatus {
   agentId: AgentId;
@@ -24,6 +28,17 @@ export interface AgentCredentialStatus {
   sharedQuotaDisclosure: string | null;
 }
 
+export interface SpecialistCredentialStatus {
+  roleId: SpecialistRoleId;
+  parentAgentId: AgentId;
+  displayName: string;
+  available: boolean;
+  source: CredentialSource;
+  envVarChecked: string;
+  fallbackEnvVarChecked: string;
+  sharedQuotaDisclosure: string | null;
+}
+
 export interface MultiAgentCredentialSummary {
   model: string;
   fallbackModel: string | null;
@@ -31,8 +46,11 @@ export interface MultiAgentCredentialSummary {
   anyAvailable: boolean;
   allDedicatedKeys: boolean;
   usingSharedFallback: boolean;
+  allDedicatedSpecialistKeys: boolean;
+  specialistUsingFallback: boolean;
   quotaDisclosure: string;
   agents: Record<AgentId, AgentCredentialStatus>;
+  specialists: Record<SpecialistRoleId, SpecialistCredentialStatus>;
 }
 
 export interface ProviderTokenUsage {
@@ -111,6 +129,97 @@ export function getAgentCredentialStatus(
   };
 }
 
+function getSpecialistApiKeyInternal(
+  roleId: SpecialistRoleId,
+  env?: NodeJS.ProcessEnv,
+  allowLegacyFallback = true,
+): {
+  apiKey: string | null;
+  source: CredentialSource;
+  envVarChecked: string;
+  fallbackEnvVarChecked: string;
+  parentAgentId: AgentId;
+  displayName: string;
+} {
+  const sourceEnv = resolveEnv(env);
+  const profile = getSpecialistRoleProfile(roleId);
+  if (!profile) {
+    throw new Error(`Unknown specialist role "${String(roleId)}".`);
+  }
+  const parentDef = getAgentDefinition(profile.parentAgentId);
+  const specialistKey = sourceEnv[profile.apiKeyEnvVar]?.trim();
+  if (specialistKey) {
+    return {
+      apiKey: specialistKey,
+      source: 'role_key',
+      envVarChecked: profile.apiKeyEnvVar,
+      fallbackEnvVarChecked: parentDef.apiKeyEnvVar,
+      parentAgentId: profile.parentAgentId,
+      displayName: profile.displayName,
+    };
+  }
+  const parentKey = sourceEnv[parentDef.apiKeyEnvVar]?.trim();
+  if (parentKey) {
+    return {
+      apiKey: parentKey,
+      source: 'parent_role_key',
+      envVarChecked: profile.apiKeyEnvVar,
+      fallbackEnvVarChecked: parentDef.apiKeyEnvVar,
+      parentAgentId: profile.parentAgentId,
+      displayName: profile.displayName,
+    };
+  }
+  if (allowLegacyFallback) {
+    const legacyKey = sourceEnv.GEMINI_API_KEY?.trim();
+    if (legacyKey) {
+      return {
+        apiKey: legacyKey,
+        source: 'shared_fallback',
+        envVarChecked: profile.apiKeyEnvVar,
+        fallbackEnvVarChecked: parentDef.apiKeyEnvVar,
+        parentAgentId: profile.parentAgentId,
+        displayName: profile.displayName,
+      };
+    }
+  }
+  return {
+    apiKey: null,
+    source: 'missing',
+    envVarChecked: profile.apiKeyEnvVar,
+    fallbackEnvVarChecked: parentDef.apiKeyEnvVar,
+    parentAgentId: profile.parentAgentId,
+    displayName: profile.displayName,
+  };
+}
+
+/**
+ * Returns secret-free configuration status for one specialist helper role.
+ * Resolution order: dedicated specialist key -> parent core agent key -> GEMINI_API_KEY -> missing.
+ */
+export function getSpecialistCredentialStatus(
+  roleId: SpecialistRoleId,
+  env?: NodeJS.ProcessEnv,
+  allowLegacyFallback = true,
+): SpecialistCredentialStatus {
+  const resolved = getSpecialistApiKeyInternal(roleId, env, allowLegacyFallback);
+  const sharedQuotaDisclosure =
+    resolved.source === 'parent_role_key'
+      ? `Using parent ${resolved.fallbackEnvVarChecked} fallback; quota limits may be shared with parent agent.`
+      : resolved.source === 'shared_fallback'
+        ? `Using shared GEMINI_API_KEY fallback; quota limits may be shared with other agents.`
+        : null;
+  return {
+    roleId,
+    parentAgentId: resolved.parentAgentId,
+    displayName: resolved.displayName,
+    available: resolved.apiKey !== null,
+    source: resolved.source,
+    envVarChecked: resolved.envVarChecked,
+    fallbackEnvVarChecked: resolved.fallbackEnvVarChecked,
+    sharedQuotaDisclosure,
+  };
+}
+
 export function getMultiAgentCredentialSummary(
   env?: NodeJS.ProcessEnv,
   allowLegacyFallback = true,
@@ -129,6 +238,18 @@ export function getMultiAgentCredentialSummary(
     if (status.source === 'shared_fallback') usingSharedFallback = true;
   }
 
+  const specialists = {} as Record<SpecialistRoleId, SpecialistCredentialStatus>;
+  let allDedicatedSpecialistKeys = true;
+  let specialistUsingFallback = false;
+  for (const roleId of SPECIALIST_ROLE_IDS) {
+    const specStatus = getSpecialistCredentialStatus(roleId, sourceEnv, allowLegacyFallback);
+    specialists[roleId] = specStatus;
+    if (specStatus.source !== 'role_key') allDedicatedSpecialistKeys = false;
+    if (specStatus.source === 'parent_role_key' || specStatus.source === 'shared_fallback') {
+      specialistUsingFallback = true;
+    }
+  }
+
   return {
     model: sourceEnv.REA_AI_MODEL?.trim() || REA_AI_MODEL,
     fallbackModel: getConfiguredFallbackModel(sourceEnv),
@@ -136,9 +257,12 @@ export function getMultiAgentCredentialSummary(
     anyAvailable,
     allDedicatedKeys,
     usingSharedFallback,
+    allDedicatedSpecialistKeys,
+    specialistUsingFallback,
     quotaDisclosure:
       'Separate API keys do not guarantee separate provider quotas; quota is determined by account/billing project settings.',
     agents,
+    specialists,
   };
 }
 
@@ -148,6 +272,23 @@ export function createAgentGeminiClient(
   allowLegacyFallback = true,
 ): GoogleGenAI | null {
   const { apiKey } = getAgentApiKeyInternal(agentId, env, allowLegacyFallback);
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+export function createSpecialistGeminiClient(
+  roleId: SpecialistRoleId,
+  env?: NodeJS.ProcessEnv,
+  allowLegacyFallback = true,
+): GoogleGenAI | null {
+  const { apiKey } = getSpecialistApiKeyInternal(roleId, env, allowLegacyFallback);
   if (!apiKey) return null;
   return new GoogleGenAI({
     apiKey,
@@ -244,6 +385,8 @@ export function classifyAgentProviderError(err: unknown): ClassifiedProviderErro
 
 export interface AgentTurnInvocationInput {
   agentId: AgentId;
+  /** Optional specialist helper role under agentId; resolves specialist key -> parent key -> GEMINI_API_KEY. */
+  specialistRoleId?: SpecialistRoleId;
   inputText: string;
   inputSteps?: unknown[];
   systemInstructionOverride?: string;
@@ -254,7 +397,7 @@ export interface AgentTurnInvocationInput {
   perCallTimeoutMs?: number;
   allowLegacyFallback?: boolean;
   env?: NodeJS.ProcessEnv;
-  clientFactory?: (agentId: AgentId) => Pick<GoogleGenAI, 'interactions'> | null;
+  clientFactory?: (agentId: AgentId, specialistRoleId?: SpecialistRoleId) => Pick<GoogleGenAI, 'interactions'> | null;
 }
 
 export interface AgentTurnInvocationOutput {
@@ -323,10 +466,37 @@ export async function invokeAgentTurn(
   const def = getAgentDefinition(input.agentId);
   const env = resolveEnv(input.env);
   const allowFallback = input.allowLegacyFallback ?? true;
-  const credStatus = getAgentCredentialStatus(input.agentId, env, allowFallback);
+  const specialistProfile = input.specialistRoleId
+    ? getSpecialistRoleProfile(input.specialistRoleId)
+    : null;
+  if (input.specialistRoleId && (!specialistProfile || specialistProfile.parentAgentId !== input.agentId)) {
+    return {
+      ok: false,
+      agentId: input.agentId,
+      model: input.model?.trim() || env.REA_AI_MODEL?.trim() || REA_AI_MODEL,
+      credentialSource: 'missing',
+      retryCount: 0,
+      usedFallbackModel: false,
+      durationMs: Math.max(0, Date.now() - startedMs),
+      error: {
+        status: 400,
+        code: 'PROVIDER_ERROR',
+        message: `Specialist role "${String(input.specialistRoleId)}" does not belong to agent "${input.agentId}".`,
+        retryable: false,
+        pauseForQuota: false,
+        retryAfterSeconds: null,
+      },
+    };
+  }
+
+  const credStatus = specialistProfile
+    ? getSpecialistCredentialStatus(specialistProfile.roleId, env, allowFallback)
+    : getAgentCredentialStatus(input.agentId, env, allowFallback);
   const client = input.clientFactory
-    ? input.clientFactory(input.agentId)
-    : createAgentGeminiClient(input.agentId, env, allowFallback);
+    ? input.clientFactory(input.agentId, specialistProfile?.roleId)
+    : specialistProfile
+      ? createSpecialistGeminiClient(specialistProfile.roleId, env, allowFallback)
+      : createAgentGeminiClient(input.agentId, env, allowFallback);
 
   if (!client) {
     return {
@@ -340,7 +510,7 @@ export async function invokeAgentTurn(
       error: {
         status: 503,
         code: 'UNAVAILABLE',
-        message: `${def.displayName} is unavailable: no server API key configured (${def.apiKeyEnvVar}).`,
+        message: `${specialistProfile?.displayName ?? def.displayName} is unavailable: no server API key configured (${specialistProfile?.apiKeyEnvVar ?? def.apiKeyEnvVar}).`,
         retryable: false,
         pauseForQuota: false,
         retryAfterSeconds: null,
@@ -348,9 +518,14 @@ export async function invokeAgentTurn(
     };
   }
 
-  const candidateNames = input.requestedToolNames ?? def.allowedToolNames;
+  const candidateNames =
+    input.requestedToolNames ??
+    (specialistProfile ? specialistProfile.allowedToolNames : def.allowedToolNames);
   const filteredTools = REA_AGENT_TOOL_DECLARATIONS.filter(
-    (t) => candidateNames.includes(t.name) && isToolAllowedForAgent(input.agentId, t.name),
+    (t) =>
+      candidateNames.includes(t.name) &&
+      isToolAllowedForAgent(input.agentId, t.name) &&
+      (!specialistProfile || isToolAllowedForSpecialistRole(specialistProfile.roleId, t.name)),
   );
   const primaryModel = input.model?.trim() || env.REA_AI_MODEL?.trim() || REA_AI_MODEL;
   const explicitFallback =
