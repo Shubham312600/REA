@@ -1,3 +1,12 @@
+# REA v2.0.101 (`versionCode: 203`, tag `v2.0.101`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Bug Fix — Workforce V2 `REA_FF_*` Environment Flags Ignored in Production Server:**
+  - Fixed `server.ts` to explicitly forward `process.env` into both `buildMultiAgentHealthPayload(multiAgentOrchestrator, process.env)` and `createMultiAgentRouter({ ..., env: process.env })`.
+  - Defaulted `env = process.env` in `buildMultiAgentHealthPayload()` and `effectiveEnv = options.env ?? process.env` across all feature-flag checks inside `createMultiAgentRouter()` (`server/multiAgent/router.ts`), because `readWorkforceFeatureFlagsFromEnv(undefined)` intentionally returns all `false` in browser-safe code.
+  - Added `src/engines/workforceEnvFallback.test.ts` verifying that omitted `env` options read `process.env.REA_FF_*` on both the health payload and `/api/ai/workforce/contract`, synced `docs/RELEASE_CHECKLIST.md`, and bumped version parity to `2.0.101` / `203`.
+- **Git Note:** No `.git` directory exists inside the build container; push `v2.0.101` via the GitHub integration and deploy updated Firestore rules manually.
+
 # REA v2.0.100 (`versionCode: 202`, tag `v2.0.100`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

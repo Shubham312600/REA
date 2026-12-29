@@ -162,7 +162,7 @@ function paramStr(req: express.Request, key: string): string {
  */
 export function buildMultiAgentHealthPayload(
   orchestrator: MultiAgentOrchestrator,
-  env?: NodeJS.ProcessEnv,
+  env: NodeJS.ProcessEnv = process.env,
 ) {
   const creds = getMultiAgentCredentialSummary(env);
   const storeInfo = orchestrator.store.getInfo();
@@ -216,6 +216,7 @@ export function buildMultiAgentHealthPayload(
 export function createMultiAgentRouter(options: MultiAgentRouterOptions): express.Router {
   const router = express.Router();
   const { orchestrator, worker, resolveCaller, issueSession, isTrustedOrigin } = options;
+  const effectiveEnv: NodeJS.ProcessEnv = options.env ?? process.env;
   const rateLimitPerMin =
     typeof options.rateLimitPerMin === 'number' &&
     Number.isFinite(options.rateLimitPerMin) &&
@@ -1291,7 +1292,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     res.json({
       ok: true,
       contract: getWorkforceContractSnapshot(),
-      featureFlags: readWorkforceFeatureFlagsFromEnv(options.env),
+      featureFlags: readWorkforceFeatureFlagsFromEnv(effectiveEnv),
     });
   });
 
@@ -1331,7 +1332,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       const activeModelSessions = workers.filter((w) => w.activeModelSessionId !== null).length;
       res.json({
         ok: true,
-        featureFlags: readWorkforceFeatureFlagsFromEnv(options.env),
+        featureFlags: readWorkforceFeatureFlagsFromEnv(effectiveEnv),
         sizingDefaults: DEFAULT_WORKFORCE_SIZING,
         counts: {
           persistedWorkers: workers.length,
@@ -1439,7 +1440,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -1511,7 +1512,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -1555,7 +1556,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -1581,7 +1582,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -1618,7 +1619,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -1667,7 +1668,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.task_swarms_enabled) {
       res.status(403).json({
         ok: false,
@@ -1705,7 +1706,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.task_swarms_enabled) {
       res.status(403).json({
         ok: false,
@@ -1733,7 +1734,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.task_swarms_enabled) {
       res.status(403).json({
         ok: false,
@@ -1797,7 +1798,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -1847,7 +1848,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -2079,7 +2080,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -2211,7 +2212,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -2323,7 +2324,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -2370,7 +2371,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -2397,7 +2398,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -2478,7 +2479,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -2549,7 +2550,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -2620,7 +2621,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -2662,7 +2663,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -2694,7 +2695,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -2725,7 +2726,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -2777,7 +2778,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
@@ -2821,7 +2822,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
@@ -2860,7 +2861,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
@@ -2913,7 +2914,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
@@ -2963,7 +2964,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
@@ -3007,7 +3008,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
@@ -3042,7 +3043,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
@@ -3083,7 +3084,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
@@ -3143,7 +3144,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
@@ -3175,7 +3176,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.isolated_workspaces_enabled) {
       res.status(403).json({
         ok: false,
@@ -3561,7 +3562,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
@@ -3624,7 +3625,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
@@ -3657,7 +3658,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
@@ -3712,7 +3713,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
@@ -3747,7 +3748,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
@@ -3779,7 +3780,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
@@ -3831,7 +3832,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
@@ -3879,7 +3880,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.mission_mode_enabled) {
       res.status(403).json({
         ok: false,
@@ -4060,7 +4061,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -4230,7 +4231,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.workforce_v2_enabled) {
       res.status(403).json({
         ok: false,
@@ -4280,7 +4281,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.repo_intel_enabled) {
       res.status(403).json({
         ok: false,
@@ -4416,7 +4417,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     if (!verifyMutationCsrf(req, res, caller)) return;
-    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    const flags = readWorkforceFeatureFlagsFromEnv(effectiveEnv);
     if (!flags.effective.repo_intel_enabled) {
       res.status(403).json({
         ok: false,

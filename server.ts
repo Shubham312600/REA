@@ -550,7 +550,7 @@ async function startServer() {
   });
 
   app.get('/api/ai/health', (req, res) => {
-    const multiAgent = buildMultiAgentHealthPayload(multiAgentOrchestrator);
+    const multiAgent = buildMultiAgentHealthPayload(multiAgentOrchestrator, process.env);
     const configured = Boolean(process.env.GEMINI_API_KEY?.trim()) || multiAgent.anyAvailable;
     const hasSession = resolveMultiAgentCaller(req) !== null;
     res.json({
@@ -575,6 +575,7 @@ async function startServer() {
       issueSession: issueMultiAgentSession,
       isTrustedOrigin: isTrustedMutationOrigin,
       rateLimitPerMin,
+      env: process.env,
     }),
   );
 
