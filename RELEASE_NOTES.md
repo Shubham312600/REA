@@ -1,3 +1,132 @@
+# REA v2.0.84 (`versionCode: 186`, tag `v2.0.84`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 12 (Edit Transaction Manager, Patch Stacking & Three-Way Merge):**
+  - Added `server/multiAgent/patchMerger.ts` providing deterministic line-level three-way merging (`threeWayMergeText`) that auto-merges non-overlapping edits cleanly and preserves explicit conflict hunks without silent overwrite, plus unified diff generation and acyclic patch-stack DAG validation.
+  - Added `server/multiAgent/editTransactionManager.ts` enforcing server-side fencing tokens via `LeaseManager`, immutable base-revision checks, dependent patch-stack parent links, atomic integration commits with workspace closure & lease release, exact pre-commit snapshot rollbacks, and direct persistence into existing `ai_code_changesets` (zero duplicate changeset store).
+  - Exported from `server/multiAgent/index.ts`, attached `orchestrator.editTransactions` in `server/multiAgent/orchestrator.ts`, and added owner-scoped `/workforce/transactions`, `/workforce/transactions/submit`, `/workforce/transactions/:txId/commit`, `/workforce/transactions/:txId/rollback`, and `/workforce/merge/three-way` routes (mutations CSRF-protected and gated on `workforce_v2_enabled`).
+  - Added `src/engines/workforceBatch12Transactions.test.ts` and bumped version parity to `2.0.84` / `186`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.84` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.83 (`versionCode: 185`, tag `v2.0.83`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 11 (Isolated Workspaces, File/Symbol Leases & Fencing Tokens):**
+  - Added additive migration `server/multiAgent/store/migrations/015_workspaces_leases_and_transactions.sql` (with manual rollback guidance) and mirrored `worker_workspaces`, `worker_file_leases`, and `edit_transactions` (referencing existing `ai_code_changesets`) in `src/db/schema.ts` without modifying migrations `001`–`014`.
+  - Added `server/multiAgent/workspaceManager.ts` providing isolated per-worker patch-overlay workspaces anchored to immutable `baseRevision`, path-traversal and size caps, crash preservation of unsubmitted overlays, archival cleanup, and owner isolation.
+  - Added `server/multiAgent/leaseManager.ts` implementing Spec Section 11.6 exclusive file/symbol/module leases with parent-child conflict rules, monotonic per-resource `fencingToken` generation, stale-worker renewal rejection, server-side `validateFencingToken`, and expired/orphaned lease reconciliation.
+  - Exported from `server/multiAgent/index.ts`, attached `orchestrator.workspaces` and `orchestrator.leases` in `server/multiAgent/orchestrator.ts`, and added owner-scoped `/workforce/workspaces` and `/workforce/leases` routes (mutations CSRF-protected and gated on `workforce_v2_enabled`).
+  - Added `src/engines/workforceBatch11WorkspacesLeases.test.ts` and bumped version parity to `2.0.83` / `185`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.83` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.82 (`versionCode: 184`, tag `v2.0.82`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 10 (Autonomous Layered Project Memory & Hygiene):**
+  - Added additive migration `server/multiAgent/store/migrations/014_layered_memory_and_missions.sql` (with manual rollback guidance) and mirrored `workforce_layered_memories` and `workforce_missions` in `src/db/schema.ts` without modifying migrations `001`–`013`.
+  - Added `server/multiAgent/memoryManager.ts` implementing Spec Section 28.8 with 5 memory classes (`project`, `technical`, `task`, `failure`, `operational`), secret redaction, automatic deduplication, conflict detection (`disputed`), evidence-gated confirmation & superseding, change/revision-driven staleness invalidation, bounded scope/revision-aware retrieval, retention/expiry hygiene, and strict owner/project-scoped deletion.
+  - Exported from `server/multiAgent/index.ts`, attached `orchestrator.layeredMemory` in `server/multiAgent/orchestrator.ts`, and added owner-scoped `GET /workforce/memory`, `POST /workforce/memory`, `POST /workforce/memory/:memoryId/confirm`, `POST /workforce/memory/invalidate`, `POST /workforce/memory/hygiene`, and `DELETE /workforce/memory/project/:projectId` routes (mutations CSRF-protected and gated on `workforce_v2_enabled`).
+  - Added `src/engines/workforceBatch10Memory.test.ts` and bumped version parity to `2.0.82` / `184`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.82` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.81 (`versionCode: 183`, tag `v2.0.81`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 9 (Shared Task Awareness, Duplicate Coalescing & Change-Impact Alerts):**
+  - Added `server/multiAgent/taskAwarenessService.ts` implementing Spec Sections 10.3–10.6 on top of the existing `DynamicTaskAllocator` registry and `LiveEventStream` / `OutboxPublisher` (zero duplicate registries or queues).
+  - Implemented authoritative preflight awareness snapshots (`getPreflightSnapshot`), multi-signal duplicate/overlap detection (`classifyTaskOverlap` / `detectDuplicates`) preventing silent merges when acceptance criteria diverge, auditable coalescing decisions (`recordCoalescingDecision`), targeted dependency subscriptions (`workforce_dependency_subscriptions` shape), category-aware change-impact alerts with worker context staleness marking and refresh acknowledgements, and overdue blocking-question escalation (`recipient -> department_core -> lead`) without stalling non-blocking messages.
+  - Exported from `server/multiAgent/index.ts`, attached `orchestrator.awareness` in `server/multiAgent/orchestrator.ts`, and added owner-scoped `/workforce/awareness/preflight`, `/workforce/awareness/duplicates`, `/workforce/awareness/decisions`, `/workforce/subscriptions`, `/workforce/subscriptions/:subscriptionId`, `/workforce/awareness/change-impact`, `/workforce/awareness/alerts`, and `/workforce/awareness/context/refresh` routes (mutations CSRF-protected and gated on `workforce_v2_enabled`).
+  - Added `src/engines/workforceBatch9Awareness.test.ts` and bumped version parity to `2.0.81` / `183`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.81` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.80 (`versionCode: 182`, tag `v2.0.80`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 8 (Universal Any-to-Any Message Bus, Transactional Outbox & Live Stream):**
+  - Added additive migration `server/multiAgent/store/migrations/013_comms_outbox_and_awareness.sql` (with rollback guidance) and mirrored `workforce_outbox_events`, `workforce_message_receipts`, and `workforce_dependency_subscriptions` in `src/db/schema.ts` without modifying migrations `001`–`012`.
+  - Added `server/multiAgent/outboxPublisher.ts` providing monotonic `EventCursor` sequencing, idempotency-key deduplication, exponential backoff retry, dead-letter isolation/replay, and separate delivery vs processing acknowledgements.
+  - Added `server/multiAgent/liveEventStream.ts` providing an owner-isolated, bounded live event hub backed by `OutboxPublisher` where client disconnects never interrupt backend execution.
+  - Extended existing `server/multiAgent/messageBus.ts` with permission-scoped `publishAnyToAny` (preserving legacy `publish()`), attached `outbox` and `liveStream` to `MultiAgentOrchestrator` (`server/multiAgent/orchestrator.ts`), and added owner-scoped `/workforce/events/replay`, `/workforce/events/stream` (SSE), `/workforce/outbox/dead-letters`, `/workforce/messages/any-to-any`, and `/workforce/messages/:messageId/ack` routes on `server/multiAgent/router.ts`.
+  - Added `src/engines/workforceBatch8CommsOutbox.test.ts` and bumped version parity to `2.0.80` / `182`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.80` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.79 (`versionCode: 181`, tag `v2.0.79`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 7 (Temporary Task Swarms & Shared Intelligence Blackboard):**
+  - Added `server/multiAgent/swarmManager.ts` enforcing Spec Section 7 swarm eligibility gates (blocking single-file/simple questions, mostly sequential work, single-discipline teams, and plans without clear integration/review ownership), bounded worker counts (`2`–`8`), budget/TTL deadlines with auto-expiration, pool reuse via `WorkerPoolManager`, and clean dissolution wiping worker private context while preserving auditable member history.
+  - Added `server/multiAgent/blackboardService.ts` implementing the typed project-scoped Shared Intelligence Blackboard (Spec 28.3.1) with secret redaction, automatic conflict detection (`disputed`), evidence-gated validation/reconciliation, revision staleness tracking, expiry handling, and bounded summary formatting.
+  - Attached `swarms` and `blackboard` to the single `MultiAgentOrchestrator` (`server/multiAgent/orchestrator.ts`), exported from `server/multiAgent/index.ts`, and added owner-scoped `/workforce/swarms` (mutations gated on `task_swarms_enabled`) and `/workforce/blackboard` (mutations gated on `workforce_v2_enabled`) CSRF-protected routes on `server/multiAgent/router.ts`.
+  - Added `src/engines/workforceBatch7SwarmsBlackboard.test.ts` and bumped version parity to `2.0.79` / `181`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.79` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.78 (`versionCode: 180`, tag `v2.0.78`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 6 (Hierarchical Parent/Child Task Graph & Dynamic Fair Scheduler):**
+  - Added additive migration `server/multiAgent/store/migrations/012_task_graph_and_swarms.sql` (with rollback guidance) and mirrored `workforce_tasks`, `task_swarms`, and `blackboard_entries` in `src/db/schema.ts` without modifying migrations `001`–`011`.
+  - Added `src/features/ai/multiAgent/hierarchicalTaskGraph.ts` (exported via `src/features/ai/multiAgent/index.ts`) providing parent/child hierarchy & cycle validation, depth/root computation, child completion rollup enforcement (Spec 16), subtree cancellation planning, and starvation-free aged/fair priority scoring.
+  - Added `server/multiAgent/dynamicAllocator.ts` reusing the existing `WorkerPoolManager` and `ProviderHealthTracker` (zero duplicate pools/queues) with per-agent quota cooldown isolation, checkpoint-preserving preemption, and safe subtree cancellation; attached `allocator` to `MultiAgentOrchestrator` (`server/multiAgent/orchestrator.ts`) and exported from `server/multiAgent/index.ts`.
+  - Added owner-scoped `GET /workforce/tasks` and feature-flag-gated CSRF-protected `POST /workforce/tasks`, `POST /workforce/schedule`, `POST /workforce/tasks/:taskId/preempt`, and `POST /workforce/tasks/:taskId/cancel` routes on `server/multiAgent/router.ts`.
+  - Added `src/engines/workforceBatch6TaskGraph.test.ts` and bumped version parity to `2.0.78` / `180`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.78` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.77 (`versionCode: 179`, tag `v2.0.77`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 5 (Intelligence Graph Fusion, Change Impact & Bounded Context Retrieval):**
+  - Added `server/multiAgent/repoIntelligence/{graphFusion,impactAnalyzer,contextRetriever,driftDetector}.ts` and exported them from `server/multiAgent/repoIntelligence/index.ts`.
+  - Reuses the existing `ProjectIntelligenceGraph` engine (`buildProjectIntelligenceGraph` / `upsertIntelligenceNodesAndEdges`) and accepts optional `CallGraphModel` reachability metadata without creating duplicate parsing or graph engines.
+  - Added conservative Change Impact Analysis (Spec 28.2.4) escalating risk on stale/partial/missing indexes, unresolved relative imports, SQL migrations, security files, and Android/native bridge boundaries; added bounded secret-redacted context retrieval with 1-hop neighbor ranking; added evidence-backed Architecture Drift & Code Health proposals (Spec 28.2.5) strictly requiring human review (`autoActionAllowed: false`).
+  - Integrated `buildDependencyGraph`, `fuseWithProjectGraph`, `analyzeImpact`, `retrieveContext`, and `detectDrift` directly onto `RepositoryIndexService` (`orchestrator.repoIndex`), added optional `repoContext` to `server/multiAgent/contextBuilder.ts` preserving Reviewer independence, and exposed owner-scoped `/repository/graph`, `/repository/context`, `/repository/drift`, plus feature-flag-gated CSRF-protected `POST /repository/impact` on `server/multiAgent/router.ts`.
+  - Added `src/engines/workforceBatch5RepoGraph.test.ts` and bumped version parity to `2.0.77` / `179`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.77` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.76 (`versionCode: 178`, tag `v2.0.76`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 4 (Incremental Repository Scanner & Multi-Language Symbol Index):**
+  - Added additive migration `server/multiAgent/store/migrations/011_repository_intelligence.sql` (with rollback guidance) and mirrored `repository_indexes` and `repository_symbols` in `src/db/schema.ts`.
+  - Added `server/multiAgent/repoIntelligence/{parser,scanner,indexStore,index}.ts` supporting JS/TS, Kotlin/Java, XML, SQL, JSON, Gradle, and Markdown with content-hash incremental re-parsing, path-traversal/ignore/size guards, secret redaction before indexing, explicit binary/unsupported/partial disclosures, owner isolation, and staleness tracking.
+  - Attached `repoIndex` to the existing `MultiAgentOrchestrator` (`server/multiAgent/orchestrator.ts`) and added feature-flag-gated `POST /repository/index` plus owner-scoped `GET /repository/search` and `GET /repository/symbols` on `server/multiAgent/router.ts`.
+  - Added `src/engines/workforceBatch4RepoIndex.test.ts` and bumped version parity to `2.0.76` / `178`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.76` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.75 (`versionCode: 177`, tag `v2.0.75`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 3 (Reusable Worker Pool, Floating Capacities & Safe Context Reset):**
+  - Added `server/multiAgent/workerPoolManager.ts` managing the initial 6-slot reusable pool (4 cross-department floating + 2 specialist home slots), serialized per-owner concurrent claims, hard global ceiling (20) and per-department cap (8), heartbeat tracking, stale recovery (`recovering` / `offline`), and zero-leak private-context reset with monotonic `contextEpoch` bumps on release/reassignment.
+  - Attached `workerPool` directly to the existing `MultiAgentOrchestrator` (`server/multiAgent/orchestrator.ts`) and exported it from `server/multiAgent/index.ts`.
+  - Extended `server/multiAgent/contextBuilder.ts` with optional `workerIsolation` metadata displaying worker slot, department/role, and `contextEpoch`.
+  - Added owner-scoped `/workforce/workers`, `/workforce/assignments`, `/workforce/events`, feature-flag-gated `POST /workforce/pool/ensure`, and CSRF-guarded `POST /workforce/workers/:workerId/release` routes on `server/multiAgent/router.ts`.
+  - Added `src/engines/workforceBatch3Pool.test.ts` and bumped version parity to `2.0.75` / `177`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.75` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.74 (`versionCode: 176`, tag `v2.0.74`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 2 (Specialist Role Registry & Department Model):**
+  - Added `src/features/ai/multiAgent/specialistRegistry.ts` defining the 12 versioned specialist role profiles across 4 departments (`developer`: 5, `research`: 3, `reviewer`: 2 including `security_regression_review`, `testing`: 2), with zero 6th permanent core AI.
+  - Added `evaluateSpecialistToolPolicy` to `src/features/ai/multiAgent/toolPolicy.ts` enforcing strict least-privilege inheritance (specialist roles can only narrow, never expand, parent core-agent permissions).
+  - Added additive migration `server/multiAgent/store/migrations/010_workforce_roles_and_pool.sql` (with rollback guidance) and mirrored `agent_role_profiles`, `agent_workers`, `worker_assignments`, and `workforce_events` in `src/db/schema.ts`, `server/multiAgent/store/types.ts`, `memoryStore.ts`, and `postgresStore.ts`.
+  - Added read-only `GET /roles` and caller-scoped `GET /workforce/pool` endpoints on the existing multi-agent router (`server/multiAgent/router.ts`), keeping role profiles distinct from active model sessions.
+  - Added `src/engines/workforceBatch2Roles.test.ts` and bumped version parity to `2.0.74` / `176`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.74` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.73 (`versionCode: 175`, tag `v2.0.73`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 1 (Compatibility Contract, Feature Flags & Invariant Suite):**
+  - Added `src/features/ai/multiAgent/featureFlags.ts` defining dependency-aware Workforce V2 rollout flags (`workforce_v2_enabled`, `repo_intel_enabled`, `task_swarms_enabled`, `isolated_workspaces_enabled`, `war_room_live_enabled`, `mission_mode_enabled`), all defaulting safely to `false`.
+  - Added `src/features/ai/multiAgent/workforceContracts.ts` codifying the 5 permanent core agents, 12 specialist role profiles across 4 departments (`security_regression_review` under `reviewer`), sizing defaults/ceilings (6 initial, 6–12 target, 20 max, 8/department), distinct logical-identity vs. model-session kinds, correlation envelopes, and monotonic event cursors.
+  - Added optional additive `schemaVersion` fields to `AgentMessage` and `AgentEventRecord` in `src/features/ai/multiAgent/types.ts` and re-exported Batch 1 modules from `src/features/ai/multiAgent/index.ts`.
+  - Hardened `server/multiAgent/store/redact.ts` for additional secret key patterns (`signingKey`, `keystore`, `bearer`, `credential`, `sshKey`) while explicitly allowlisting numeric `fencingToken` / `fencing_token` alongside token telemetry counters.
+  - Exposed secret-free `workforceContract` and `featureFlags` metadata on `buildMultiAgentHealthPayload` and added read-only `GET /workforce/contract` on the existing multi-agent router (`server/multiAgent/router.ts`).
+  - Added `docs/WORKFORCE_COMPATIBILITY_MAP.md` and `src/engines/workforceBatch1Contracts.test.ts`.
+  - Bumped version parity to `2.0.73` / `175`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.73` from the owner workstation and deploy updated Firestore rules manually.
+
 # REA v2.0.72 (`versionCode: 174`, tag `v2.0.72`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

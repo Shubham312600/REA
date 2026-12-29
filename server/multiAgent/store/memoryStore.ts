@@ -22,6 +22,16 @@ import type {
   ToolRequestRecord,
   ToolRequestStatus,
 } from '../../../src/features/ai/multiAgent/types.ts';
+import type {
+  AgentWorkerRecord,
+  SpecialistRoleProfile,
+  WorkerAssignmentRecord,
+  WorkforceEventRecord,
+} from '../../../src/features/ai/multiAgent/specialistRegistry.ts';
+import type {
+  SpecialistDepartmentId,
+  SpecialistRoleId,
+} from '../../../src/features/ai/multiAgent/workforceContracts.ts';
 import { redactForPersistence } from './redact.ts';
 import type {
   CompleteToolRequestResult,
@@ -104,6 +114,10 @@ export class InMemoryMultiAgentStore implements MultiAgentStore {
   private readonly codeChangesets = new Map<string, CodeChangesetRecord>();
   private readonly events = new Map<string, AgentEventRecord[]>();
   private readonly checkpoints = new Map<string, CheckpointRecord[]>();
+  private readonly roleProfiles = new Map<string, SpecialistRoleProfile>();
+  private readonly workers = new Map<string, AgentWorkerRecord>();
+  private readonly workerAssignments = new Map<string, WorkerAssignmentRecord>();
+  private readonly workforceEvents: WorkforceEventRecord[] = [];
 
   constructor(opts: InMemoryStoreOptions = {}) {
     this.maxRunsPerOwner = Math.max(5, opts.maxRunsPerOwner ?? 50);
@@ -1456,6 +1470,110 @@ export class InMemoryMultiAgentStore implements MultiAgentStore {
       .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
       .slice(0, limit)
       .map((c) => redactForPersistence(c));
+  }
+
+  async upsertRoleProfile(profile: SpecialistRoleProfile): Promise<SpecialistRoleProfile> {
+    const clean: SpecialistRoleProfile = {
+      ...profile,
+      allowedToolNames: [...profile.allowedToolNames],
+      capabilities: [...profile.capabilities],
+      deliverables: [...profile.deliverables],
+    };
+    this.roleProfiles.set(clean.roleId, clean);
+    return { ...clean };
+  }
+
+  async listRoleProfiles(department?: SpecialistDepartmentId): Promise<SpecialistRoleProfile[]> {
+    const all = Array.from(this.roleProfiles.values());
+    const filtered = department ? all.filter((p) => p.department === department) : all;
+    return filtered.map((p) => ({
+      ...p,
+      allowedToolNames: [...p.allowedToolNames],
+      capabilities: [...p.capabilities],
+      deliverables: [...p.deliverables],
+    }));
+  }
+
+  async upsertWorker(worker: AgentWorkerRecord): Promise<AgentWorkerRecord> {
+    const clean = redactForPersistence({ ...worker });
+    this.workers.set(clean.workerId, clean);
+    return redactForPersistence(clean);
+  }
+
+  async getWorker(workerId: string): Promise<AgentWorkerRecord | null> {
+    const found = this.workers.get(workerId);
+    return found ? redactForPersistence(found) : null;
+  }
+
+  async listWorkers(query?: {
+    ownerId?: string;
+    department?: SpecialistDepartmentId;
+    runId?: string;
+  }): Promise<AgentWorkerRecord[]> {
+    return Array.from(this.workers.values())
+      .filter((w) => {
+        if (query?.ownerId && w.ownerId !== query.ownerId) return false;
+        if (query?.department && w.currentDepartment !== query.department) return false;
+        if (query?.runId && w.currentRunId !== query.runId) return false;
+        return true;
+      })
+      .sort((a, b) => a.workerId.localeCompare(b.workerId))
+      .map((w) => redactForPersistence(w));
+  }
+
+  async upsertWorkerAssignment(assignment: WorkerAssignmentRecord): Promise<WorkerAssignmentRecord> {
+    const clean = redactForPersistence({ ...assignment });
+    this.workerAssignments.set(clean.id, clean);
+    return redactForPersistence(clean);
+  }
+
+  async listWorkerAssignments(query: {
+    ownerId: string;
+    runId?: string;
+    workerId?: string;
+    roleId?: SpecialistRoleId;
+    limit?: number;
+  }): Promise<WorkerAssignmentRecord[]> {
+    const limit = Math.max(1, Math.min(500, Math.floor(query.limit ?? 100)));
+    return Array.from(this.workerAssignments.values())
+      .filter((a) => {
+        if (a.ownerId !== query.ownerId) return false;
+        if (query.runId && a.runId !== query.runId) return false;
+        if (query.workerId && a.workerId !== query.workerId) return false;
+        if (query.roleId && a.roleId !== query.roleId) return false;
+        return true;
+      })
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, limit)
+      .map((a) => redactForPersistence(a));
+  }
+
+  async appendWorkforceEvent(event: WorkforceEventRecord): Promise<WorkforceEventRecord> {
+    const clean = redactForPersistence({ ...event });
+    this.workforceEvents.push(clean);
+    if (this.workforceEvents.length > 5000) {
+      this.workforceEvents.splice(0, this.workforceEvents.length - 5000);
+    }
+    return redactForPersistence(clean);
+  }
+
+  async listWorkforceEvents(query: {
+    ownerId?: string;
+    runId?: string;
+    workerId?: string;
+    limit?: number;
+  }): Promise<WorkforceEventRecord[]> {
+    const limit = Math.max(1, Math.min(500, Math.floor(query.limit ?? 100)));
+    return this.workforceEvents
+      .filter((e) => {
+        if (query.ownerId && e.ownerId !== query.ownerId) return false;
+        if (query.runId && e.runId !== query.runId) return false;
+        if (query.workerId && e.workerId !== query.workerId) return false;
+        return true;
+      })
+      .slice(-limit)
+      .reverse()
+      .map((e) => redactForPersistence(e));
   }
 
   async pruneExpired(opts?: {

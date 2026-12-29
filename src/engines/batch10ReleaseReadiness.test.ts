@@ -16,9 +16,9 @@ describe('Batch 10 — Release Readiness, Truthfulness & Spec Compliance (Sectio
     assert.equal(DEFAULT_RUN_BUDGET.maxRunDurationMs, null);
   });
 
-  it('contains all 9 ordered SQL migrations with zero DATABASE_URL references in DB/store/Render code', () => {
+  it('keeps baseline migrations 001-009 immutable, includes ordered Workforce migrations, and has zero DATABASE_URL references', () => {
     const migrationFiles = readdirSync('server/multiAgent/store/migrations').sort();
-    assert.deepEqual(migrationFiles, [
+    const expectedBaseline = [
       '001_multi_agent.sql',
       '002_schema_migrations.sql',
       '003_approvals_and_tool_requests.sql',
@@ -28,7 +28,12 @@ describe('Batch 10 — Release Readiness, Truthfulness & Spec Compliance (Sectio
       '007_provider_usage_and_audit.sql',
       '008_safe_git_changesets.sql',
       '009_oauth_and_git_sessions.sql',
-    ]);
+      '010_workforce_roles_and_pool.sql',
+    ];
+    assert.deepEqual(migrationFiles.slice(0, expectedBaseline.length), expectedBaseline);
+    for (const file of migrationFiles) {
+      assert.match(file, /^\d{3}_[a-z0-9_]+\.sql$/);
+    }
 
     const checkedPaths = [
       'src/db/schema.ts',
@@ -137,23 +142,23 @@ describe('Batch 10 — Release Readiness, Truthfulness & Spec Compliance (Sectio
     assert.equal(bundle.excludedItemCount, 2);
   });
 
-  it('maintains final v2.0.72 (174) version parity and keeps release decision at NO-GO', () => {
+  it('maintains final v2.0.84 (186) version parity and keeps release decision at NO-GO', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
-    assert.equal(pkg.version, '2.0.72');
-    assert.equal(APP_BUILD_INFO.versionName, '2.0.72');
-    assert.equal(APP_BUILD_INFO.versionCode, 174);
-    assert.equal(TESTING_LAB_VERSION, '2.0.72');
+    assert.equal(pkg.version, '2.0.84');
+    assert.equal(APP_BUILD_INFO.versionName, '2.0.84');
+    assert.equal(APP_BUILD_INFO.versionCode, 186);
+    assert.equal(TESTING_LAB_VERSION, '2.0.84');
 
     const checklist = readFileSync('docs/RELEASE_CHECKLIST.md', 'utf8');
-    assert.match(checklist, /2.0.72/);
-    assert.match(checklist, /versionCode: 174/);
+    assert.match(checklist, /2.0.84/);
+    assert.match(checklist, /versionCode: 186/);
     assert.match(checklist, /NO-GO/);
 
     const notes = readFileSync('RELEASE_NOTES.md', 'utf8');
-    assert.match(notes, /# REA v2.0.72/);
+    assert.match(notes, /# REA v2.0.84/);
     assert.match(notes, /NO-GO/);
 
     const wf = readFileSync('.github/workflows/android-apk.yml', 'utf8');
-    assert.match(wf, /e\.g\., v2.0.72/);
+    assert.match(wf, /e\.g\., v2.0.84/);
   });
 });

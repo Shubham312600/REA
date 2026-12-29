@@ -20,6 +20,16 @@ import type {
   ToolRequestRecord,
   ToolRequestStatus,
 } from '../../../src/features/ai/multiAgent/types.ts';
+import type {
+  AgentWorkerRecord,
+  SpecialistRoleProfile,
+  WorkerAssignmentRecord,
+  WorkforceEventRecord,
+} from '../../../src/features/ai/multiAgent/specialistRegistry.ts';
+import type {
+  SpecialistDepartmentId,
+  SpecialistRoleId,
+} from '../../../src/features/ai/multiAgent/workforceContracts.ts';
 
 export interface MultiAgentStoreInfo {
   mode: 'memory' | 'postgres';
@@ -278,6 +288,32 @@ export interface MultiAgentStore {
     repoKey?: string;
     limit?: number;
   }): Promise<CodeChangesetRecord[]>;
+
+  // Workforce Specialist Roles, Pool, Assignments & Events (migration 010)
+  upsertRoleProfile(profile: SpecialistRoleProfile): Promise<SpecialistRoleProfile>;
+  listRoleProfiles(department?: SpecialistDepartmentId): Promise<SpecialistRoleProfile[]>;
+  upsertWorker(worker: AgentWorkerRecord): Promise<AgentWorkerRecord>;
+  getWorker(workerId: string): Promise<AgentWorkerRecord | null>;
+  listWorkers(query?: {
+    ownerId?: string;
+    department?: SpecialistDepartmentId;
+    runId?: string;
+  }): Promise<AgentWorkerRecord[]>;
+  upsertWorkerAssignment(assignment: WorkerAssignmentRecord): Promise<WorkerAssignmentRecord>;
+  listWorkerAssignments(query: {
+    ownerId: string;
+    runId?: string;
+    workerId?: string;
+    roleId?: SpecialistRoleId;
+    limit?: number;
+  }): Promise<WorkerAssignmentRecord[]>;
+  appendWorkforceEvent(event: WorkforceEventRecord): Promise<WorkforceEventRecord>;
+  listWorkforceEvents(query: {
+    ownerId?: string;
+    runId?: string;
+    workerId?: string;
+    limit?: number;
+  }): Promise<WorkforceEventRecord[]>;
 
   // Retention
   pruneExpired(opts?: {

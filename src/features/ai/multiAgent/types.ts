@@ -338,6 +338,7 @@ export interface AgentMessage {
   messageType: MessageType;
   createdAt: string;
   correlationId?: string;
+  schemaVersion?: number;
   payload: Record<string, unknown>;
 }
 
@@ -549,6 +550,7 @@ export interface AgentEventRecord {
   taskId: string | null;
   agentId: AgentId | null;
   eventType: string;
+  schemaVersion?: number;
   safePayload: Record<string, unknown>;
   createdAt: string;
 }

@@ -2,14 +2,38 @@ import express from 'express';
 import {
   CORE_AGENT_IDS,
   DEFAULT_RUN_BUDGET,
+  DEFAULT_WORKFORCE_SIZING,
+  SPECIALIST_DEPARTMENTS,
+  SPECIALIST_ROLE_IDS,
   TASK_MEMORY_CATEGORIES,
   aggregateRunTiming,
+  getWorkforceContractSnapshot,
+  groupSpecialistRolesByDepartment,
+  listSpecialistRoleProfiles,
+  readWorkforceFeatureFlagsFromEnv,
 } from '../../src/features/ai/multiAgent/index.ts';
 import { getMissingSqlEnvVars, isDurableStoreRequired } from '../../src/db/migrations.ts';
 import { getMultiAgentCredentialSummary } from './geminiAdapter.ts';
 import type { DurableJobWorker } from './durableWorker.ts';
 import type { MultiAgentOrchestrator } from './orchestrator.ts';
 import { redactForPersistence } from './store/index.ts';
+import { BLACKBOARD_ENTRY_TYPES, type BlackboardEntryType } from './blackboardService.ts';
+import type {
+  ChangeImpactCategory,
+  ChangeImpactRequiredAction,
+  CoalescingDecisionType,
+  TaskOverlapClassification,
+} from './taskAwarenessService.ts';
+import {
+  LAYERED_MEMORY_CLASSES,
+  type LayeredMemoryClass,
+  type LayeredMemoryConfidence,
+  type LayeredMemorySensitivity,
+} from './memoryManager.ts';
+import type { WorkspaceIsolationMode, WorkspaceStatus } from './workspaceManager.ts';
+import type { LeaseResourceType, LeaseStatus } from './leaseManager.ts';
+import type { EditTransactionStatus } from './editTransactionManager.ts';
+import { threeWayMergeText } from './patchMerger.ts';
 import type {
   AgentJobRecord,
   AuditAction,
@@ -123,6 +147,12 @@ export function buildMultiAgentHealthPayload(
     missingSqlEnvVars: storeInfo.mode === 'postgres' ? [] : getMissingSqlEnvVars(env),
     unlimitedRunDuration: DEFAULT_RUN_BUDGET.maxRunDurationMs === null,
     maxRunDurationMs: DEFAULT_RUN_BUDGET.maxRunDurationMs,
+    workforceContract: {
+      schemaVersion: getWorkforceContractSnapshot().schemaVersion,
+      specialistRoleCount: getWorkforceContractSnapshot().specialistRoles.length,
+      sizingDefaults: getWorkforceContractSnapshot().sizingDefaults,
+    },
+    featureFlags: readWorkforceFeatureFlagsFromEnv(env),
   };
 }
 
@@ -1214,6 +1244,2074 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       quotaDisclosure: creds.quotaDisclosure,
       agents: providerHealth,
     });
+  });
+
+  // GET /workforce/contract — secret-free Workforce V2 compatibility contract & effective flags
+  router.get('/workforce/contract', (_req, res) => {
+    res.json({
+      ok: true,
+      contract: getWorkforceContractSnapshot(),
+      featureFlags: readWorkforceFeatureFlagsFromEnv(options.env),
+    });
+  });
+
+  // GET /roles — 12 versioned specialist role profiles (optionally filtered by department)
+  router.get('/roles', (req, res) => {
+    const deptParam = typeof req.query['department'] === 'string' ? req.query['department'] : undefined;
+    const validDept =
+      deptParam && (SPECIALIST_DEPARTMENTS as readonly string[]).includes(deptParam)
+        ? (deptParam as (typeof SPECIALIST_DEPARTMENTS)[number])
+        : undefined;
+    if (deptParam && !validDept) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_DEPARTMENT',
+        message: `Department must be one of: ${SPECIALIST_DEPARTMENTS.join(', ')}.`,
+      });
+      return;
+    }
+    const roles = listSpecialistRoleProfiles(validDept);
+    res.json({
+      ok: true,
+      department: validDept ?? null,
+      count: roles.length,
+      roles,
+      byDepartment: validDept ? undefined : groupSpecialistRolesByDepartment(),
+      note: 'Role profiles are reusable capability definitions, not active model sessions.',
+    });
+  });
+
+  // GET /workforce/pool — caller-scoped reusable worker pool snapshot (real persisted records only)
+  router.get('/workforce/pool', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    try {
+      const workers = await orchestrator.store.listWorkers({ ownerId: caller.ownerId });
+      const activeAssignments = workers.filter((w) => w.currentTaskId !== null).length;
+      const activeModelSessions = workers.filter((w) => w.activeModelSessionId !== null).length;
+      res.json({
+        ok: true,
+        featureFlags: readWorkforceFeatureFlagsFromEnv(options.env),
+        sizingDefaults: DEFAULT_WORKFORCE_SIZING,
+        counts: {
+          persistedWorkers: workers.length,
+          floatingWorkers: workers.filter((w) => w.poolKind === 'floating').length,
+          activeAssignments,
+          activeModelSessions,
+        },
+        workers,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'WORKFORCE_POOL_ERROR',
+        message: sanitizeErrorMessage(err, 'Failed to load worker pool snapshot.'),
+      });
+    }
+  });
+
+  // GET /workforce/workers — caller-scoped worker pool list
+  router.get('/workforce/workers', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    try {
+      const deptParam = typeof req.query['department'] === 'string' ? req.query['department'] : undefined;
+      const validDept =
+        deptParam && (SPECIALIST_DEPARTMENTS as readonly string[]).includes(deptParam)
+          ? (deptParam as (typeof SPECIALIST_DEPARTMENTS)[number])
+          : undefined;
+      const runId = typeof req.query['runId'] === 'string' && isSafeId(req.query['runId'])
+        ? req.query['runId']
+        : undefined;
+      const workers = await orchestrator.store.listWorkers({
+        ownerId: caller.ownerId,
+        department: validDept,
+        runId,
+      });
+      res.json({ ok: true, workers });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'WORKFORCE_WORKERS_ERROR',
+        message: sanitizeErrorMessage(err, 'Failed to load workers.'),
+      });
+    }
+  });
+
+  // GET /workforce/assignments — caller-scoped assignment history
+  router.get('/workforce/assignments', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const runId = typeof req.query['runId'] === 'string' && isSafeId(req.query['runId'])
+      ? req.query['runId']
+      : undefined;
+    const workerId = typeof req.query['workerId'] === 'string' && isSafeId(req.query['workerId'])
+      ? req.query['workerId']
+      : undefined;
+    const limit = parseLimit(req.query['limit'], 100, 500);
+    try {
+      const assignments = await orchestrator.store.listWorkerAssignments({
+        ownerId: caller.ownerId,
+        runId,
+        workerId,
+        limit,
+      });
+      res.json({ ok: true, assignments });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'WORKFORCE_ASSIGNMENTS_ERROR',
+        message: sanitizeErrorMessage(err, 'Failed to load worker assignments.'),
+      });
+    }
+  });
+
+  // GET /workforce/events — caller-scoped workforce lifecycle events
+  router.get('/workforce/events', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const runId = typeof req.query['runId'] === 'string' && isSafeId(req.query['runId'])
+      ? req.query['runId']
+      : undefined;
+    const workerId = typeof req.query['workerId'] === 'string' && isSafeId(req.query['workerId'])
+      ? req.query['workerId']
+      : undefined;
+    const limit = parseLimit(req.query['limit'], 100, 500);
+    try {
+      const events = await orchestrator.store.listWorkforceEvents({
+        ownerId: caller.ownerId,
+        runId,
+        workerId,
+        limit,
+      });
+      res.json({ ok: true, events });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'WORKFORCE_EVENTS_ERROR',
+        message: sanitizeErrorMessage(err, 'Failed to load workforce events.'),
+      });
+    }
+  });
+
+  // POST /workforce/pool/ensure — feature-flag-gated idempotent pool initialization
+  router.post('/workforce/pool/ensure', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be turned on before initializing the reusable worker pool.',
+      });
+      return;
+    }
+    try {
+      const workers = await orchestrator.workerPool.ensurePoolForOwner(caller.ownerId);
+      res.json({ ok: true, workers, sizing: orchestrator.workerPool.getSizing() });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'WORKFORCE_POOL_INIT_ERROR',
+        message: sanitizeErrorMessage(err, 'Failed to initialize worker pool.'),
+      });
+    }
+  });
+
+  // POST /workforce/workers/:workerId/release — release worker and wipe private context
+  router.post('/workforce/workers/:workerId/release', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const workerId = paramStr(req, 'workerId');
+    if (!isSafeId(workerId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_WORKER_ID', message: 'Invalid worker ID.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { expectedContextEpoch?: unknown; reason?: unknown };
+    const result = await orchestrator.workerPool.releaseWorker({
+      ownerId: caller.ownerId,
+      workerId,
+      expectedContextEpoch:
+        typeof body.expectedContextEpoch === 'number' && Number.isInteger(body.expectedContextEpoch)
+          ? body.expectedContextEpoch
+          : undefined,
+      reason: typeof body.reason === 'string' ? body.reason.slice(0, 300) : undefined,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({
+      ok: true,
+      worker: result.worker,
+      wipedPrivateContext: result.wipedPrivateContext,
+    });
+  });
+
+  // GET /workforce/tasks — owner-scoped hierarchical task list and tree summary
+  router.get('/workforce/tasks', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const runId =
+      typeof req.query['runId'] === 'string' && isSafeId(req.query['runId'])
+        ? req.query['runId']
+        : undefined;
+    const tasks = orchestrator.allocator.listTasks({ ownerId: caller.ownerId, runId });
+    const summary = orchestrator.allocator.getTaskTreeSummary(caller.ownerId, runId);
+    res.json({ ok: true, tasks, summary });
+  });
+
+  // POST /workforce/tasks — feature-flag-gated hierarchical task tree registration
+  router.post('/workforce/tasks', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to register hierarchical workforce tasks.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as { tasks?: unknown };
+    if (!Array.isArray(body.tasks)) {
+      res.status(400).json({ ok: false, code: 'INVALID_TASKS_PAYLOAD', message: 'tasks[] is required.' });
+      return;
+    }
+    const rawTasks = body.tasks.slice(0, 100).map((item) => {
+      const t = (item ?? {}) as Record<string, unknown>;
+      return {
+        taskId: typeof t.taskId === 'string' ? t.taskId : '',
+        ownerId: caller.ownerId,
+        runId: typeof t.runId === 'string' ? t.runId : '',
+        parentTaskId: typeof t.parentTaskId === 'string' ? t.parentTaskId : null,
+        swarmId: typeof t.swarmId === 'string' ? t.swarmId : null,
+        roleId: (typeof t.roleId === 'string' ? t.roleId : '') as (typeof SPECIALIST_ROLE_IDS)[number],
+        title: typeof t.title === 'string' ? t.title : '',
+        objective: typeof t.objective === 'string' ? t.objective : '',
+        priority: (typeof t.priority === 'string' ? t.priority : 'normal') as 'low' | 'normal' | 'high' | 'critical',
+        dependsOn: Array.isArray(t.dependsOn)
+          ? t.dependsOn.filter((d): d is string => typeof d === 'string').slice(0, 50)
+          : [],
+      };
+    });
+    const result = orchestrator.allocator.registerTaskTree(caller.ownerId, rawTasks);
+    if (!result.ok) {
+      res.status(400).json({ ok: false, code: 'INVALID_TASK_HIERARCHY', errors: result.errors });
+      return;
+    }
+    res.status(201).json({ ok: true, tasks: result.tasks, summary: result.summary });
+  });
+
+  // POST /workforce/schedule — feature-flag-gated fair scheduling tick
+  router.post('/workforce/schedule', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to run the dynamic fair scheduler.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as { maxAssignments?: unknown; providerThrottled?: unknown };
+    const decision = await orchestrator.allocator.scheduleNext({
+      ownerId: caller.ownerId,
+      maxAssignments:
+        typeof body.maxAssignments === 'number' && Number.isFinite(body.maxAssignments)
+          ? body.maxAssignments
+          : undefined,
+      providerThrottled: body.providerThrottled === true,
+    });
+    res.json({ ok: true, decision });
+  });
+
+  // POST /workforce/tasks/:taskId/preempt — checkpoint & release worker safely
+  router.post('/workforce/tasks/:taskId/preempt', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to preempt workforce tasks.',
+      });
+      return;
+    }
+    const taskId = paramStr(req, 'taskId');
+    if (!isSafeId(taskId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_TASK_ID', message: 'Invalid task ID.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { checkpointSummary?: unknown; reason?: unknown };
+    const result = await orchestrator.allocator.preemptAndCheckpointTask({
+      ownerId: caller.ownerId,
+      taskId,
+      checkpointSummary:
+        typeof body.checkpointSummary === 'string'
+          ? body.checkpointSummary
+          : 'Preempted by scheduler.',
+      reason: typeof body.reason === 'string' ? body.reason.slice(0, 300) : undefined,
+    });
+    if (!result.ok) {
+      const status = result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, task: result.task, releasedWorkerId: result.releasedWorkerId });
+  });
+
+  // POST /workforce/tasks/:taskId/cancel — cancel parent and non-terminal descendants safely
+  router.post('/workforce/tasks/:taskId/cancel', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to cancel workforce tasks.',
+      });
+      return;
+    }
+    const taskId = paramStr(req, 'taskId');
+    if (!isSafeId(taskId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_TASK_ID', message: 'Invalid task ID.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { reason?: unknown };
+    const result = await orchestrator.allocator.cancelTaskSubtree({
+      ownerId: caller.ownerId,
+      taskId,
+      reason: typeof body.reason === 'string' ? body.reason.slice(0, 300) : undefined,
+    });
+    if (!result.ok) {
+      const status = result.code === 'NOT_FOUND' ? 404 : 403;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({
+      ok: true,
+      cancelledTaskIds: result.cancelledTaskIds,
+      releasedWorkerIds: result.releasedWorkerIds,
+    });
+  });
+
+  // GET /workforce/swarms — owner-scoped temporary task swarms
+  router.get('/workforce/swarms', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const runId =
+      typeof req.query['runId'] === 'string' && isSafeId(req.query['runId'])
+        ? req.query['runId']
+        : undefined;
+    const swarms = orchestrator.swarms.listSwarms({ ownerId: caller.ownerId, runId });
+    res.json({ ok: true, swarms });
+  });
+
+  // POST /workforce/swarms — propose a bounded temporary task swarm (gated on task_swarms_enabled)
+  router.post('/workforce/swarms', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.task_swarms_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'task_swarms_enabled (and workforce_v2_enabled) must be enabled to create task swarms.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const roleIds = Array.isArray(body.roleIds)
+      ? body.roleIds.filter((r): r is (typeof SPECIALIST_ROLE_IDS)[number] => typeof r === 'string')
+      : [];
+    const result = orchestrator.swarms.proposeSwarm({
+      ownerId: caller.ownerId,
+      runId: typeof body.runId === 'string' ? body.runId : '',
+      parentTaskId: typeof body.parentTaskId === 'string' ? body.parentTaskId : '',
+      purpose: typeof body.purpose === 'string' ? body.purpose : '',
+      roleIds,
+      workPackageCount: typeof body.workPackageCount === 'number' ? body.workPackageCount : 0,
+      isSingleFileOrSimpleQuestion: body.isSingleFileOrSimpleQuestion === true,
+      isMostlySequential: body.isMostlySequential === true,
+      hasIntegrationAndReviewPlan: body.hasIntegrationAndReviewPlan === true,
+      maxWorkers: typeof body.maxWorkers === 'number' ? body.maxWorkers : undefined,
+      ttlMs: typeof body.ttlMs === 'number' ? body.ttlMs : undefined,
+    });
+    if (!result.ok) {
+      res.status(400).json({ ok: false, code: result.code, reasons: result.reasons });
+      return;
+    }
+    res.status(201).json({ ok: true, swarm: result.swarm });
+  });
+
+  // POST /workforce/swarms/:swarmId/activate — acquire bounded workers for swarm
+  router.post('/workforce/swarms/:swarmId/activate', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.task_swarms_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'task_swarms_enabled must be enabled to activate task swarms.',
+      });
+      return;
+    }
+    const swarmId = paramStr(req, 'swarmId');
+    if (!isSafeId(swarmId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_SWARM_ID', message: 'Invalid swarm ID.' });
+      return;
+    }
+    const result = await orchestrator.swarms.activateSwarm({ ownerId: caller.ownerId, swarmId });
+    if (!result.ok) {
+      const status = result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, ...result });
+  });
+
+  // POST /workforce/swarms/:swarmId/dissolve — dissolve swarm and return workers cleanly to pool
+  router.post('/workforce/swarms/:swarmId/dissolve', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.task_swarms_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'task_swarms_enabled must be enabled to dissolve task swarms.',
+      });
+      return;
+    }
+    const swarmId = paramStr(req, 'swarmId');
+    if (!isSafeId(swarmId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_SWARM_ID', message: 'Invalid swarm ID.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { summary?: unknown; finalStatus?: unknown };
+    const finalStatus =
+      body.finalStatus === 'cancelled' || body.finalStatus === 'expired'
+        ? body.finalStatus
+        : 'dissolved';
+    const result = await orchestrator.swarms.dissolveSwarm({
+      ownerId: caller.ownerId,
+      swarmId,
+      finalStatus,
+      summary: typeof body.summary === 'string' ? body.summary : undefined,
+    });
+    if (!result.ok) {
+      const status = result.code === 'NOT_FOUND' ? 404 : 403;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, ...result });
+  });
+
+  // GET /workforce/blackboard — owner- and project-scoped structured blackboard entries
+  router.get('/workforce/blackboard', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = typeof req.query['projectId'] === 'string' ? req.query['projectId'].trim() : '';
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Valid projectId is required.' });
+      return;
+    }
+    const rawType = typeof req.query['entryType'] === 'string' ? req.query['entryType'].trim() : '';
+    const entryType =
+      rawType && (BLACKBOARD_ENTRY_TYPES as readonly string[]).includes(rawType)
+        ? (rawType as BlackboardEntryType)
+        : undefined;
+    const entries = orchestrator.blackboard.listEntries({
+      ownerId: caller.ownerId,
+      projectId,
+      entryType,
+    });
+    const summary = orchestrator.blackboard.getBoundedSummary({
+      ownerId: caller.ownerId,
+      projectId,
+    });
+    res.json({ ok: true, projectId, entries, summary });
+  });
+
+  // POST /workforce/blackboard — post typed fact with automatic conflict detection
+  router.post('/workforce/blackboard', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to post blackboard entries.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    const entryType = typeof body.entryType === 'string' ? body.entryType.trim() : '';
+    const key = typeof body.key === 'string' ? body.key.trim() : '';
+    if (
+      !isSafeId(projectId) ||
+      !(BLACKBOARD_ENTRY_TYPES as readonly string[]).includes(entryType) ||
+      !key ||
+      typeof body.value !== 'object' ||
+      body.value === null ||
+      Array.isArray(body.value)
+    ) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_BLACKBOARD_ENTRY',
+        message: `Valid projectId, entryType (${BLACKBOARD_ENTRY_TYPES.join('|')}), key, and object value are required.`,
+      });
+      return;
+    }
+    const result = orchestrator.blackboard.postEntry({
+      ownerId: caller.ownerId,
+      projectId,
+      runId: typeof body.runId === 'string' ? body.runId : null,
+      swarmId: typeof body.swarmId === 'string' ? body.swarmId : null,
+      entryType: entryType as BlackboardEntryType,
+      key,
+      value: body.value as Record<string, unknown>,
+      sourceEvidenceIds: Array.isArray(body.sourceEvidenceIds)
+        ? body.sourceEvidenceIds.filter((s): s is string => typeof s === 'string')
+        : [],
+      baseRevision: typeof body.baseRevision === 'string' ? body.baseRevision : null,
+      expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : null,
+    });
+    res.status(201).json({ ok: true, ...result });
+  });
+
+  // POST /workforce/blackboard/:entryId/validate — evidence-gated fact validation & conflict reconciliation
+  router.post('/workforce/blackboard/:entryId/validate', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to validate blackboard entries.',
+      });
+      return;
+    }
+    const entryId = paramStr(req, 'entryId');
+    if (!isSafeId(entryId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_ENTRY_ID', message: 'Invalid entry ID.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { evidenceIds?: unknown; resolveConflicts?: unknown };
+    const evidenceIds = Array.isArray(body.evidenceIds)
+      ? body.evidenceIds.filter((e): e is string => typeof e === 'string')
+      : [];
+    const result = orchestrator.blackboard.validateEntry({
+      ownerId: caller.ownerId,
+      entryId,
+      evidenceIds,
+      resolveConflicts: body.resolveConflicts !== false,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 400;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, ...result });
+  });
+
+  // GET /workforce/events/replay — cursor-resumable REST replay backed by outbox
+  router.get('/workforce/events/replay', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const afterCursor = typeof req.query['after'] === 'string' ? req.query['after'].trim() : null;
+    const projectId =
+      typeof req.query['projectId'] === 'string' && isSafeId(req.query['projectId'])
+        ? req.query['projectId']
+        : undefined;
+    const runId =
+      typeof req.query['runId'] === 'string' && isSafeId(req.query['runId'])
+        ? req.query['runId']
+        : undefined;
+    const limit = parseLimit(req.query['limit'], 50, 200);
+    const page = orchestrator.outbox.listAfterCursor({
+      ownerId: caller.ownerId,
+      projectId,
+      runId,
+      afterCursor,
+      limit,
+    });
+    res.json({ ok: true, ...page });
+  });
+
+  // GET /workforce/events/stream — owner-isolated SSE stream with cursor replay and heartbeat
+  router.get('/workforce/events/stream', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const afterCursor = typeof req.query['after'] === 'string' ? req.query['after'].trim() : null;
+    const projectId =
+      typeof req.query['projectId'] === 'string' && isSafeId(req.query['projectId'])
+        ? req.query['projectId']
+        : undefined;
+    const runId =
+      typeof req.query['runId'] === 'string' && isSafeId(req.query['runId'])
+        ? req.query['runId']
+        : undefined;
+
+    const sub = orchestrator.liveStream.subscribe({
+      ownerId: caller.ownerId,
+      projectId,
+      runId,
+      onEvent: (event) => {
+        res.write(`id: ${event.cursor}\nevent: workforce_event\ndata: ${JSON.stringify(event)}\n\n`);
+      },
+    });
+    if (!sub.ok) {
+      res.status(429).json({ ok: false, code: sub.code, message: sub.reason });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const replay = orchestrator.outbox.listAfterCursor({
+      ownerId: caller.ownerId,
+      projectId,
+      runId,
+      afterCursor,
+      limit: 100,
+    });
+    for (const event of replay.events) {
+      res.write(`id: ${event.cursor}\nevent: workforce_event\ndata: ${JSON.stringify(event)}\n\n`);
+    }
+
+    const heartbeat = setInterval(() => {
+      res.write(': heartbeat\n\n');
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      sub.unsubscribe();
+    });
+  });
+
+  // GET /workforce/outbox/dead-letters — owner-scoped dead-letter event inspection
+  router.get('/workforce/outbox/dead-letters', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const limit = parseLimit(req.query['limit'], 50, 200);
+    res.json({ ok: true, events: orchestrator.outbox.listDeadLetters(caller.ownerId, limit) });
+  });
+
+  // POST /workforce/messages/any-to-any — permission-scoped any-to-any messaging with idempotency
+  router.post('/workforce/messages/any-to-any', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled for any-to-any workforce messaging.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const result = orchestrator.messageBus.publishAnyToAny({
+      ownerId: caller.ownerId,
+      projectId: typeof body.projectId === 'string' ? body.projectId : null,
+      runId: typeof body.runId === 'string' ? body.runId : null,
+      taskId: typeof body.taskId === 'string' ? body.taskId : null,
+      fromIdentity: typeof body.fromIdentity === 'string' ? body.fromIdentity : '',
+      toIdentity: typeof body.toIdentity === 'string' ? body.toIdentity : '',
+      messageType: typeof body.messageType === 'string' ? body.messageType : '',
+      payload:
+        typeof body.payload === 'object' && body.payload !== null && !Array.isArray(body.payload)
+          ? (body.payload as Record<string, unknown>)
+          : {},
+      correlationId: typeof body.correlationId === 'string' ? body.correlationId : null,
+      idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : null,
+    });
+    if (!result.ok) {
+      res.status(result.code === 'PERMISSION_DENIED' ? 403 : 400).json({ ok: false, ...result });
+      return;
+    }
+    if (!result.deduplicated) {
+      await orchestrator.liveStream.publishAndBroadcast({
+        ownerId: caller.ownerId,
+        projectId: result.message.projectId,
+        runId: result.message.runId,
+        taskId: result.message.taskId,
+        eventType: 'MESSAGE_SENT',
+        payload: {
+          messageId: result.message.messageId,
+          fromIdentity: result.message.fromIdentity,
+          toIdentity: result.message.toIdentity,
+          messageType: result.message.messageType,
+        },
+        correlationId: result.message.correlationId,
+        idempotencyKey: result.message.idempotencyKey
+          ? `msg_evt:${result.message.idempotencyKey}`
+          : null,
+      });
+    }
+    res.status(result.deduplicated ? 200 : 201).json({ ok: true, ...result });
+  });
+
+  // POST /workforce/messages/:messageId/ack — separate delivery vs processing acknowledgement
+  router.post('/workforce/messages/:messageId/ack', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const messageId = paramStr(req, 'messageId');
+    if (!isSafeId(messageId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_MESSAGE_ID', message: 'Invalid message ID.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      recipientId?: unknown;
+      kind?: unknown;
+      status?: unknown;
+      error?: unknown;
+    };
+    const recipientId = typeof body.recipientId === 'string' ? body.recipientId.trim() : '';
+    if (!recipientId) {
+      res.status(400).json({ ok: false, code: 'INVALID_RECIPIENT', message: 'recipientId is required.' });
+      return;
+    }
+    if (body.kind === 'processing') {
+      const receipt = orchestrator.outbox.recordProcessingReceipt({
+        ownerId: caller.ownerId,
+        messageId,
+        recipientId,
+        status: body.status === 'failed' ? 'failed' : 'processed',
+        error: typeof body.error === 'string' ? body.error : null,
+      });
+      res.json({ ok: true, receipt });
+      return;
+    }
+    const receipt = orchestrator.outbox.recordDeliveryReceipt({
+      ownerId: caller.ownerId,
+      messageId,
+      recipientId,
+      status: body.status === 'failed' ? 'failed' : 'delivered',
+      error: typeof body.error === 'string' ? body.error : null,
+    });
+    res.json({ ok: true, receipt });
+  });
+
+  // GET /workforce/awareness/preflight — authoritative preflight task awareness snapshot (Spec 10.3)
+  router.get('/workforce/awareness/preflight', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = typeof req.query['projectId'] === 'string' ? req.query['projectId'].trim() : '';
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Valid projectId is required.' });
+      return;
+    }
+    const runId =
+      typeof req.query['runId'] === 'string' && isSafeId(req.query['runId'])
+        ? req.query['runId']
+        : undefined;
+    const workerId =
+      typeof req.query['workerId'] === 'string' && isSafeId(req.query['workerId'])
+        ? req.query['workerId']
+        : undefined;
+    const parseCsv = (val: unknown) =>
+      typeof val === 'string'
+        ? val.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 30)
+        : undefined;
+
+    const snapshot = orchestrator.awareness.getPreflightSnapshot({
+      ownerId: caller.ownerId,
+      projectId,
+      runId,
+      workerId,
+      targetPaths: parseCsv(req.query['paths']),
+      targetSymbols: parseCsv(req.query['symbols']),
+      targetContracts: parseCsv(req.query['contracts']),
+    });
+    res.json({ ok: true, snapshot });
+  });
+
+  // POST /workforce/awareness/duplicates — multi-signal duplicate/overlap detection (Spec 10.4)
+  router.post('/workforce/awareness/duplicates', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled for duplicate-task awareness checks.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    const objective = typeof body.objective === 'string' ? body.objective.trim() : '';
+    if (!title) {
+      res.status(400).json({ ok: false, code: 'INVALID_CANDIDATE', message: 'title is required.' });
+      return;
+    }
+    const toStrArr = (v: unknown) =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 50) : [];
+
+    const detection = orchestrator.awareness.detectDuplicates({
+      ownerId: caller.ownerId,
+      runId: typeof body.runId === 'string' && isSafeId(body.runId) ? body.runId : undefined,
+      includeTerminal: body.includeTerminal === true,
+      candidate: {
+        taskId: typeof body.taskId === 'string' ? body.taskId : undefined,
+        parentTaskId: typeof body.parentTaskId === 'string' ? body.parentTaskId : null,
+        title,
+        objective,
+        acceptanceCriteria: toStrArr(body.acceptanceCriteria),
+        targetPaths: toStrArr(body.targetPaths),
+        targetSymbols: toStrArr(body.targetSymbols),
+        targetContracts: toStrArr(body.targetContracts),
+        issueRef: typeof body.issueRef === 'string' ? body.issueRef : null,
+        failureFingerprint: typeof body.failureFingerprint === 'string' ? body.failureFingerprint : null,
+      },
+    });
+
+    let recordedDecision = null;
+    if (body.recordDecision && typeof body.recordDecision === 'object') {
+      const dec = body.recordDecision as Record<string, unknown>;
+      const targetTaskId = typeof dec.targetTaskId === 'string' ? dec.targetTaskId.trim() : '';
+      const validDecisionTypes: CoalescingDecisionType[] = [
+        'coalesced', 'attached', 'split', 'reassigned', 'rejected', 'kept_independent',
+      ];
+      const validClasses: TaskOverlapClassification[] = [
+        'exact_duplicate', 'overlapping_work', 'related_independent', 'false_positive',
+      ];
+      const decisionType =
+        typeof dec.decision === 'string' && validDecisionTypes.includes(dec.decision as CoalescingDecisionType)
+          ? (dec.decision as CoalescingDecisionType)
+          : null;
+      const classification =
+        typeof dec.classification === 'string' && validClasses.includes(dec.classification as TaskOverlapClassification)
+          ? (dec.classification as TaskOverlapClassification)
+          : detection.matches[0]?.classification ?? 'related_independent';
+      if (targetTaskId && decisionType) {
+        recordedDecision = await orchestrator.awareness.recordCoalescingDecision({
+          ownerId: caller.ownerId,
+          projectId: typeof body.projectId === 'string' ? body.projectId : null,
+          runId: typeof body.runId === 'string' ? body.runId : null,
+          decision: decisionType,
+          sourceTaskId: typeof body.taskId === 'string' ? body.taskId : null,
+          targetTaskId,
+          affectedTaskIds: toStrArr(dec.affectedTaskIds),
+          classification,
+          reason: typeof dec.reason === 'string' ? dec.reason : 'Recorded via awareness duplicate check.',
+          actorId: caller.userId,
+        });
+      }
+    }
+
+    res.json({ ok: true, ...detection, recordedDecision });
+  });
+
+  // GET /workforce/awareness/decisions — owner-scoped coalescing/split decision audit log
+  router.get('/workforce/awareness/decisions', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const runId =
+      typeof req.query['runId'] === 'string' && isSafeId(req.query['runId'])
+        ? req.query['runId']
+        : undefined;
+    const limit = parseLimit(req.query['limit'], 50, 200);
+    const decisions = orchestrator.awareness.listCoalescingDecisions(caller.ownerId, runId, limit);
+    res.json({ ok: true, decisions });
+  });
+
+  // GET /workforce/subscriptions — owner-scoped dependency subscriptions
+  router.get('/workforce/subscriptions', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId =
+      typeof req.query['projectId'] === 'string' && isSafeId(req.query['projectId'])
+        ? req.query['projectId']
+        : undefined;
+    const subscriberWorkerId =
+      typeof req.query['workerId'] === 'string' && isSafeId(req.query['workerId'])
+        ? req.query['workerId']
+        : undefined;
+    const subscriptions = orchestrator.awareness.listSubscriptions({
+      ownerId: caller.ownerId,
+      projectId,
+      subscriberWorkerId,
+    });
+    res.json({ ok: true, subscriptions });
+  });
+
+  // POST /workforce/subscriptions — subscribe worker/task to path/symbol/contract changes (Spec 10.5)
+  router.post('/workforce/subscriptions', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to register dependency subscriptions.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    const subscriberWorkerId =
+      typeof body.subscriberWorkerId === 'string' ? body.subscriberWorkerId.trim() : '';
+    if (!isSafeId(projectId) || !isSafeId(subscriberWorkerId)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_SUBSCRIPTION',
+        message: 'Valid projectId and subscriberWorkerId are required.',
+      });
+      return;
+    }
+    const roleId =
+      typeof body.roleId === 'string' && (SPECIALIST_ROLE_IDS as readonly string[]).includes(body.roleId)
+        ? (body.roleId as (typeof SPECIALIST_ROLE_IDS)[number])
+        : null;
+    const result = orchestrator.awareness.subscribeDependency({
+      ownerId: caller.ownerId,
+      projectId,
+      subscriberWorkerId,
+      roleId,
+      taskId: typeof body.taskId === 'string' ? body.taskId : null,
+      targetPath: typeof body.targetPath === 'string' ? body.targetPath : null,
+      targetSymbol: typeof body.targetSymbol === 'string' ? body.targetSymbol : null,
+      targetContract: typeof body.targetContract === 'string' ? body.targetContract : null,
+    });
+    if (!result.ok) {
+      res.status(400).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.status(result.deduplicated ? 200 : 201).json({ ok: true, ...result });
+  });
+
+  // DELETE /workforce/subscriptions/:subscriptionId — remove a dependency subscription
+  router.delete('/workforce/subscriptions/:subscriptionId', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to remove dependency subscriptions.',
+      });
+      return;
+    }
+    const subscriptionId = paramStr(req, 'subscriptionId');
+    if (!isSafeId(subscriptionId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_SUBSCRIPTION_ID', message: 'Invalid subscriptionId.' });
+      return;
+    }
+    const deleted = orchestrator.awareness.unsubscribeDependency(caller.ownerId, subscriptionId);
+    if (!deleted) {
+      res.status(404).json({ ok: false, code: 'NOT_FOUND', message: 'Subscription not found.' });
+      return;
+    }
+    res.json({ ok: true, deleted: true, subscriptionId });
+  });
+
+  // POST /workforce/awareness/change-impact — emit targeted change-impact alert & mark stale contexts
+  router.post('/workforce/awareness/change-impact', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to publish change-impact alerts.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    const impactSummary = typeof body.impactSummary === 'string' ? body.impactSummary.trim() : '';
+    if (!isSafeId(projectId) || !impactSummary) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_CHANGE_IMPACT',
+        message: 'Valid projectId and impactSummary are required.',
+      });
+      return;
+    }
+    const validCategories: ChangeImpactCategory[] = [
+      'api_contract', 'android_bridge_or_permission', 'database_schema',
+      'shared_interface', 'reviewed_patch', 'code_or_fixture', 'repo_evidence', 'other',
+    ];
+    const category =
+      typeof body.category === 'string' && validCategories.includes(body.category as ChangeImpactCategory)
+        ? (body.category as ChangeImpactCategory)
+        : 'other';
+    const validActions: ChangeImpactRequiredAction[] = ['acknowledge', 'rebase', 'recheck', 'retest', 'none'];
+    const requiredAction =
+      typeof body.requiredAction === 'string' && validActions.includes(body.requiredAction as ChangeImpactRequiredAction)
+        ? (body.requiredAction as ChangeImpactRequiredAction)
+        : 'recheck';
+    const toStrArr = (v: unknown) =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 50) : [];
+
+    const alert = await orchestrator.awareness.publishChangeImpact({
+      ownerId: caller.ownerId,
+      projectId,
+      runId: typeof body.runId === 'string' && isSafeId(body.runId) ? body.runId : null,
+      category,
+      changedPaths: toStrArr(body.changedPaths),
+      changedSymbols: toStrArr(body.changedSymbols),
+      changedContracts: toStrArr(body.changedContracts),
+      oldRevision: typeof body.oldRevision === 'string' ? body.oldRevision : null,
+      newRevision: typeof body.newRevision === 'string' ? body.newRevision : null,
+      impactSummary,
+      diffRef: typeof body.diffRef === 'string' ? body.diffRef : null,
+      requiredAction,
+      idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : null,
+    });
+    res.status(201).json({ ok: true, alert });
+  });
+
+  // GET /workforce/awareness/alerts — owner-scoped change-impact alert history
+  router.get('/workforce/awareness/alerts', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId =
+      typeof req.query['projectId'] === 'string' && isSafeId(req.query['projectId'])
+        ? req.query['projectId']
+        : undefined;
+    const workerId =
+      typeof req.query['workerId'] === 'string' && isSafeId(req.query['workerId'])
+        ? req.query['workerId']
+        : undefined;
+    const limit = parseLimit(req.query['limit'], 50, 200);
+    const alerts = orchestrator.awareness.listChangeImpactAlerts({
+      ownerId: caller.ownerId,
+      projectId,
+      workerId,
+      limit,
+    });
+    res.json({ ok: true, alerts });
+  });
+
+  // POST /workforce/awareness/context/refresh — acknowledge stale dependency changes and clear stale flag
+  router.post('/workforce/awareness/context/refresh', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to refresh worker awareness context.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    const workerId = typeof body.workerId === 'string' ? body.workerId.trim() : '';
+    if (!isSafeId(projectId) || !isSafeId(workerId)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_REFRESH_REQUEST',
+        message: 'Valid projectId and workerId are required.',
+      });
+      return;
+    }
+    const freshness = orchestrator.awareness.refreshWorkerContext({
+      ownerId: caller.ownerId,
+      projectId,
+      workerId,
+      revision: typeof body.revision === 'string' ? body.revision : null,
+      alertIds: Array.isArray(body.alertIds)
+        ? body.alertIds.filter((x): x is string => typeof x === 'string').slice(0, 50)
+        : undefined,
+    });
+    res.json({ ok: true, freshness });
+  });
+
+  // GET /workforce/memory — bounded, scope- & revision-aware layered project memory retrieval (Spec 28.8)
+  router.get('/workforce/memory', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = typeof req.query['projectId'] === 'string' ? req.query['projectId'].trim() : '';
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Valid projectId is required.' });
+      return;
+    }
+    const rawClasses = typeof req.query['classes'] === 'string' ? req.query['classes'] : '';
+    const classes = rawClasses
+      ? rawClasses
+          .split(',')
+          .map((c) => c.trim())
+          .filter((c): c is LayeredMemoryClass =>
+            (LAYERED_MEMORY_CLASSES as readonly string[]).includes(c),
+          )
+      : undefined;
+    const result = orchestrator.layeredMemory.retrieveBounded({
+      ownerId: caller.ownerId,
+      projectId,
+      classes,
+      query: typeof req.query['q'] === 'string' ? req.query['q'].slice(0, 200) : undefined,
+      currentRevision:
+        typeof req.query['revision'] === 'string' ? req.query['revision'].slice(0, 80) : undefined,
+      includeStale: req.query['includeStale'] !== 'false',
+      includeDisputed: req.query['includeDisputed'] !== 'false',
+      includeArchived: req.query['includeArchived'] === 'true',
+      maxItems: parseLimit(req.query['limit'], 12, 50),
+      maxChars: parseLimit(req.query['maxChars'], 3500, 16000),
+    });
+    res.json({ ok: true, projectId, ...result });
+  });
+
+  // POST /workforce/memory — propose a layered memory entry (Spec 28.8.2–28.8.3)
+  router.post('/workforce/memory', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to write layered project memories.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    const memoryClass = typeof body.memoryClass === 'string' ? body.memoryClass.trim() : '';
+    if (!isSafeId(projectId) || !(LAYERED_MEMORY_CLASSES as readonly string[]).includes(memoryClass)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_MEMORY_REQUEST',
+        message: `Valid projectId and memoryClass (${LAYERED_MEMORY_CLASSES.join('|')}) are required.`,
+      });
+      return;
+    }
+    const toStrArr = (v: unknown) =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 40) : [];
+    const confidence =
+      body.confidence === 'LOW' || body.confidence === 'MEDIUM' || body.confidence === 'HIGH'
+        ? (body.confidence as LayeredMemoryConfidence)
+        : undefined;
+    const sensitivity =
+      body.sensitivity === 'internal' ||
+      body.sensitivity === 'restricted' ||
+      body.sensitivity === 'public_summary'
+        ? (body.sensitivity as LayeredMemorySensitivity)
+        : undefined;
+
+    const outcome = orchestrator.layeredMemory.proposeMemory({
+      ownerId: caller.ownerId,
+      projectId,
+      memoryClass: memoryClass as LayeredMemoryClass,
+      key: typeof body.key === 'string' ? body.key : '',
+      title: typeof body.title === 'string' ? body.title : '',
+      content: typeof body.content === 'string' ? body.content : '',
+      structuredData:
+        typeof body.structuredData === 'object' &&
+        body.structuredData !== null &&
+        !Array.isArray(body.structuredData)
+          ? (body.structuredData as Record<string, unknown>)
+          : undefined,
+      sourceEvidenceIds: toStrArr(body.sourceEvidenceIds),
+      linkedPaths: toStrArr(body.linkedPaths),
+      authorId: typeof body.authorId === 'string' && body.authorId.trim() ? body.authorId : caller.userId,
+      validatorId: typeof body.validatorId === 'string' ? body.validatorId : null,
+      repoRevision: typeof body.repoRevision === 'string' ? body.repoRevision : null,
+      contractVersion: typeof body.contractVersion === 'string' ? body.contractVersion : null,
+      confidence,
+      sensitivity,
+      revalidationTrigger:
+        typeof body.revalidationTrigger === 'string' ? body.revalidationTrigger : null,
+      expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : null,
+      supersedesId: typeof body.supersedesId === 'string' ? body.supersedesId : null,
+    });
+    if (!outcome.ok) {
+      res.status(outcome.code === 'MEMORY_LIMIT_EXCEEDED' ? 429 : 400).json({ ok: false, ...outcome });
+      return;
+    }
+    res.status(outcome.result.deduplicated ? 200 : 201).json({ ok: true, ...outcome.result });
+  });
+
+  // POST /workforce/memory/:memoryId/confirm — evidence-gated memory confirmation
+  router.post('/workforce/memory/:memoryId/confirm', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to confirm layered memories.',
+      });
+      return;
+    }
+    const memoryId = paramStr(req, 'memoryId');
+    if (!isSafeId(memoryId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_MEMORY_ID', message: 'Invalid memoryId.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const evidenceIds = Array.isArray(body.evidenceIds)
+      ? body.evidenceIds.filter((e): e is string => typeof e === 'string').slice(0, 30)
+      : [];
+    const outcome = orchestrator.layeredMemory.confirmMemory({
+      ownerId: caller.ownerId,
+      memoryId,
+      validatorId:
+        typeof body.validatorId === 'string' && body.validatorId.trim()
+          ? body.validatorId
+          : caller.userId,
+      evidenceIds,
+      supersedeDisputed: body.supersedeDisputed !== false,
+    });
+    if (!outcome.ok) {
+      const status =
+        outcome.code === 'NOT_FOUND' ? 404 : outcome.code === 'OWNER_MISMATCH' ? 403 : 400;
+      res.status(status).json({ ok: false, code: outcome.code, message: outcome.reason });
+      return;
+    }
+    res.json({ ok: true, ...outcome });
+  });
+
+  // POST /workforce/memory/invalidate — mark affected memories stale after code/revision changes
+  router.post('/workforce/memory/invalidate', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to invalidate layered memories.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Valid projectId is required.' });
+      return;
+    }
+    const result = orchestrator.layeredMemory.invalidateForChange({
+      ownerId: caller.ownerId,
+      projectId,
+      changedPaths: Array.isArray(body.changedPaths)
+        ? body.changedPaths.filter((p): p is string => typeof p === 'string').slice(0, 50)
+        : undefined,
+      newRevision: typeof body.newRevision === 'string' ? body.newRevision : null,
+      reason: typeof body.reason === 'string' ? body.reason : undefined,
+    });
+    res.json({ ok: true, ...result });
+  });
+
+  // POST /workforce/memory/hygiene — deduplicate and archive expired/retention-stale memories
+  router.post('/workforce/memory/hygiene', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to run memory hygiene.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Valid projectId is required.' });
+      return;
+    }
+    const report = orchestrator.layeredMemory.runHygiene({
+      ownerId: caller.ownerId,
+      projectId,
+      retentionMs:
+        typeof body.retentionMs === 'number' && Number.isFinite(body.retentionMs)
+          ? body.retentionMs
+          : undefined,
+    });
+    res.json({ ok: true, projectId, report });
+  });
+
+  // DELETE /workforce/memory/project/:projectId — owner- and project-scoped layered memory wipe
+  router.delete('/workforce/memory/project/:projectId', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to delete project memories.',
+      });
+      return;
+    }
+    const projectId = paramStr(req, 'projectId');
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Invalid projectId.' });
+      return;
+    }
+    const deletedCount = orchestrator.layeredMemory.deleteProjectMemories(caller.ownerId, projectId);
+    res.json({ ok: true, projectId, deletedCount });
+  });
+
+  // GET /workforce/workspaces — owner-scoped isolated worker workspaces
+  router.get('/workforce/workspaces', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId =
+      typeof req.query['projectId'] === 'string' && isSafeId(req.query['projectId'])
+        ? req.query['projectId']
+        : undefined;
+    const workerId =
+      typeof req.query['workerId'] === 'string' && isSafeId(req.query['workerId'])
+        ? req.query['workerId']
+        : undefined;
+    const rawStatus = typeof req.query['status'] === 'string' ? req.query['status'] : '';
+    const status =
+      rawStatus === 'active' ||
+      rawStatus === 'preserved' ||
+      rawStatus === 'committed' ||
+      rawStatus === 'archived'
+        ? (rawStatus as WorkspaceStatus)
+        : undefined;
+    const workspaces = orchestrator.workspaces.listWorkspaces({
+      ownerId: caller.ownerId,
+      projectId,
+      workerId,
+      status,
+    });
+    res.json({ ok: true, workspaces });
+  });
+
+  // POST /workforce/workspaces — create isolated patch-overlay workspace anchored to immutable baseRevision
+  router.post('/workforce/workspaces', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to create isolated workspaces.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    const workerId = typeof body.workerId === 'string' ? body.workerId.trim() : '';
+    const baseRevision = typeof body.baseRevision === 'string' ? body.baseRevision.trim() : '';
+    if (!isSafeId(projectId) || !isSafeId(workerId) || !baseRevision) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_WORKSPACE_REQUEST',
+        message: 'Valid projectId, workerId, and immutable baseRevision are required.',
+      });
+      return;
+    }
+    const isolationMode: WorkspaceIsolationMode =
+      body.isolationMode === 'git_worktree' ? 'git_worktree' : 'patch_overlay';
+    const result = orchestrator.workspaces.createWorkspace({
+      ownerId: caller.ownerId,
+      projectId,
+      runId: typeof body.runId === 'string' && isSafeId(body.runId) ? body.runId : null,
+      taskId: typeof body.taskId === 'string' && isSafeId(body.taskId) ? body.taskId : null,
+      workerId,
+      baseRevision,
+      isolationMode,
+    });
+    if (!result.ok) {
+      res.status(result.code === 'WORKSPACE_LIMIT_EXCEEDED' ? 429 : 400).json({ ok: false, ...result });
+      return;
+    }
+    res.status(201).json({ ok: true, workspace: result.workspace });
+  });
+
+  // POST /workforce/workspaces/:workspaceId/stage — stage an isolated file overlay inside the worker workspace
+  router.post('/workforce/workspaces/:workspaceId/stage', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to stage files in workspaces.',
+      });
+      return;
+    }
+    const workspaceId = paramStr(req, 'workspaceId');
+    if (!isSafeId(workspaceId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_WORKSPACE_ID', message: 'Invalid workspaceId.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof body.path !== 'string' || typeof body.content !== 'string') {
+      res.status(400).json({ ok: false, code: 'INVALID_STAGE_INPUT', message: 'path and content are required.' });
+      return;
+    }
+    const result = orchestrator.workspaces.stageFileOverlay({
+      ownerId: caller.ownerId,
+      workspaceId,
+      filePath: body.path,
+      content: body.content,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 400;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, path: result.path, workspace: result.workspace });
+  });
+
+  // POST /workforce/workspaces/:workspaceId/archive — archive/clean an isolated workspace
+  router.post('/workforce/workspaces/:workspaceId/archive', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to archive workspaces.',
+      });
+      return;
+    }
+    const workspaceId = paramStr(req, 'workspaceId');
+    if (!isSafeId(workspaceId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_WORKSPACE_ID', message: 'Invalid workspaceId.' });
+      return;
+    }
+    const archived = orchestrator.workspaces.archiveWorkspace(caller.ownerId, workspaceId);
+    if (!archived) {
+      res.status(404).json({ ok: false, code: 'NOT_FOUND', message: 'Workspace not found.' });
+      return;
+    }
+    res.json({ ok: true, workspace: archived });
+  });
+
+  // GET /workforce/leases — owner-scoped file/symbol/module lease inspection
+  router.get('/workforce/leases', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId =
+      typeof req.query['projectId'] === 'string' && isSafeId(req.query['projectId'])
+        ? req.query['projectId']
+        : undefined;
+    const workerId =
+      typeof req.query['workerId'] === 'string' && isSafeId(req.query['workerId'])
+        ? req.query['workerId']
+        : undefined;
+    const rawStatus = typeof req.query['status'] === 'string' ? req.query['status'] : '';
+    const status =
+      rawStatus === 'active' || rawStatus === 'expired' || rawStatus === 'released'
+        ? (rawStatus as LeaseStatus)
+        : undefined;
+    const leases = orchestrator.leases.listLeases({
+      ownerId: caller.ownerId,
+      projectId,
+      workerId,
+      status,
+    });
+    res.json({ ok: true, leases });
+  });
+
+  // POST /workforce/leases/acquire — acquire exclusive file/symbol/module lease with fencing token
+  router.post('/workforce/leases/acquire', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to acquire resource leases.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    const taskId = typeof body.taskId === 'string' ? body.taskId.trim() : '';
+    const workerId = typeof body.workerId === 'string' ? body.workerId.trim() : '';
+    const resourcePath = typeof body.resourcePath === 'string' ? body.resourcePath.trim() : '';
+    const baseRevision = typeof body.baseRevision === 'string' ? body.baseRevision.trim() : '';
+    if (!isSafeId(projectId) || !isSafeId(taskId) || !isSafeId(workerId) || !resourcePath || !baseRevision) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_LEASE_REQUEST',
+        message: 'projectId, taskId, workerId, resourcePath, and baseRevision are required.',
+      });
+      return;
+    }
+    const resourceType: LeaseResourceType =
+      body.resourceType === 'symbol' || body.resourceType === 'module'
+        ? body.resourceType
+        : 'file';
+    const result = orchestrator.leases.acquireLease({
+      ownerId: caller.ownerId,
+      projectId,
+      taskId,
+      workerId,
+      resourceType,
+      resourcePath,
+      symbolName: typeof body.symbolName === 'string' ? body.symbolName : null,
+      baseRevision,
+      ttlMs: typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs) ? body.ttlMs : undefined,
+    });
+    if (!result.ok) {
+      res.status(result.code === 'LEASE_CONFLICT' ? 409 : 400).json({ ok: false, ...result });
+      return;
+    }
+    res.status(201).json({ ok: true, lease: result.lease });
+  });
+
+  // POST /workforce/leases/:leaseId/renew — renew active lease (rejects stale/expired workers)
+  router.post('/workforce/leases/:leaseId/renew', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to renew leases.',
+      });
+      return;
+    }
+    const leaseId = paramStr(req, 'leaseId');
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (
+      !isSafeId(leaseId) ||
+      typeof body.workerId !== 'string' ||
+      typeof body.fencingToken !== 'number'
+    ) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_RENEW_REQUEST',
+        message: 'Valid leaseId, workerId, and numeric fencingToken are required.',
+      });
+      return;
+    }
+    const result = orchestrator.leases.renewLease({
+      ownerId: caller.ownerId,
+      leaseId,
+      workerId: body.workerId.trim(),
+      fencingToken: body.fencingToken,
+      ttlMs: typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs) ? body.ttlMs : undefined,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, lease: result.lease });
+  });
+
+  // POST /workforce/leases/:leaseId/release — release active lease cleanly
+  router.post('/workforce/leases/:leaseId/release', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to release leases.',
+      });
+      return;
+    }
+    const leaseId = paramStr(req, 'leaseId');
+    if (!isSafeId(leaseId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_LEASE_ID', message: 'Invalid leaseId.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const result = orchestrator.leases.releaseLease({
+      ownerId: caller.ownerId,
+      leaseId,
+      workerId: typeof body.workerId === 'string' ? body.workerId.trim() : undefined,
+      fencingToken: typeof body.fencingToken === 'number' ? body.fencingToken : undefined,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, lease: result.lease });
+  });
+
+  // POST /workforce/leases/reconcile — revoke expired/orphaned leases for caller owner
+  router.post('/workforce/leases/reconcile', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to reconcile expired leases.',
+      });
+      return;
+    }
+    const expired = orchestrator.leases.reconcileExpiredLeases(caller.ownerId);
+    res.json({ ok: true, expiredCount: expired.length, expired });
+  });
+
+  // GET /workforce/transactions — owner-scoped edit transaction records
+  router.get('/workforce/transactions', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId =
+      typeof req.query['projectId'] === 'string' && isSafeId(req.query['projectId'])
+        ? req.query['projectId']
+        : undefined;
+    const rawStatus = typeof req.query['status'] === 'string' ? req.query['status'] : '';
+    const validStatuses: EditTransactionStatus[] = [
+      'staged', 'conflict', 'committed', 'rolled_back', 'rejected',
+    ];
+    const status = validStatuses.includes(rawStatus as EditTransactionStatus)
+      ? (rawStatus as EditTransactionStatus)
+      : undefined;
+    const transactions = orchestrator.editTransactions.listTransactions({
+      ownerId: caller.ownerId,
+      projectId,
+      status,
+    });
+    res.json({ ok: true, transactions });
+  });
+
+  // POST /workforce/transactions/submit — fencing-checked three-way merge submission linked to ai_code_changesets
+  router.post('/workforce/transactions/submit', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to submit edit transactions.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    const taskId = typeof body.taskId === 'string' ? body.taskId.trim() : '';
+    const workerId = typeof body.workerId === 'string' ? body.workerId.trim() : '';
+    const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : '';
+    if (
+      !isSafeId(projectId) ||
+      !isSafeId(taskId) ||
+      !isSafeId(workerId) ||
+      !isSafeId(workspaceId) ||
+      typeof body.fencingToken !== 'number'
+    ) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_TRANSACTION_REQUEST',
+        message: 'Valid projectId, taskId, workerId, workspaceId, and numeric fencingToken are required.',
+      });
+      return;
+    }
+    const baseFiles =
+      typeof body.baseFiles === 'object' && body.baseFiles !== null && !Array.isArray(body.baseFiles)
+        ? (body.baseFiles as Record<string, string>)
+        : undefined;
+    const result = await orchestrator.editTransactions.submitTransaction({
+      ownerId: caller.ownerId,
+      projectId,
+      runId: typeof body.runId === 'string' && isSafeId(body.runId) ? body.runId : null,
+      taskId,
+      workerId,
+      workspaceId,
+      fencingToken: body.fencingToken,
+      parentTxId: typeof body.parentTxId === 'string' ? body.parentTxId : null,
+      baseFiles,
+      repository: typeof body.repository === 'string' ? body.repository : undefined,
+      baseBranch: typeof body.baseBranch === 'string' ? body.baseBranch : undefined,
+      taskBranch: typeof body.taskBranch === 'string' ? body.taskBranch : undefined,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'MERGE_CONFLICT' || result.code === 'STALE_FENCING_TOKEN' ? 409 : 400;
+      res.status(status).json({ ok: false, ...result });
+      return;
+    }
+    res.status(201).json({ ok: true, transaction: result.transaction, changeset: result.changeset });
+  });
+
+  // POST /workforce/transactions/:txId/commit — atomically commit merged transaction into integration head
+  router.post('/workforce/transactions/:txId/commit', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to commit edit transactions.',
+      });
+      return;
+    }
+    const txId = paramStr(req, 'txId');
+    if (!isSafeId(txId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_TX_ID', message: 'Invalid txId.' });
+      return;
+    }
+    const result = await orchestrator.editTransactions.commitTransaction({
+      ownerId: caller.ownerId,
+      txId,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, transaction: result.transaction });
+  });
+
+  // POST /workforce/transactions/:txId/rollback — restore exact pre-commit snapshot and mark changeset rolled_back
+  router.post('/workforce/transactions/:txId/rollback', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to roll back edit transactions.',
+      });
+      return;
+    }
+    const txId = paramStr(req, 'txId');
+    if (!isSafeId(txId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_TX_ID', message: 'Invalid txId.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { reason?: unknown };
+    const result = await orchestrator.editTransactions.rollbackTransaction({
+      ownerId: caller.ownerId,
+      txId,
+      reason: typeof body.reason === 'string' ? body.reason : undefined,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, transaction: result.transaction });
+  });
+
+  // POST /workforce/merge/three-way — stateless deterministic three-way merge preview
+  router.post('/workforce/merge/three-way', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const body = (req.body ?? {}) as { base?: unknown; ours?: unknown; theirs?: unknown };
+    if (
+      typeof body.base !== 'string' ||
+      typeof body.ours !== 'string' ||
+      typeof body.theirs !== 'string'
+    ) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_MERGE_INPUT',
+        message: 'base, ours, and theirs strings are required.',
+      });
+      return;
+    }
+    const merged = threeWayMergeText({
+      base: body.base,
+      ours: body.ours,
+      theirs: body.theirs,
+    });
+    res.json({ ok: true, ...merged });
+  });
+
+  // POST /repository/index — feature-flag-gated incremental repository scan
+  router.post('/repository/index', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.repo_intel_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'repo_intel_enabled (and workforce_v2_enabled) must be enabled to index repositories.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      repoKey?: unknown;
+      projectId?: unknown;
+      baseRevision?: unknown;
+      files?: unknown;
+    };
+    const repoKey = typeof body.repoKey === 'string' ? body.repoKey.trim().slice(0, 260) : '';
+    const baseRevision =
+      typeof body.baseRevision === 'string' && body.baseRevision.trim()
+        ? body.baseRevision.trim().slice(0, 80)
+        : 'head';
+    if (!repoKey || !Array.isArray(body.files)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_INDEX_REQUEST',
+        message: 'repoKey and files[] are required.',
+      });
+      return;
+    }
+    const files = body.files
+      .slice(0, 2000)
+      .filter(
+        (f): f is { path: string; content: string } =>
+          typeof f === 'object' &&
+          f !== null &&
+          typeof (f as { path?: unknown }).path === 'string' &&
+          typeof (f as { content?: unknown }).content === 'string',
+      );
+    const indexed = orchestrator.repoIndex.indexFiles({
+      ownerId: caller.ownerId,
+      repoKey,
+      projectId: typeof body.projectId === 'string' ? body.projectId.slice(0, 120) : null,
+      baseRevision,
+      files,
+    });
+    res.json({ ok: true, ...indexed });
+  });
+
+  // GET /repository/search — owner-scoped symbol & import search
+  router.get('/repository/search', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const repoKey = typeof req.query['repoKey'] === 'string' ? req.query['repoKey'].trim() : '';
+    const q = typeof req.query['q'] === 'string' ? req.query['q'].trim() : '';
+    if (!repoKey || !q) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_SEARCH_QUERY',
+        message: 'repoKey and q query params are required.',
+      });
+      return;
+    }
+    const limit = parseLimit(req.query['limit'], 50, 200);
+    const index = orchestrator.repoIndex.getIndex(caller.ownerId, repoKey);
+    const results = orchestrator.repoIndex.searchSymbols({
+      ownerId: caller.ownerId,
+      repoKey,
+      query: q,
+      limit,
+    });
+    res.json({
+      ok: true,
+      indexRevision: index?.indexRevision ?? null,
+      status: index?.status ?? 'missing',
+      results,
+    });
+  });
+
+  // GET /repository/symbols — owner-scoped symbol listing by file or repo
+  router.get('/repository/symbols', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const repoKey = typeof req.query['repoKey'] === 'string' ? req.query['repoKey'].trim() : '';
+    if (!repoKey) {
+      res.status(400).json({ ok: false, code: 'INVALID_REPO_KEY', message: 'repoKey is required.' });
+      return;
+    }
+    const filePath = typeof req.query['filePath'] === 'string' ? req.query['filePath'] : undefined;
+    const limit = parseLimit(req.query['limit'], 100, 500);
+    const index = orchestrator.repoIndex.getIndex(caller.ownerId, repoKey);
+    const symbols = orchestrator.repoIndex.listSymbols({
+      ownerId: caller.ownerId,
+      repoKey,
+      filePath,
+      limit,
+    });
+    res.json({
+      ok: true,
+      indexRevision: index?.indexRevision ?? null,
+      status: index?.status ?? 'missing',
+      symbols,
+    });
+  });
+
+  // GET /repository/graph — owner-scoped repository dependency graph summary
+  router.get('/repository/graph', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const repoKey = typeof req.query['repoKey'] === 'string' ? req.query['repoKey'].trim() : '';
+    if (!repoKey) {
+      res.status(400).json({ ok: false, code: 'INVALID_REPO_KEY', message: 'repoKey is required.' });
+      return;
+    }
+    const index = orchestrator.repoIndex.getIndex(caller.ownerId, repoKey);
+    const graph = orchestrator.repoIndex.buildDependencyGraph(caller.ownerId, repoKey);
+    res.json({
+      ok: true,
+      status: index?.status ?? 'missing',
+      graph: {
+        repoKey: graph.repoKey,
+        indexRevision: graph.indexRevision,
+        nodeCount: graph.nodes.length,
+        edgeCount: graph.edges.length,
+        unresolvedImportCount: graph.unresolvedImports.length,
+        nodes: graph.nodes.slice(0, 500),
+        edges: graph.edges.slice(0, 1000),
+        unresolvedImports: graph.unresolvedImports.slice(0, 200),
+        disclosures: graph.disclosures,
+      },
+    });
+  });
+
+  // POST /repository/impact — feature-flag-gated conservative change impact report
+  router.post('/repository/impact', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.repo_intel_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'repo_intel_enabled (and workforce_v2_enabled) must be enabled to run change impact analysis.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      repoKey?: unknown;
+      changedPaths?: unknown;
+      maxHops?: unknown;
+    };
+    const repoKey = typeof body.repoKey === 'string' ? body.repoKey.trim().slice(0, 260) : '';
+    if (!repoKey || !Array.isArray(body.changedPaths)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_IMPACT_REQUEST',
+        message: 'repoKey and changedPaths[] are required.',
+      });
+      return;
+    }
+    const changedPaths = body.changedPaths
+      .filter((p): p is string => typeof p === 'string')
+      .slice(0, 200);
+    const maxHops =
+      typeof body.maxHops === 'number' && Number.isFinite(body.maxHops)
+        ? Math.floor(body.maxHops)
+        : undefined;
+    const report = orchestrator.repoIndex.analyzeImpact({
+      ownerId: caller.ownerId,
+      repoKey,
+      changedPaths,
+      maxHops,
+    });
+    res.json({ ok: true, report });
+  });
+
+  // GET /repository/context — owner-scoped bounded, redacted context retrieval
+  router.get('/repository/context', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const repoKey = typeof req.query['repoKey'] === 'string' ? req.query['repoKey'].trim() : '';
+    const q = typeof req.query['q'] === 'string' ? req.query['q'].trim() : '';
+    if (!repoKey || !q) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_CONTEXT_QUERY',
+        message: 'repoKey and q query params are required.',
+      });
+      return;
+    }
+    const focusRaw = typeof req.query['focusPaths'] === 'string' ? req.query['focusPaths'] : '';
+    const focusPaths = focusRaw
+      ? focusRaw
+          .split(',')
+          .map((p) => p.trim())
+          .filter(Boolean)
+          .slice(0, 20)
+      : undefined;
+    const maxChars = parseLimit(req.query['maxChars'], 4000, 32000);
+    const maxItems = parseLimit(req.query['limit'], 30, 120);
+    const context = orchestrator.repoIndex.retrieveContext({
+      ownerId: caller.ownerId,
+      repoKey,
+      query: q,
+      focusPaths,
+      maxChars,
+      maxItems,
+    });
+    res.json({ ok: true, context });
+  });
+
+  // GET /repository/drift — owner-scoped architecture drift & code health proposals
+  router.get('/repository/drift', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const repoKey = typeof req.query['repoKey'] === 'string' ? req.query['repoKey'].trim() : '';
+    if (!repoKey) {
+      res.status(400).json({ ok: false, code: 'INVALID_REPO_KEY', message: 'repoKey is required.' });
+      return;
+    }
+    const maxCouplingThreshold = parseLimit(req.query['maxCoupling'], 12, 80);
+    const report = orchestrator.repoIndex.detectDrift({
+      ownerId: caller.ownerId,
+      repoKey,
+      maxCouplingThreshold,
+    });
+    res.json({ ok: true, report });
   });
 
   // GET /runs/:runId/usage — owner-scoped provider request/token/latency/retry/error accounting

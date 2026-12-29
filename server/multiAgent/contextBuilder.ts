@@ -4,6 +4,8 @@ import {
   type AgentMessage,
   type EvidenceRecord,
   type RunRecord,
+  type SpecialistDepartmentId,
+  type SpecialistRoleId,
   type TaskMemoryRecord,
   type TaskRecord,
 } from '../../src/features/ai/multiAgent/index.ts';
@@ -18,6 +20,18 @@ export interface BuildContextInput {
   memoryRecords?: readonly TaskMemoryRecord[];
   priorSummary?: string;
   budgetCharsOverride?: number;
+  workerIsolation?: {
+    workerId: string;
+    department: SpecialistDepartmentId;
+    roleId: SpecialistRoleId;
+    contextEpoch: number;
+  };
+  repoContext?: {
+    block: string;
+    indexRevision: number | null;
+    status: string;
+    omittedCount?: number;
+  };
 }
 
 export interface BuiltAgentContext {
@@ -76,6 +90,12 @@ export function buildAgentTurnContext(input: BuildContextInput): BuiltAgentConte
     `Objective: ${redactForPersistence(input.task.objective)}`,
     `User Goal: ${redactForPersistence(input.run.userRequest).slice(0, 1200)}`,
   ];
+
+  if (input.workerIsolation) {
+    headerLines.push(
+      `Worker Slot: ${input.workerIsolation.workerId} (${input.workerIsolation.department}/${input.workerIsolation.roleId}, contextEpoch=${input.workerIsolation.contextEpoch})`,
+    );
+  }
 
   if (input.priorSummary?.trim()) {
     headerLines.push('', '## Checkpoint Summary', redactForPersistence(input.priorSummary.trim()).slice(0, 2000));
@@ -209,6 +229,23 @@ export function buildAgentTurnContext(input: BuildContextInput): BuiltAgentConte
       }
     } else {
       truncatedCount += sortedMemory.length;
+    }
+  }
+
+  const repoBlock = input.repoContext?.block?.trim() ?? '';
+  if (repoBlock && usedChars < maxChars) {
+    const repoHeader = '\n## Repository Context';
+    const remaining = maxChars - usedChars - repoHeader.length - 1;
+    if (remaining >= 120) {
+      const redactedRepo = String(redactForPersistence(repoBlock));
+      const trimmedRepo =
+        redactedRepo.length > remaining ? redactedRepo.slice(0, remaining) : redactedRepo;
+      if (redactedRepo.length > remaining) truncatedCount += 1;
+      const section = `${repoHeader}\n${trimmedRepo}`;
+      sections.push(section);
+      usedChars += section.length;
+    } else {
+      truncatedCount += 1;
     }
   }
 

@@ -1,9 +1,15 @@
 import { redactPotentialSecrets } from '../../../src/features/ai/reaAgentTools.ts';
 
 const SENSITIVE_KEY_PATTERN =
-  /(api[_-]?key|token|secret|password|authorization|cookie|private[_-]?key|^pat$)/i;
+  /(api[_-]?key|token|secret|password|authorization|cookie|private[_-]?key|signing[_-]?key|keystore|bearer|credential|ssh[_-]?key|^pat$)/i;
 
-const SAFE_NUMERIC_COUNT_KEYS = new Set(['inputTokens', 'outputTokens', 'totalTokens']);
+const SAFE_NUMERIC_COUNT_KEYS = new Set([
+  'inputTokens',
+  'outputTokens',
+  'totalTokens',
+  'fencingToken',
+  'fencing_token',
+]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

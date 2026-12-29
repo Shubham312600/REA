@@ -10,6 +10,10 @@ import {
   isToolAllowedForAgent,
 } from './agentRegistry.ts';
 import type { AgentId, AutonomyLevel, ToolCatalogEntry } from './types.ts';
+import {
+  getSpecialistRoleProfile,
+  isToolAllowedForSpecialistRole,
+} from './specialistRegistry.ts';
 
 export type PolicyDenyCode =
   | 'UNKNOWN_AGENT'
@@ -240,3 +244,37 @@ export function evaluateToolPolicy(input: ToolPolicyInput): ToolPolicyDecision {
     ],
   };
 }
+
+export interface SpecialistToolPolicyInput extends Omit<ToolPolicyInput, 'agentId'> {
+  roleId: string;
+}
+
+/**
+ * Deterministic server-authoritative policy check for a specialist role profile.
+ * A specialist role can ONLY narrow — never expand — its parent core agent's permissions.
+ */
+export function evaluateSpecialistToolPolicy(
+  input: SpecialistToolPolicyInput,
+): ToolPolicyDecision {
+  const profile = getSpecialistRoleProfile(input.roleId);
+  if (!profile) {
+    return {
+      verdict: 'DENY',
+      code: 'UNKNOWN_AGENT',
+      reason: `Specialist role "${String(input.roleId)}" is not registered.`,
+    };
+  }
+  if (!isToolAllowedForSpecialistRole(profile.roleId, input.toolName)) {
+    return {
+      verdict: 'DENY',
+      code: 'ROLE_FORBIDDEN',
+      reason: `Specialist role "${profile.roleId}" (${profile.parentAgentId}) is not authorized to invoke "${input.toolName}".`,
+    };
+  }
+  return evaluateToolPolicy({
+    ...input,
+    agentId: profile.parentAgentId,
+    taskReadOnly: input.taskReadOnly || profile.readOnlyByDefault,
+  });
+}
+

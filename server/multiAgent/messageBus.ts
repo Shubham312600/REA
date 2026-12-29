@@ -118,4 +118,120 @@ export class AgentMessageBus {
   async listByRun(runId: string, limit = 200): Promise<AgentMessage[]> {
     return this.store.listMessages(runId, limit);
   }
+
+  private readonly anyToAnyMessages: Array<{
+    messageId: string;
+    schemaVersion: number;
+    ownerId: string;
+    projectId: string | null;
+    runId: string | null;
+    taskId: string | null;
+    fromIdentity: string;
+    toIdentity: string;
+    messageType: string;
+    correlationId: string | null;
+    idempotencyKey: string | null;
+    payload: Record<string, unknown>;
+    createdAt: string;
+  }> = [];
+  private readonly anyToAnyIdempotency = new Map<string, string>();
+
+  /**
+   * Permission-scoped universal any-to-any messaging across core agents,
+   * specialist role profiles, floating workers, and swarm coordinators
+   * (Spec 10.1 & 28.5.2). Does NOT grant extra tool or approval permissions.
+   */
+  publishAnyToAny(input: {
+    ownerId: string;
+    projectId?: string | null;
+    runId?: string | null;
+    taskId?: string | null;
+    fromIdentity: string;
+    toIdentity: string;
+    messageType: string;
+    payload: Record<string, unknown>;
+    correlationId?: string | null;
+    idempotencyKey?: string | null;
+    allowCrossOwner?: false;
+    senderAllowed?: boolean;
+    nowIso?: string;
+  }):
+    | {
+        ok: true;
+        deduplicated: boolean;
+        message: {
+          messageId: string;
+          schemaVersion: number;
+          ownerId: string;
+          projectId: string | null;
+          runId: string | null;
+          taskId: string | null;
+          fromIdentity: string;
+          toIdentity: string;
+          messageType: string;
+          correlationId: string | null;
+          idempotencyKey: string | null;
+          payload: Record<string, unknown>;
+          createdAt: string;
+        };
+      }
+    | { ok: false; code: 'PERMISSION_DENIED' | 'INVALID_MESSAGE'; reason: string } {
+    if (input.senderAllowed === false) {
+      return {
+        ok: false,
+        code: 'PERMISSION_DENIED',
+        reason: `Sender "${input.fromIdentity}" is not permitted to send "${input.messageType}" to "${input.toIdentity}".`,
+      };
+    }
+    const fromId = input.fromIdentity.trim();
+    const toId = input.toIdentity.trim();
+    if (!fromId || !toId || !input.messageType.trim()) {
+      return {
+        ok: false,
+        code: 'INVALID_MESSAGE',
+        reason: 'fromIdentity, toIdentity, and messageType are required.',
+      };
+    }
+
+    const safeKey = input.idempotencyKey?.trim() || null;
+    if (safeKey) {
+      const existingId = this.anyToAnyIdempotency.get(`${input.ownerId}::${safeKey}`);
+      if (existingId) {
+        const existing = this.anyToAnyMessages.find((m) => m.messageId === existingId);
+        if (existing) {
+          return { ok: true, deduplicated: true, message: { ...existing, payload: { ...existing.payload } } };
+        }
+      }
+    }
+
+    this.seq += 1;
+    const message = {
+      messageId: `amsg_${Date.now()}_${this.seq}`,
+      schemaVersion: 1,
+      ownerId: input.ownerId,
+      projectId: input.projectId ?? null,
+      runId: input.runId ?? null,
+      taskId: input.taskId ?? null,
+      fromIdentity: fromId.slice(0, 140),
+      toIdentity: toId.slice(0, 140),
+      messageType: input.messageType.trim().slice(0, 80),
+      correlationId: input.correlationId ?? null,
+      idempotencyKey: safeKey,
+      payload: redactForPersistence(input.payload) as Record<string, unknown>,
+      createdAt: input.nowIso ?? new Date().toISOString(),
+    };
+
+    this.anyToAnyMessages.push(message);
+    if (safeKey) {
+      this.anyToAnyIdempotency.set(`${input.ownerId}::${safeKey}`, message.messageId);
+    }
+    return { ok: true, deduplicated: false, message: { ...message, payload: { ...message.payload } } };
+  }
+
+  getAnyToAnyInbox(ownerId: string, recipientIdentity: string, limit = 50) {
+    return this.anyToAnyMessages
+      .filter((m) => m.ownerId === ownerId && m.toIdentity === recipientIdentity)
+      .slice(-Math.max(1, Math.min(200, limit)))
+      .map((m) => ({ ...m, payload: { ...m.payload } }));
+  }
 }

@@ -14,3 +14,7 @@ export * from './agentLiveActivity.ts';
 export * from './challengeProtocol.ts';
 export * from './leadReport.ts';
 export * from './teamHistoryStore.ts';
+export * from './featureFlags.ts';
+export * from './workforceContracts.ts';
+export * from './specialistRegistry.ts';
+export * from './hierarchicalTaskGraph.ts';

@@ -37,6 +37,18 @@ import {
 import { REA_AI_MODEL } from '../../src/features/ai/reaAgentTools.ts';
 import { buildAgentTurnContext } from './contextBuilder.ts';
 import { EvidenceStore } from './evidenceStore.ts';
+import { WorkerPoolManager } from './workerPoolManager.ts';
+import { DynamicTaskAllocator } from './dynamicAllocator.ts';
+import { SwarmManager } from './swarmManager.ts';
+import { BlackboardService } from './blackboardService.ts';
+import { OutboxPublisher } from './outboxPublisher.ts';
+import { LiveEventStream } from './liveEventStream.ts';
+import { TaskAwarenessService } from './taskAwarenessService.ts';
+import { LayeredMemoryManager } from './memoryManager.ts';
+import { WorkspaceManager } from './workspaceManager.ts';
+import { LeaseManager } from './leaseManager.ts';
+import { EditTransactionManager } from './editTransactionManager.ts';
+import { RepositoryIndexService } from './repoIntelligence/index.ts';
 import {
   invokeAgentTurn,
   type AgentTurnInvocationFailure,
@@ -190,6 +202,18 @@ export class MultiAgentOrchestrator {
   readonly toolBroker: CentralToolBroker;
   readonly resumableRunner: ResumableRunner;
   readonly providerHealth: ProviderHealthTracker;
+  readonly workerPool: WorkerPoolManager;
+  readonly allocator: DynamicTaskAllocator;
+  readonly swarms: SwarmManager;
+  readonly blackboard: BlackboardService;
+  readonly outbox: OutboxPublisher;
+  readonly liveStream: LiveEventStream;
+  readonly awareness: TaskAwarenessService;
+  readonly layeredMemory: LayeredMemoryManager;
+  readonly workspaces: WorkspaceManager;
+  readonly leases: LeaseManager;
+  readonly editTransactions: EditTransactionManager;
+  readonly repoIndex: RepositoryIndexService;
 
   private readonly agentInvoker: AgentTurnInvoker;
   private readonly modelName: string;
@@ -210,6 +234,18 @@ export class MultiAgentOrchestrator {
     );
     this.resumableRunner = new ResumableRunner(this.store);
     this.providerHealth = new ProviderHealthTracker();
+    this.workerPool = new WorkerPoolManager(this.store);
+    this.allocator = new DynamicTaskAllocator(this.workerPool, this.providerHealth);
+    this.swarms = new SwarmManager(this.workerPool, this.allocator);
+    this.blackboard = new BlackboardService();
+    this.outbox = new OutboxPublisher();
+    this.liveStream = new LiveEventStream(this.outbox);
+    this.awareness = new TaskAwarenessService(this.allocator, this.liveStream);
+    this.layeredMemory = new LayeredMemoryManager();
+    this.workspaces = new WorkspaceManager();
+    this.leases = new LeaseManager();
+    this.editTransactions = new EditTransactionManager(this.store, this.workspaces, this.leases);
+    this.repoIndex = new RepositoryIndexService();
     this.agentInvoker = opts.agentInvoker ?? invokeAgentTurn;
     this.modelName = opts.modelName ?? REA_AI_MODEL;
     this.workerId = opts.workerId ?? 'rea_orchestrator_1';

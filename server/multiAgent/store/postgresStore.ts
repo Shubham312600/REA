@@ -16,6 +16,8 @@ import {
 } from 'drizzle-orm';
 import { getDb, type AppDatabase } from '../../../src/db/index.ts';
 import {
+  agentRoleProfiles,
+  agentWorkers,
   aiAgentEvents,
   aiApprovals,
   aiAuditEvents,
@@ -30,7 +32,20 @@ import {
   aiTasks,
   aiToolReceipts,
   aiToolRequests,
+  workerAssignments,
+  workforceEvents,
 } from '../../../src/db/schema.ts';
+import type {
+  AgentWorkerRecord,
+  SpecialistRoleProfile,
+  WorkerAssignmentRecord,
+  WorkforceEventRecord,
+} from '../../../src/features/ai/multiAgent/specialistRegistry.ts';
+import { getSpecialistRoleProfile } from '../../../src/features/ai/multiAgent/specialistRegistry.ts';
+import type {
+  SpecialistDepartmentId,
+  SpecialistRoleId,
+} from '../../../src/features/ai/multiAgent/workforceContracts.ts';
 import {
   RUN_STATUSES,
   type AgentEventRecord,
@@ -2678,6 +2693,395 @@ export class PostgresMultiAgentStore implements MultiAgentStore {
       return rows.map(mapCodeChangesetRow);
     } catch (error) {
       throw sanitizeDbError('list code changesets', error);
+    }
+  }
+
+  async upsertRoleProfile(profile: SpecialistRoleProfile): Promise<SpecialistRoleProfile> {
+    try {
+      const now = new Date();
+      await this.db
+        .insert(agentRoleProfiles)
+        .values({
+          roleId: profile.roleId,
+          version: profile.version,
+          department: profile.department,
+          parentAgentId: profile.parentAgentId,
+          displayName: profile.displayName,
+          description: profile.description,
+          readOnlyByDefault: profile.readOnlyByDefault,
+          allowedToolNamesJson: [...profile.allowedToolNames],
+          capabilitiesJson: [...profile.capabilities],
+          deliverablesJson: [...profile.deliverables],
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: agentRoleProfiles.roleId,
+          set: {
+            version: profile.version,
+            department: profile.department,
+            parentAgentId: profile.parentAgentId,
+            displayName: profile.displayName,
+            description: profile.description,
+            readOnlyByDefault: profile.readOnlyByDefault,
+            allowedToolNamesJson: [...profile.allowedToolNames],
+            capabilitiesJson: [...profile.capabilities],
+            deliverablesJson: [...profile.deliverables],
+            updatedAt: now,
+          },
+        });
+      return {
+        ...profile,
+        allowedToolNames: [...profile.allowedToolNames],
+        capabilities: [...profile.capabilities],
+        deliverables: [...profile.deliverables],
+      };
+    } catch (error) {
+      throw sanitizeDbError('upsert role profile', error);
+    }
+  }
+
+  async listRoleProfiles(department?: SpecialistDepartmentId): Promise<SpecialistRoleProfile[]> {
+    try {
+      const rows = department
+        ? await this.db
+            .select()
+            .from(agentRoleProfiles)
+            .where(eq(agentRoleProfiles.department, department))
+            .orderBy(asc(agentRoleProfiles.roleId))
+        : await this.db.select().from(agentRoleProfiles).orderBy(asc(agentRoleProfiles.roleId));
+      return rows.map((r) => {
+        const canonical = getSpecialistRoleProfile(r.roleId);
+        return {
+          roleId: r.roleId as SpecialistRoleId,
+          version: r.version,
+          department: r.department as SpecialistDepartmentId,
+          parentAgentId: r.parentAgentId as SpecialistDepartmentId,
+          displayName: r.displayName,
+          description: r.description,
+          readOnlyByDefault: r.readOnlyByDefault,
+          allowedToolNames: Array.isArray(r.allowedToolNamesJson) ? r.allowedToolNamesJson : [],
+          capabilities: Array.isArray(r.capabilitiesJson) ? r.capabilitiesJson : [],
+          deliverables: Array.isArray(r.deliverablesJson) ? r.deliverablesJson : [],
+          systemDirective: canonical?.systemDirective ?? '',
+        };
+      });
+    } catch (error) {
+      throw sanitizeDbError('list role profiles', error);
+    }
+  }
+
+  async upsertWorker(worker: AgentWorkerRecord): Promise<AgentWorkerRecord> {
+    try {
+      const clean = redactForPersistence(worker);
+      const [row] = await this.db
+        .insert(agentWorkers)
+        .values({
+          workerId: clean.workerId,
+          ownerId: clean.ownerId ?? null,
+          poolKind: clean.poolKind,
+          homeDepartment: clean.homeDepartment ?? null,
+          currentDepartment: clean.currentDepartment ?? null,
+          currentRoleId: clean.currentRoleId ?? null,
+          currentRunId: clean.currentRunId ?? null,
+          currentTaskId: clean.currentTaskId ?? null,
+          activeModelSessionId: clean.activeModelSessionId ?? null,
+          presenceState: clean.presenceState,
+          contextEpoch: clean.contextEpoch,
+          lastHeartbeatAt: toDate(clean.lastHeartbeatAt),
+          metadataJson: clean.metadata ?? {},
+          createdAt: toDate(clean.createdAt) ?? new Date(),
+          updatedAt: toDate(clean.updatedAt) ?? new Date(),
+        })
+        .onConflictDoUpdate({
+          target: agentWorkers.workerId,
+          set: {
+            ownerId: clean.ownerId ?? null,
+            poolKind: clean.poolKind,
+            homeDepartment: clean.homeDepartment ?? null,
+            currentDepartment: clean.currentDepartment ?? null,
+            currentRoleId: clean.currentRoleId ?? null,
+            currentRunId: clean.currentRunId ?? null,
+            currentTaskId: clean.currentTaskId ?? null,
+            activeModelSessionId: clean.activeModelSessionId ?? null,
+            presenceState: clean.presenceState,
+            contextEpoch: clean.contextEpoch,
+            lastHeartbeatAt: toDate(clean.lastHeartbeatAt),
+            metadataJson: clean.metadata ?? {},
+            updatedAt: toDate(clean.updatedAt) ?? new Date(),
+          },
+        })
+        .returning();
+      return redactForPersistence({
+        workerId: row!.workerId,
+        ownerId: row!.ownerId ?? null,
+        poolKind: row!.poolKind as AgentWorkerRecord['poolKind'],
+        homeDepartment: (row!.homeDepartment as SpecialistDepartmentId | null) ?? null,
+        currentDepartment: (row!.currentDepartment as SpecialistDepartmentId | null) ?? null,
+        currentRoleId: (row!.currentRoleId as SpecialistRoleId | null) ?? null,
+        currentRunId: row!.currentRunId ?? null,
+        currentTaskId: row!.currentTaskId ?? null,
+        activeModelSessionId: row!.activeModelSessionId ?? null,
+        presenceState: row!.presenceState as AgentWorkerRecord['presenceState'],
+        contextEpoch: row!.contextEpoch,
+        lastHeartbeatAt: row!.lastHeartbeatAt ? toIso(row!.lastHeartbeatAt) : null,
+        metadata: row!.metadataJson ?? {},
+        createdAt: toIso(row!.createdAt),
+        updatedAt: toIso(row!.updatedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert worker', error);
+    }
+  }
+
+  async getWorker(workerId: string): Promise<AgentWorkerRecord | null> {
+    try {
+      const [row] = await this.db
+        .select()
+        .from(agentWorkers)
+        .where(eq(agentWorkers.workerId, workerId))
+        .limit(1);
+      if (!row) return null;
+      return redactForPersistence({
+        workerId: row.workerId,
+        ownerId: row.ownerId ?? null,
+        poolKind: row.poolKind as AgentWorkerRecord['poolKind'],
+        homeDepartment: (row.homeDepartment as SpecialistDepartmentId | null) ?? null,
+        currentDepartment: (row.currentDepartment as SpecialistDepartmentId | null) ?? null,
+        currentRoleId: (row.currentRoleId as SpecialistRoleId | null) ?? null,
+        currentRunId: row.currentRunId ?? null,
+        currentTaskId: row.currentTaskId ?? null,
+        activeModelSessionId: row.activeModelSessionId ?? null,
+        presenceState: row.presenceState as AgentWorkerRecord['presenceState'],
+        contextEpoch: row.contextEpoch,
+        lastHeartbeatAt: row.lastHeartbeatAt ? toIso(row.lastHeartbeatAt) : null,
+        metadata: row.metadataJson ?? {},
+        createdAt: toIso(row.createdAt),
+        updatedAt: toIso(row.updatedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('get worker', error);
+    }
+  }
+
+  async listWorkers(query?: {
+    ownerId?: string;
+    department?: SpecialistDepartmentId;
+    runId?: string;
+  }): Promise<AgentWorkerRecord[]> {
+    try {
+      const conditions = [];
+      if (query?.ownerId) conditions.push(eq(agentWorkers.ownerId, query.ownerId));
+      if (query?.department) conditions.push(eq(agentWorkers.currentDepartment, query.department));
+      if (query?.runId) conditions.push(eq(agentWorkers.currentRunId, query.runId));
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(agentWorkers)
+              .where(and(...conditions))
+              .orderBy(asc(agentWorkers.workerId))
+          : await this.db.select().from(agentWorkers).orderBy(asc(agentWorkers.workerId));
+      return rows.map((row) =>
+        redactForPersistence({
+          workerId: row.workerId,
+          ownerId: row.ownerId ?? null,
+          poolKind: row.poolKind as AgentWorkerRecord['poolKind'],
+          homeDepartment: (row.homeDepartment as SpecialistDepartmentId | null) ?? null,
+          currentDepartment: (row.currentDepartment as SpecialistDepartmentId | null) ?? null,
+          currentRoleId: (row.currentRoleId as SpecialistRoleId | null) ?? null,
+          currentRunId: row.currentRunId ?? null,
+          currentTaskId: row.currentTaskId ?? null,
+          activeModelSessionId: row.activeModelSessionId ?? null,
+          presenceState: row.presenceState as AgentWorkerRecord['presenceState'],
+          contextEpoch: row.contextEpoch,
+          lastHeartbeatAt: row.lastHeartbeatAt ? toIso(row.lastHeartbeatAt) : null,
+          metadata: row.metadataJson ?? {},
+          createdAt: toIso(row.createdAt),
+          updatedAt: toIso(row.updatedAt),
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list workers', error);
+    }
+  }
+
+  async upsertWorkerAssignment(
+    assignment: WorkerAssignmentRecord,
+  ): Promise<WorkerAssignmentRecord> {
+    try {
+      const clean = redactForPersistence(assignment);
+      const [row] = await this.db
+        .insert(workerAssignments)
+        .values({
+          id: clean.id,
+          workerId: clean.workerId,
+          ownerId: clean.ownerId,
+          runId: clean.runId,
+          taskId: clean.taskId,
+          department: clean.department,
+          roleId: clean.roleId,
+          modelSessionId: clean.modelSessionId ?? null,
+          status: clean.status,
+          reason: clean.reason,
+          contextEpoch: clean.contextEpoch,
+          assignedAt: toDate(clean.assignedAt) ?? new Date(),
+          releasedAt: toDate(clean.releasedAt),
+          createdAt: toDate(clean.createdAt) ?? new Date(),
+          updatedAt: toDate(clean.updatedAt) ?? new Date(),
+        })
+        .onConflictDoUpdate({
+          target: workerAssignments.id,
+          set: {
+            status: clean.status,
+            modelSessionId: clean.modelSessionId ?? null,
+            reason: clean.reason,
+            contextEpoch: clean.contextEpoch,
+            releasedAt: toDate(clean.releasedAt),
+            updatedAt: toDate(clean.updatedAt) ?? new Date(),
+          },
+        })
+        .returning();
+      return redactForPersistence({
+        id: row!.id,
+        workerId: row!.workerId,
+        ownerId: row!.ownerId,
+        runId: row!.runId,
+        taskId: row!.taskId,
+        department: row!.department as SpecialistDepartmentId,
+        roleId: row!.roleId as SpecialistRoleId,
+        modelSessionId: row!.modelSessionId ?? null,
+        status: row!.status as WorkerAssignmentRecord['status'],
+        reason: row!.reason,
+        contextEpoch: row!.contextEpoch,
+        assignedAt: toIso(row!.assignedAt),
+        releasedAt: row!.releasedAt ? toIso(row!.releasedAt) : null,
+        createdAt: toIso(row!.createdAt),
+        updatedAt: toIso(row!.updatedAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('upsert worker assignment', error);
+    }
+  }
+
+  async listWorkerAssignments(query: {
+    ownerId: string;
+    runId?: string;
+    workerId?: string;
+    roleId?: SpecialistRoleId;
+    limit?: number;
+  }): Promise<WorkerAssignmentRecord[]> {
+    try {
+      const safeLimit = Math.max(1, Math.min(500, Math.floor(query.limit ?? 100)));
+      const conditions = [eq(workerAssignments.ownerId, query.ownerId)];
+      if (query.runId) conditions.push(eq(workerAssignments.runId, query.runId));
+      if (query.workerId) conditions.push(eq(workerAssignments.workerId, query.workerId));
+      if (query.roleId) conditions.push(eq(workerAssignments.roleId, query.roleId));
+      const rows = await this.db
+        .select()
+        .from(workerAssignments)
+        .where(and(...conditions))
+        .orderBy(desc(workerAssignments.createdAt))
+        .limit(safeLimit);
+      return rows.map((row) =>
+        redactForPersistence({
+          id: row.id,
+          workerId: row.workerId,
+          ownerId: row.ownerId,
+          runId: row.runId,
+          taskId: row.taskId,
+          department: row.department as SpecialistDepartmentId,
+          roleId: row.roleId as SpecialistRoleId,
+          modelSessionId: row.modelSessionId ?? null,
+          status: row.status as WorkerAssignmentRecord['status'],
+          reason: row.reason,
+          contextEpoch: row.contextEpoch,
+          assignedAt: toIso(row.assignedAt),
+          releasedAt: row.releasedAt ? toIso(row.releasedAt) : null,
+          createdAt: toIso(row.createdAt),
+          updatedAt: toIso(row.updatedAt),
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list worker assignments', error);
+    }
+  }
+
+  async appendWorkforceEvent(event: WorkforceEventRecord): Promise<WorkforceEventRecord> {
+    try {
+      const clean = redactForPersistence(event);
+      const [row] = await this.db
+        .insert(workforceEvents)
+        .values({
+          id: clean.id,
+          ownerId: clean.ownerId ?? null,
+          runId: clean.runId ?? null,
+          taskId: clean.taskId ?? null,
+          workerId: clean.workerId ?? null,
+          roleId: clean.roleId ?? null,
+          eventType: clean.eventType,
+          summary: clean.summary,
+          payloadJson: clean.payload ?? {},
+          createdAt: toDate(clean.createdAt) ?? new Date(),
+        })
+        .returning();
+      return redactForPersistence({
+        id: row!.id,
+        ownerId: row!.ownerId ?? null,
+        runId: row!.runId ?? null,
+        taskId: row!.taskId ?? null,
+        workerId: row!.workerId ?? null,
+        roleId: (row!.roleId as SpecialistRoleId | null) ?? null,
+        eventType: row!.eventType,
+        summary: row!.summary,
+        payload: row!.payloadJson ?? {},
+        createdAt: toIso(row!.createdAt),
+      });
+    } catch (error) {
+      throw sanitizeDbError('append workforce event', error);
+    }
+  }
+
+  async listWorkforceEvents(query: {
+    ownerId?: string;
+    runId?: string;
+    workerId?: string;
+    limit?: number;
+  }): Promise<WorkforceEventRecord[]> {
+    try {
+      const safeLimit = Math.max(1, Math.min(500, Math.floor(query.limit ?? 100)));
+      const conditions = [];
+      if (query.ownerId) conditions.push(eq(workforceEvents.ownerId, query.ownerId));
+      if (query.runId) conditions.push(eq(workforceEvents.runId, query.runId));
+      if (query.workerId) conditions.push(eq(workforceEvents.workerId, query.workerId));
+      const rows =
+        conditions.length > 0
+          ? await this.db
+              .select()
+              .from(workforceEvents)
+              .where(and(...conditions))
+              .orderBy(desc(workforceEvents.createdAt))
+              .limit(safeLimit)
+          : await this.db
+              .select()
+              .from(workforceEvents)
+              .orderBy(desc(workforceEvents.createdAt))
+              .limit(safeLimit);
+      return rows.map((row) =>
+        redactForPersistence({
+          id: row.id,
+          ownerId: row.ownerId ?? null,
+          runId: row.runId ?? null,
+          taskId: row.taskId ?? null,
+          workerId: row.workerId ?? null,
+          roleId: (row.roleId as SpecialistRoleId | null) ?? null,
+          eventType: row.eventType,
+          summary: row.summary,
+          payload: row.payloadJson ?? {},
+          createdAt: toIso(row.createdAt),
+        }),
+      );
+    } catch (error) {
+      throw sanitizeDbError('list workforce events', error);
     }
   }
 
