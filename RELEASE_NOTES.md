@@ -1,3 +1,12 @@
+# REA v2.0.102 (`versionCode: 204`, tag `v2.0.102`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Bug Fix — Live Verification Harness `pg` Lazy Load & Real War Room Metrics Route:**
+  - Fixed `scripts/verify-live-workforce.mjs` to lazy-load `pg` inside `runPostgresVerification()` instead of at module top level so `--base-url` and `--dry-run` run cleanly without `node_modules` (including in Termux).
+  - Updated `scripts/verify-live-workforce.mjs` to probe the real project-scoped metrics endpoint `GET /api/ai/projects/:projectId/war-room/metrics` (configurable via `REA_VERIFY_PROJECT_ID`, defaulting to `ci_probe_project`) instead of the nonexistent `/api/ai/workforce/metrics` path.
+  - Updated `src/engines/workforceBatch11LiveHarness.test.ts` to enforce lazy `await import('pg')` and the real `/war-room/metrics` path, synced `docs/RELEASE_CHECKLIST.md`, and bumped version parity to `2.0.102` / `204`.
+- **Git Note:** No `.git` directory exists inside the build container; push `v2.0.102` via the GitHub integration and deploy updated Firestore rules manually.
+
 # REA v2.0.101 (`versionCode: 203`, tag `v2.0.101`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

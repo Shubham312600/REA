@@ -1,6 +1,6 @@
 # Local Execution Security Specification — REA / APK Inspector Studio
 
-**Version Reference:** `2.0.101` (`versionCode: 203`)  
+**Version Reference:** `2.0.102` (`versionCode: 204`)  
 **Enforcement Files:** `src/features/localExecution/providers/operationRegistry.ts`, `accessibilityPolicy.ts`, `screenCapturePolicy.ts`, `executionRedaction.ts`, `executionCoordinator.ts`, `splitArchiveHardening.ts`, `native/android/plugins/*`, `native/android/services/*`
 
 ## 1. Core Security Invariants

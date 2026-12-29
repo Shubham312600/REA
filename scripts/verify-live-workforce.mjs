@@ -2,9 +2,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import pg from 'pg';
-
-const { Pool } = pg;
 
 export const EXPECTED_WORKFORCE_TABLES = [
   // 010
@@ -88,7 +85,7 @@ export function runDryRunReport(migrationsDir = DEFAULT_MIGRATIONS_DIR) {
     migrations,
     expectedWorkforceTables: [...EXPECTED_WORKFORCE_TABLES],
     requiredSqlEnvVars: ['SQL_HOST', 'SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME'],
-    optionalHttpEnvVars: ['REA_VERIFY_BASE_URL', 'REA_VERIFY_BEARER_TOKEN'],
+    optionalHttpEnvVars: ['REA_VERIFY_BASE_URL', 'REA_VERIFY_BEARER_TOKEN', 'REA_VERIFY_PROJECT_ID'],
   };
 }
 
@@ -120,6 +117,8 @@ function buildPgConfig(env) {
 }
 
 async function runPostgresVerification(env) {
+  const { default: pg } = await import('pg');
+  const { Pool } = pg;
   const pool = new Pool(buildPgConfig(env));
   const client = await pool.connect();
   try {
@@ -239,8 +238,14 @@ async function runPostgresVerification(env) {
   }
 }
 
-async function runHttpVerification(rawBaseUrl, bearerToken) {
+async function runHttpVerification(
+  rawBaseUrl,
+  bearerToken,
+  rawProjectId = process.env.REA_VERIFY_PROJECT_ID || 'ci_probe_project',
+) {
   const baseUrl = validateVerifyBaseUrl(rawBaseUrl);
+  const projectId = String(rawProjectId || 'ci_probe_project').trim() || 'ci_probe_project';
+  const metricsPath = `/api/ai/projects/${encodeURIComponent(projectId)}/war-room/metrics`;
   const fetchJson = async (pathname, init = {}) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10_000);
@@ -276,9 +281,9 @@ async function runHttpVerification(rawBaseUrl, bearerToken) {
     throw new Error('Expected multiAgent.unlimitedRunDuration === true.');
   }
 
-  const unauthMetrics = await fetchJson('/api/ai/workforce/metrics');
+  const unauthMetrics = await fetchJson(metricsPath);
   if (unauthMetrics.status !== 401) {
-    throw new Error(`Expected unauthenticated /workforce/metrics to return 401, got ${unauthMetrics.status}.`);
+    throw new Error(`Expected unauthenticated ${metricsPath} to return 401, got ${unauthMetrics.status}.`);
   }
   const unauthAudit = await fetchJson('/api/ai/workforce/supply-chain/audit', {
     method: 'POST',
@@ -306,9 +311,9 @@ async function runHttpVerification(rawBaseUrl, bearerToken) {
     authorization: `Bearer ${bearerToken.trim()}`,
   };
 
-  const metrics = await fetchJson('/api/ai/workforce/metrics', { headers: authHeaders });
+  const metrics = await fetchJson(metricsPath, { headers: authHeaders });
   if (metrics.status !== 200) {
-    throw new Error(`Signed-in GET /workforce/metrics failed with HTTP ${metrics.status}.`);
+    throw new Error(`Signed-in GET ${metricsPath} failed with HTTP ${metrics.status}.`);
   }
 
   const rename = await fetchJson('/api/ai/workforce/repo/rename-preview', {

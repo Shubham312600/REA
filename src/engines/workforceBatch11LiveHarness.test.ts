@@ -33,6 +33,12 @@ describe('Workforce Batch 11 — Live Postgres Harness, CI Job & Go-Live Runbook
     const scriptSrc = fs.readFileSync('scripts/verify-live-workforce.mjs', 'utf8');
     assert.ok(scriptSrc.includes('project_id, dedup_key'));
     assert.doesNotMatch(scriptSrc, /DATABASE_URL/);
+    // Ensure pg is lazy-loaded so --base-url and --dry-run work without node_modules.
+    assert.doesNotMatch(scriptSrc, /^import\s+pg\s+from\s+['"]pg['"]/m);
+    assert.match(scriptSrc, /await\s+import\(['"]pg['"]\)/);
+    // Ensure metrics probe uses the real project-scoped War Room route.
+    assert.doesNotMatch(scriptSrc, /\/api\/ai\/workforce\/metrics/);
+    assert.ok(scriptSrc.includes('/war-room/metrics'));
   });
 
   it('enforces HTTPS or local loopback HTTP URLs only in live verification harness', () => {
