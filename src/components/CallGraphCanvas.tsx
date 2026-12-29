@@ -168,7 +168,7 @@ export function CallGraphCanvas({
     <div
       ref={containerRef}
       data-testid="call-graph-canvas"
-      className="relative w-full h-full min-h-[380px] rounded-xl border border-outline-variant bg-canvas overflow-hidden select-none"
+      className="rea-surface-card relative w-full h-full min-h-[380px] rounded-2xl border border-outline-variant bg-canvas overflow-hidden select-none"
     >
       <svg
         className="w-full h-full touch-none cursor-grab active:cursor-grabbing block"
@@ -252,6 +252,7 @@ export function CallGraphCanvas({
                   strokeWidth={isSelected || isIncident ? 2.6 : 1.6}
                   strokeDasharray={st.dash}
                   opacity={dimmed ? 0.18 : 0.9}
+                  className="transition-opacity duration-150"
                   markerEnd={markerId}
                 />
               </g>
@@ -271,7 +272,7 @@ export function CallGraphCanvas({
                 key={n.id}
                 data-graph-interactive="true"
                 transform={`translate(${p.x}, ${p.y})`}
-                className="cursor-pointer"
+                className="cursor-pointer transition-opacity duration-150"
                 opacity={dimmed ? 0.3 : 1}
                 onClick={(ev) => {
                   ev.stopPropagation();
@@ -319,23 +320,23 @@ export function CallGraphCanvas({
       </svg>
 
       {/* Canvas Floating Controls */}
-      <div className="absolute bottom-3 right-3 flex items-center gap-1 rounded-xl border border-outline-variant bg-surface/95 backdrop-blur p-1 shadow-lg">
+      <div className="rea-surface-overlay absolute bottom-3 right-3 flex items-center gap-1 rounded-xl border border-outline-variant bg-surface/95 backdrop-blur p-1">
         <button
           type="button"
           onClick={() => zoomBy(0.85)}
           aria-label="Zoom out graph"
-          className="h-8 w-8 rounded-lg flex items-center justify-center text-ink-primary hover:bg-surface-container"
+          className="rea-press h-8 w-8 rounded-lg flex items-center justify-center text-ink-primary hover:bg-surface-container cursor-pointer"
         >
           <Minus className="h-4 w-4" />
         </button>
-        <span className="text-[11px] font-mono-code text-ink-secondary px-1.5 min-w-[44px] text-center">
+        <span className="text-[11px] font-mono-code text-ink-secondary px-1.5 min-w-[44px] text-center tabular-nums">
           {Math.round(transform.scale * 100)}%
         </span>
         <button
           type="button"
           onClick={() => zoomBy(1.18)}
           aria-label="Zoom in graph"
-          className="h-8 w-8 rounded-lg flex items-center justify-center text-ink-primary hover:bg-surface-container"
+          className="rea-press h-8 w-8 rounded-lg flex items-center justify-center text-ink-primary hover:bg-surface-container cursor-pointer"
         >
           <Plus className="h-4 w-4" />
         </button>
@@ -344,7 +345,7 @@ export function CallGraphCanvas({
           type="button"
           onClick={fitToScreen}
           aria-label="Fit graph to screen"
-          className="h-8 w-8 rounded-lg flex items-center justify-center text-ink-primary hover:bg-surface-container"
+          className="rea-press h-8 w-8 rounded-lg flex items-center justify-center text-ink-primary hover:bg-surface-container cursor-pointer"
         >
           <Maximize2 className="h-4 w-4" />
         </button>
@@ -355,7 +356,7 @@ export function CallGraphCanvas({
             fitToScreen();
           }}
           aria-label="Reset graph layout"
-          className="h-8 w-8 rounded-lg flex items-center justify-center text-ink-primary hover:bg-surface-container"
+          className="rea-press h-8 w-8 rounded-lg flex items-center justify-center text-ink-primary hover:bg-surface-container cursor-pointer"
         >
           <RotateCcw className="h-4 w-4" />
         </button>
@@ -363,7 +364,7 @@ export function CallGraphCanvas({
 
       {/* Layout notice */}
       {layout.usedFallback && (
-        <div className="absolute top-2.5 left-2.5 rounded-lg border border-caution/40 bg-surface/90 px-2.5 py-1 text-[10px] font-mono-code text-caution">
+        <div className="rea-enter rea-surface-card absolute top-2.5 left-2.5 rounded-lg border border-caution/40 bg-surface/90 backdrop-blur px-2.5 py-1 text-[10px] font-mono-code text-caution">
           Deterministic cycle-safe fallback layout active
         </div>
       )}

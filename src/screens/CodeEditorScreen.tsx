@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   AlertTriangle,
@@ -579,6 +580,18 @@ export function CodeEditorScreen({
     };
   }, []);
 
+  useEffect(() => {
+    if (!showMobileTree && !formatPreviewModal.open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (formatPreviewModal.open) setFormatPreviewModal({ open: false, formatted: '' });
+        else if (showMobileTree) setShowMobileTree(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showMobileTree, formatPreviewModal.open]);
+
   const updateBufferText = useCallback(
     (nextText: string) => {
       if (!activeArtifact || !activeCapability?.canSave) return;
@@ -978,7 +991,7 @@ export function CodeEditorScreen({
                   setDiffRightId('CURRENT');
                   setShowMobileTree(false);
                 }}
-                className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                className={`rea-press flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${
                   isSelected
                     ? 'bg-primary-container font-medium text-on-primary-container'
                     : 'text-ink-secondary hover:bg-surface-container hover:text-ink-primary'
@@ -1025,7 +1038,7 @@ export function CodeEditorScreen({
                 type="button"
                 onClick={handleCommitAllDirty}
                 disabled={saving}
-                className="inline-flex items-center gap-1 rounded-md border border-ready/40 bg-ready-container px-2.5 py-1 text-[11px] font-semibold text-ready hover:opacity-90"
+                className="rea-press inline-flex items-center gap-1 rounded-md border border-ready/40 bg-ready-container px-2.5 py-1 text-[11px] font-semibold text-ready hover:opacity-90 cursor-pointer"
               >
                 <Layers className="h-3.5 w-3.5" />
                 Commit All ({dirtyArtifacts.length})
@@ -1034,7 +1047,7 @@ export function CodeEditorScreen({
             <button
               type="button"
               onClick={() => navigate({ name: 'live_update', projectId, initialTarget: 'RECONSTRUCTED_PREVIEW' })}
-              className="inline-flex items-center gap-1 rounded-md border border-info/40 bg-info-container px-2 py-1 text-[11px] font-medium text-info hover:opacity-90"
+              className="rea-press inline-flex items-center gap-1 rounded-md border border-info/40 bg-info-container px-2 py-1 text-[11px] font-medium text-info hover:opacity-90 cursor-pointer"
               title="Open Live Update & Preview Sync"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -1043,7 +1056,7 @@ export function CodeEditorScreen({
             <button
               type="button"
               onClick={() => setShowDiagnostics((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+              className={`rea-press inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                 showDiagnostics
                   ? 'border-primary/40 bg-primary-container text-on-primary-container'
                   : 'border-outline-variant bg-surface-low text-ink-secondary hover:text-ink-primary'
@@ -1146,17 +1159,26 @@ export function CodeEditorScreen({
             </div>
           </aside>
 
-          {/* Mobile Artifact Drawer */}
-          {showMobileTree && (
-            <div className="fixed inset-0 z-40 flex lg:hidden">
-              <div className="fixed inset-0 bg-black/60" onClick={() => setShowMobileTree(false)} />
-              <aside className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col border-r border-outline-variant bg-surface-low shadow-2xl">
+          {/* Mobile Artifact Drawer (portaled to body to avoid transform containment) */}
+          {showMobileTree && typeof document !== 'undefined' && createPortal(
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Project artifacts"
+              className="fixed inset-0 z-40 flex lg:hidden"
+            >
+              <div
+                className="rea-backdrop fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+                onClick={() => setShowMobileTree(false)}
+              />
+              <aside className="rea-drawer-enter rea-surface-overlay relative z-10 flex h-full w-72 max-w-[85vw] flex-col border-r border-outline-variant bg-surface-low shadow-2xl">
                 <div className="flex items-center justify-between border-b border-outline-variant px-3 py-2">
                   <span className="text-xs font-semibold text-ink-primary">Artifacts</span>
                   <button
                     type="button"
                     onClick={() => setShowMobileTree(false)}
-                    className="rounded p-1 text-ink-secondary hover:text-ink-primary"
+                    aria-label="Close artifacts drawer"
+                    className="rea-press rounded p-1 text-ink-secondary hover:text-ink-primary cursor-pointer"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -1181,7 +1203,7 @@ export function CodeEditorScreen({
                         key={tab.id}
                         type="button"
                         onClick={() => setDrawerFilter(tab.id)}
-                        className={`rounded border px-1.5 py-1 transition-colors ${
+                        className={`rea-press rounded border px-1.5 py-1 transition-colors cursor-pointer ${
                           drawerFilter === tab.id
                             ? 'border-primary/50 bg-primary-container text-on-primary-container'
                             : 'border-outline-variant bg-surface text-ink-secondary hover:text-ink-primary'
@@ -1192,7 +1214,7 @@ export function CodeEditorScreen({
                     ))}
                   </div>
                 </div>
-                <div className="min-h-0 flex-1 overflow-y-auto p-2">
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
                   {renderTreeGroup('Editable XML', groupedTree.XML)}
                   {renderTreeGroup('Editable Text Assets', groupedTree.TEXT)}
                   {renderTreeGroup('Editable Smali', groupedTree.SMALI)}
@@ -1204,7 +1226,8 @@ export function CodeEditorScreen({
                   )}
                 </div>
               </aside>
-            </div>
+            </div>,
+            document.body,
           )}
 
           {/* Main Workspace Area */}
@@ -1244,7 +1267,7 @@ export function CodeEditorScreen({
                   type="button"
                   onClick={handleUndo}
                   disabled={!activeCapability?.canSave || activeBuffer.past.length === 0}
-                  className="rounded border border-outline-variant bg-surface p-1 text-ink-secondary hover:text-ink-primary disabled:opacity-40"
+                  className="rea-press rounded border border-outline-variant bg-surface p-1 text-ink-secondary hover:text-ink-primary disabled:opacity-40 cursor-pointer"
                   title="Undo"
                 >
                   <Undo2 className="h-3.5 w-3.5" />
@@ -1253,7 +1276,7 @@ export function CodeEditorScreen({
                   type="button"
                   onClick={handleRedo}
                   disabled={!activeCapability?.canSave || activeBuffer.future.length === 0}
-                  className="rounded border border-outline-variant bg-surface p-1 text-ink-secondary hover:text-ink-primary disabled:opacity-40"
+                  className="rea-press rounded border border-outline-variant bg-surface p-1 text-ink-secondary hover:text-ink-primary disabled:opacity-40 cursor-pointer"
                   title="Redo"
                 >
                   <Redo2 className="h-3.5 w-3.5" />
@@ -1261,7 +1284,7 @@ export function CodeEditorScreen({
                 <button
                   type="button"
                   onClick={() => setShowFind((v) => !v)}
-                  className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                  className={`rea-press rounded border px-2 py-1 text-[11px] font-medium cursor-pointer ${
                     showFind
                       ? 'border-primary/50 bg-primary-container text-on-primary-container'
                       : 'border-outline-variant bg-surface text-ink-secondary hover:text-ink-primary'
@@ -1274,7 +1297,7 @@ export function CodeEditorScreen({
                   <button
                     type="button"
                     onClick={handleOpenFormatPreview}
-                    className="inline-flex items-center gap-1 rounded border border-outline-variant bg-surface px-2 py-1 text-[11px] font-medium text-ink-secondary hover:text-ink-primary"
+                    className="rea-press inline-flex items-center gap-1 rounded border border-outline-variant bg-surface px-2 py-1 text-[11px] font-medium text-ink-secondary hover:text-ink-primary cursor-pointer"
                     title="Preview explicit XML formatting (never runs automatically)"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
@@ -1285,7 +1308,7 @@ export function CodeEditorScreen({
                   type="button"
                   onClick={() => setConfirmDiscardOpen(true)}
                   disabled={!isDirty}
-                  className="inline-flex items-center gap-1 rounded border border-outline-variant bg-surface px-2 py-1 text-[11px] font-medium text-ink-secondary hover:text-error disabled:opacity-40"
+                  className="rea-press inline-flex items-center gap-1 rounded border border-outline-variant bg-surface px-2 py-1 text-[11px] font-medium text-ink-secondary hover:text-error disabled:opacity-40 cursor-pointer"
                   title="Discard unsaved changes"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -1295,7 +1318,7 @@ export function CodeEditorScreen({
                   type="button"
                   onClick={handleSaveActive}
                   disabled={!activeCapability?.canSave || !isDirty || blockingErrorsCount > 0 || saving}
-                  className="inline-flex items-center gap-1 rounded-md border border-transparent bg-primary px-2.5 py-1 text-[11px] font-semibold text-on-primary transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:border-outline-variant disabled:bg-surface-container disabled:text-ink-secondary"
+                  className="rea-btn rea-btn-primary inline-flex items-center gap-1 rounded-md border border-transparent bg-primary px-2.5 py-1 text-[11px] font-semibold text-on-primary transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:border-outline-variant disabled:bg-surface-container disabled:text-ink-secondary cursor-pointer"
                   title={
                     !activeCapability?.canSave
                       ? 'Read-only format: saving is disabled'
@@ -1455,7 +1478,7 @@ export function CodeEditorScreen({
                   key={id}
                   type="button"
                   onClick={() => setActiveTab(id)}
-                  className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                  className={`rea-press inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
                     activeTab === id
                       ? 'border-primary text-primary'
                       : 'border-transparent text-ink-secondary hover:text-ink-primary'
@@ -1476,7 +1499,7 @@ export function CodeEditorScreen({
                     {/* Line Number Gutter */}
                     <div
                       ref={gutterRef}
-                      className="w-12 shrink-0 select-none overflow-hidden border-r border-slate-800 bg-[#0c1222] py-3 text-right font-mono-code text-[12px] leading-[1.6] text-slate-500"
+                      className="w-12 shrink-0 select-none overflow-hidden border-r border-slate-800 bg-[#0c1222] py-3 text-right font-mono-code tabular-nums text-[12px] leading-[1.6] text-slate-500"
                     >
                       {codeLines.map((_, idx) => {
                         const lineNum = idx + 1;
@@ -1540,7 +1563,7 @@ export function CodeEditorScreen({
                   </div>
 
                   {/* Editor Status Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant bg-surface-low px-3 py-1.5 text-[10px] font-mono-code text-ink-secondary">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant bg-surface-low px-3 py-1.5 text-[10px] font-mono-code tabular-nums text-ink-secondary">
                     <div className="flex flex-wrap items-center gap-3">
                       <span>Ln {cursorPos.line}, Col {cursorPos.col}</span>
                       <span>{validation?.encoding ?? 'UTF-8'}</span>
@@ -1628,7 +1651,7 @@ export function CodeEditorScreen({
 
                 {/* IMPACT TAB */}
                 {activeTab === 'IMPACT' && (
-                  <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                  <div key="IMPACT" className="rea-enter min-h-0 flex-1 overflow-y-auto p-4">
                     {!impactReport ? (
                       <EmptyState
                         icon={<Lock className="h-5 w-5" />}
@@ -1643,7 +1666,7 @@ export function CodeEditorScreen({
                         {impactReport.items.map((item) => (
                           <div
                             key={item.id}
-                            className="rounded-lg border border-outline-variant bg-surface-low p-3"
+                            className="rea-surface-card rounded-lg border border-outline-variant bg-surface-low p-3"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="font-mono-code text-xs font-semibold text-ink-primary">
@@ -1664,7 +1687,7 @@ export function CodeEditorScreen({
 
                 {/* HISTORY TAB */}
                 {activeTab === 'HISTORY' && (
-                  <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                  <div key="HISTORY" className="rea-enter min-h-0 flex-1 overflow-y-auto p-4">
                     {activeHistory.length === 0 ? (
                       <EmptyState
                         icon={<History className="h-5 w-5" />}
@@ -1883,21 +1906,30 @@ export function CodeEditorScreen({
         onConfirm={handleDiscard}
       />
 
-      {/* Explicit XML Format Preview Modal */}
-      {formatPreviewModal.open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-          <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-outline-variant bg-surface-low shadow-2xl">
+      {/* Explicit XML Format Preview Modal (portaled to body) */}
+      {formatPreviewModal.open && typeof document !== 'undefined' && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Explicit XML Format Preview"
+          className="rea-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-[2px] p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setFormatPreviewModal({ open: false, formatted: '' });
+          }}
+        >
+          <div className="rea-pop rea-surface-overlay flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-outline-variant bg-surface-low shadow-2xl">
             <div className="flex items-center justify-between border-b border-outline-variant px-4 py-3">
               <h3 className="text-sm font-semibold text-ink-primary">Explicit XML Format Preview</h3>
               <button
                 type="button"
+                aria-label="Close XML format preview"
                 onClick={() => setFormatPreviewModal({ open: false, formatted: '' })}
-                className="rounded p-1 text-ink-secondary hover:text-ink-primary"
+                className="rea-press rounded p-1 text-ink-secondary hover:text-ink-primary cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="min-h-0 flex-1 overflow-auto p-4">
+            <div className="min-h-0 flex-1 overflow-auto overscroll-contain p-4">
               {formatPreviewModal.error ? (
                 <div className="rounded-lg border border-error/40 bg-error-container p-3 text-xs text-on-error-container">
                   Cannot format invalid XML: {formatPreviewModal.error}
@@ -1917,7 +1949,7 @@ export function CodeEditorScreen({
               <button
                 type="button"
                 onClick={() => setFormatPreviewModal({ open: false, formatted: '' })}
-                className="rounded-md border border-outline-variant px-3 py-1.5 text-xs font-medium text-ink-secondary hover:text-ink-primary"
+                className="rea-press rounded-md border border-outline-variant px-3 py-1.5 text-xs font-medium text-ink-secondary hover:text-ink-primary cursor-pointer"
               >
                 Cancel
               </button>
@@ -1929,14 +1961,15 @@ export function CodeEditorScreen({
                     setFormatPreviewModal({ open: false, formatted: '' });
                     showSnackbar('Applied explicit XML formatting to working copy (not yet saved).');
                   }}
-                  className="rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-on-primary hover:opacity-90"
+                  className="rea-btn rea-btn-primary rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-on-primary hover:opacity-90 cursor-pointer"
                 >
                   Apply Formatting
                 </button>
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

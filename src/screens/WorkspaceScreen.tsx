@@ -18,11 +18,11 @@ import { derivePreviewCapabilities } from '../core/providers';
 import { useAppState } from '../state/AppStateContext';
 import {
   FeatureUnavailableNotice,
-  FilterChip,
   StatusChip,
   WorkspacePanel,
   validationStatusTone,
 } from '../components/WorkstationUI';
+import { SegmentedControl } from '../ui/primitives';
 
 type WorkspaceTab = 'ACTUAL_PREVIEW' | 'RECONSTRUCTED_PREVIEW' | 'CODE' | 'EXECUTION';
 type PreviewMode = 'ACTUAL' | 'RECONSTRUCTED';
@@ -96,20 +96,15 @@ export function WorkspaceScreen() {
       }
     >
       {(isWide || portraitMode !== 'COMPACT_TABS') && (
-        <div className="flex items-center gap-2">
-          <FilterChip
-            selected={previewMode === 'ACTUAL'}
-            onClick={() => setPreviewMode('ACTUAL')}
-            label="Actual Preview"
-            className="flex-1"
-          />
-          <FilterChip
-            selected={previewMode === 'RECONSTRUCTED'}
-            onClick={() => setPreviewMode('RECONSTRUCTED')}
-            label="Reconstructed"
-            className="flex-1"
-          />
-        </div>
+        <SegmentedControl<PreviewMode>
+          ariaLabel="Preview mode"
+          value={previewMode}
+          onChange={setPreviewMode}
+          options={[
+            { value: 'ACTUAL', label: 'Actual Preview' },
+            { value: 'RECONSTRUCTED', label: 'Reconstructed' },
+          ]}
+        />
       )}
 
       {previewMode === 'ACTUAL' && selectedProject ? (
@@ -151,7 +146,7 @@ export function WorkspaceScreen() {
           <button
             type="button"
             onClick={() => navigate({ name: 'preview', projectId: selectedProject.id })}
-            className="w-full h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-2 hover:opacity-90"
+            className="rea-btn w-full h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
           >
             <Layers className="h-4 w-4" /> Open Reconstructed Preview
           </button>
@@ -318,9 +313,9 @@ export function WorkspaceScreen() {
   const splitPercent = Math.round(splitRatio * 100);
 
   return (
-    <div className="w-full h-full flex flex-col px-3.5 py-2.5 gap-2.5 overflow-hidden">
+    <div className="w-full h-full flex flex-col px-3.5 sm:px-5 py-3 gap-3 overflow-hidden">
       {/* Top Bar */}
-      <div className="rounded-xl border border-outline-variant bg-surface-container px-3 py-2 flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+      <div className="rounded-xl border border-outline-variant bg-surface-low rea-surface-card px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <Smartphone className="h-4.5 w-4.5 text-primary shrink-0" />
           <div className="min-w-0 flex-1">
@@ -414,7 +409,7 @@ export function WorkspaceScreen() {
           <button
             type="button"
             onClick={() => navigate({ name: 'projects' })}
-            className="px-3 py-2 rounded-lg text-xs font-semibold text-primary hover:bg-surface-container shrink-0"
+            className="rea-btn rea-btn-primary px-3.5 py-2 rounded-lg bg-primary text-on-primary text-xs font-semibold shrink-0 cursor-pointer"
           >
             Choose Project
           </button>
@@ -437,13 +432,13 @@ export function WorkspaceScreen() {
 
       {/* Adaptive Body */}
       {isWide ? (
-        <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
-          <div className="flex-1 min-h-0 flex gap-2 overflow-hidden">
-            <div style={{ flex: splitRatio }} className="min-w-0 overflow-y-auto pr-1">
+        <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
+          <div className="flex-1 min-h-0 flex gap-3 overflow-hidden">
+            <div style={{ flex: splitRatio }} className="min-w-0 overflow-y-auto pr-0.5">
               {previewPanel}
             </div>
-            <div className="w-1.5 rounded-full bg-outline-variant/60 self-stretch my-2 shrink-0" />
-            <div style={{ flex: 1 - splitRatio }} className="min-w-0 overflow-y-auto pl-1">
+            <div className="w-px bg-outline-variant/80 self-stretch my-1 shrink-0" aria-hidden="true" />
+            <div style={{ flex: 1 - splitRatio }} className="min-w-0 overflow-y-auto pl-0.5">
               {codePanel}
             </div>
           </div>
@@ -451,55 +446,47 @@ export function WorkspaceScreen() {
         </div>
       ) : (
         <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2.5 pb-4">
-          <div className="flex items-center gap-2">
-            <FilterChip
-              selected={portraitMode === 'COMPACT_TABS'}
-              onClick={() => setPortraitMode('COMPACT_TABS')}
-              label="Compact Tabs"
-            />
-            <FilterChip
-              selected={portraitMode === 'SPLIT_PANELS'}
-              onClick={() => setPortraitMode('SPLIT_PANELS')}
-              label="Split Panels"
-            />
-          </div>
+          <SegmentedControl<'COMPACT_TABS' | 'SPLIT_PANELS'>
+            ariaLabel="Mobile workspace layout"
+            value={portraitMode}
+            onChange={setPortraitMode}
+            options={[
+              { value: 'COMPACT_TABS', label: 'Compact Tabs' },
+              { value: 'SPLIT_PANELS', label: 'Split Panels' },
+            ]}
+          />
 
           {portraitMode === 'COMPACT_TABS' ? (
             <>
-              <div className="grid grid-cols-4 gap-1.5 pb-1">
-                {(
-                  [
-                    ['ACTUAL_PREVIEW', 'Actual'],
-                    ['RECONSTRUCTED_PREVIEW', 'Rebuilt'],
-                    ['CODE', 'Code'],
-                    ['EXECUTION', 'Execution'],
-                  ] as const
-                ).map(([tab, label]) => (
-                  <FilterChip
-                    key={tab}
-                    selected={activeTab === tab}
-                    onClick={() => {
-                      setActiveTab(tab);
-                      if (tab === 'ACTUAL_PREVIEW') setPreviewMode('ACTUAL');
-                      if (tab === 'RECONSTRUCTED_PREVIEW') setPreviewMode('RECONSTRUCTED');
-                    }}
-                    label={label}
-                    className="justify-center px-1.5 text-[11px]"
-                  />
-                ))}
+              <SegmentedControl<WorkspaceTab>
+                ariaLabel="Workspace panel"
+                value={activeTab}
+                onChange={(tab) => {
+                  setActiveTab(tab);
+                  if (tab === 'ACTUAL_PREVIEW') setPreviewMode('ACTUAL');
+                  if (tab === 'RECONSTRUCTED_PREVIEW') setPreviewMode('RECONSTRUCTED');
+                }}
+                options={[
+                  { value: 'ACTUAL_PREVIEW', label: 'Actual' },
+                  { value: 'RECONSTRUCTED_PREVIEW', label: 'Rebuilt' },
+                  { value: 'CODE', label: 'Code' },
+                  { value: 'EXECUTION', label: 'Run' },
+                ]}
+              />
+              <div key={activeTab} className="rea-enter">
+                {activeTab === 'ACTUAL_PREVIEW' || activeTab === 'RECONSTRUCTED_PREVIEW'
+                  ? previewPanel
+                  : activeTab === 'CODE'
+                  ? codePanel
+                  : executionPanel}
               </div>
-              {activeTab === 'ACTUAL_PREVIEW' || activeTab === 'RECONSTRUCTED_PREVIEW'
-                ? previewPanel
-                : activeTab === 'CODE'
-                ? codePanel
-                : executionPanel}
             </>
           ) : (
-            <>
+            <div className="flex flex-col gap-2.5 rea-stagger">
               {previewPanel}
               {codePanel}
               {executionPanel}
-            </>
+            </div>
           )}
         </div>
       )}

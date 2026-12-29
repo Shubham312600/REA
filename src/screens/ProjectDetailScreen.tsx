@@ -219,13 +219,13 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
           subtitle={`${project.name} • v${report.extractionVersion}`}
           onBack={() => setBrowserOpen(false)}
         />
-        <div className="w-full max-w-[960px] mx-auto px-4 py-4 flex flex-col gap-3 pb-10">
+        <div className="w-full max-w-[1120px] mx-auto px-4 sm:px-6 py-4 flex flex-col gap-3 pb-10 rea-enter">
           <SearchBar
             value={search}
             onChange={setSearch}
             placeholder="Filter by archive path, output path, or type"
           />
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          <div className="shrink-0 flex items-center gap-2 overflow-x-auto pb-1">
             {ALL_CATEGORIES.map((c) => (
               <FilterChip
                 key={c}
@@ -242,11 +242,11 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
               body="Adjust the category filter or search query to browse other extracted entries."
             />
           ) : (
-            <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-2 rea-stagger">
               {filteredArtifacts.slice(0, 200).map((art) => (
                 <div
                   key={art.id}
-                  className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-1.5"
+                  className="rounded-xl border border-outline-variant bg-surface-low rea-surface-card p-3 flex flex-col gap-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-mono-code text-ink-primary truncate">{art.archivePath}</span>
@@ -287,11 +287,11 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
         }}
       />
 
-      <div className="w-full max-w-[960px] mx-auto px-4 py-4 flex flex-col gap-4 pb-10">
+      <div className="w-full max-w-[1120px] mx-auto px-4 sm:px-6 py-4 sm:py-5 flex flex-col gap-4 pb-10 rea-enter">
         {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
 
         {/* Source Integrity Verification Card */}
-        <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2">
+        <div className="rounded-xl border border-outline-variant bg-surface-low rea-surface-card p-4 flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
@@ -313,7 +313,7 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
               type="button"
               disabled={checkingIntegrity}
               onClick={handleVerifyIntegrity}
-              className="h-8 px-3 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              className="rea-btn h-8 px-3 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
               {checkingIntegrity ? 'Verifying…' : 'Verify SHA-256'}
             </button>
@@ -360,98 +360,97 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
         </div>
 
         {/* Package Summary Card */}
-        <div className="rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+        <div className="rounded-2xl border border-outline-variant bg-surface-low rea-surface-card p-4 sm:p-5 flex flex-col gap-3.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <StatusChip label={project.containerType} tone="secondary" />
               <StatusChip
                 label={report ? `Extracted v${report.extractionVersion}` : 'Not Extracted'}
                 tone={report ? 'ready' : 'caution'}
-                dot
               />
             </div>
-            <span className="text-xs font-mono-code text-ink-secondary">
-              {formatVersionDisplay(project.versionName, project.versionCode)} • {formatSdkRange(project.minSdkVersion, project.targetSdkVersion)} • {formatByteSize(project.fileMetadata.byteSize)}
+            <span className="text-xs font-mono-code text-ink-secondary tabular-nums">
+              {formatVersionDisplay(project.versionName, project.versionCode)} · {formatSdkRange(project.minSdkVersion, project.targetSdkVersion)} · {formatByteSize(project.fileMetadata.byteSize)}
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 rea-stagger">
             <button
               type="button"
               onClick={() => navigate({ name: 'decompiler', projectId: project.id })}
-              className="h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-1.5 hover:opacity-90"
+              className="rea-btn h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <Code2 className="h-4 w-4" /> Decompile
+              <Code2 className="h-4 w-4 shrink-0" /> Decompile
             </button>
             <button
               type="button"
               onClick={() => navigate({ name: 'explorer', projectId: project.id })}
-              className="h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-1.5 hover:opacity-90"
+              className="rea-btn h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <FolderOpen className="h-4 w-4" /> Code Explorer
+              <FolderOpen className="h-4 w-4 shrink-0" /> Code Explorer
             </button>
             <button
               type="button"
               onClick={() => navigate({ name: 'preview_lab', projectId: project.id })}
-              className="h-11 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-1.5 hover:opacity-95"
+              className="rea-btn rea-btn-primary h-11 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <Play className="h-4 w-4" /> Preview Lab
+              <Play className="h-4 w-4 shrink-0" /> Preview Lab
             </button>
             <button
               type="button"
               onClick={() => navigate({ name: 'preview', projectId: project.id })}
-              className="h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-1.5 hover:opacity-90"
+              className="rea-btn h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <Layers className="h-4 w-4" /> Reconstructed UI
+              <Layers className="h-4 w-4 shrink-0" /> Reconstructed UI
             </button>
             <button
               type="button"
               onClick={() => navigate({ name: 'actual_preview', projectId: project.id })}
-              className="h-11 rounded-xl border border-outline-variant text-xs font-semibold text-ink-primary flex items-center justify-center gap-1.5 hover:bg-surface-container"
+              className="rea-btn h-11 rounded-xl border border-outline-variant bg-surface text-xs font-semibold text-ink-primary flex items-center justify-center gap-1.5 hover:bg-surface-container cursor-pointer"
             >
-              <Smartphone className="h-4 w-4" /> Actual Preview
+              <Smartphone className="h-4 w-4 shrink-0" /> Actual Preview
             </button>
             <button
               type="button"
               onClick={() => navigate({ name: 'runtime_monitor', projectId: project.id })}
-              className="h-11 rounded-xl border border-outline-variant text-xs font-semibold text-ink-primary flex items-center justify-center gap-1.5 hover:bg-surface-container"
+              className="rea-btn h-11 rounded-xl border border-outline-variant bg-surface text-xs font-semibold text-ink-primary flex items-center justify-center gap-1.5 hover:bg-surface-container cursor-pointer"
             >
-              <Terminal className="h-4 w-4" /> Runtime Monitor
+              <Terminal className="h-4 w-4 shrink-0" /> Runtime Monitor
             </button>
             <button
               type="button"
               onClick={() => navigate({ name: 'call_graph', projectId: project.id })}
-              className="h-11 rounded-xl border border-primary/40 bg-primary-container/25 text-xs font-semibold text-primary flex items-center justify-center gap-1.5 hover:bg-primary-container/40"
+              className="rea-btn h-11 rounded-xl border border-primary/40 bg-primary-container/25 text-xs font-semibold text-primary flex items-center justify-center gap-1.5 hover:bg-primary-container/40 cursor-pointer"
             >
-              <GitBranch className="h-4 w-4" /> Call Graph
+              <GitBranch className="h-4 w-4 shrink-0" /> Call Graph
             </button>
             <button
               type="button"
               onClick={() => navigate({ name: 'editor', projectId: project.id })}
-              className="h-11 rounded-xl border border-ready/40 bg-ready-container/30 text-xs font-semibold text-ready flex items-center justify-center gap-1.5 hover:bg-ready-container/50"
+              className="rea-btn h-11 rounded-xl border border-ready/40 bg-ready-container/30 text-xs font-semibold text-ready flex items-center justify-center gap-1.5 hover:bg-ready-container/50 cursor-pointer"
             >
-              <FileEdit className="h-4 w-4" /> Code Editor
+              <FileEdit className="h-4 w-4 shrink-0" /> Code Editor
             </button>
             <button
               type="button"
               onClick={() => navigate({ name: 'compare', leftProjectId: project.id })}
-              className="h-11 rounded-xl border border-outline-variant text-xs font-semibold text-ink-primary flex items-center justify-center gap-1.5 hover:bg-surface-container"
+              className="rea-btn h-11 rounded-xl border border-outline-variant bg-surface text-xs font-semibold text-ink-primary flex items-center justify-center gap-1.5 hover:bg-surface-container cursor-pointer"
             >
-              <FileDiff className="h-4 w-4 text-primary" /> Compare APKs
+              <FileDiff className="h-4 w-4 text-primary shrink-0" /> Compare APKs
             </button>
             <button
               type="button"
               onClick={() => navigate({ name: 'live_update', projectId: project.id })}
-              className="h-11 rounded-xl border border-info/40 bg-info-container/40 text-xs font-semibold text-info flex items-center justify-center gap-1.5 hover:bg-info-container/70"
+              className="rea-btn h-11 rounded-xl border border-info/40 bg-info-container/40 text-xs font-semibold text-info flex items-center justify-center gap-1.5 hover:bg-info-container/70 cursor-pointer"
             >
-              <RefreshCw className="h-4 w-4" /> Live Update
+              <RefreshCw className="h-4 w-4 shrink-0" /> Live Update
             </button>
             <button
               type="button"
               onClick={() => navigate({ name: 'advanced_tools', projectId: project.id })}
-              className="h-11 rounded-xl border border-primary/40 bg-primary-container/25 text-xs font-semibold text-primary flex items-center justify-center gap-1.5 hover:bg-primary-container/40"
+              className="rea-btn h-11 rounded-xl border border-primary/40 bg-primary-container/25 text-xs font-semibold text-primary flex items-center justify-center gap-1.5 hover:bg-primary-container/40 cursor-pointer"
             >
-              <ShieldCheck className="h-4 w-4" /> Advanced Tools
+              <ShieldCheck className="h-4 w-4 shrink-0" /> Advanced Tools
             </button>
             <button
               type="button"
@@ -459,7 +458,7 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
                 selectProject(project.id);
                 navigate({ name: 'workspace' });
               }}
-              className="h-11 rounded-xl border border-outline-variant text-xs font-semibold text-ink-primary flex items-center justify-center gap-1.5 hover:bg-surface-container col-span-2 sm:col-span-3"
+              className="rea-btn h-11 rounded-xl border border-outline-variant bg-surface text-xs font-semibold text-ink-primary flex items-center justify-center gap-1.5 hover:bg-surface-container cursor-pointer"
             >
               Open Workspace
             </button>
@@ -467,7 +466,7 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
         </div>
 
         {/* Artifact Extraction Engine Card */}
-        <div className="rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+        <div className="rounded-2xl border border-outline-variant bg-surface-low rea-surface-card p-4 sm:p-5 flex flex-col gap-3">
           <SectionHeader
             title="Artifact Extraction"
             icon={<Package className="h-4.5 w-4.5" />}
@@ -516,7 +515,7 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
               <button
                 type="button"
                 onClick={startExtraction}
-                className="flex-1 min-w-[160px] h-11 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-2 hover:opacity-90"
+                className="rea-btn rea-btn-primary flex-1 min-w-[160px] h-11 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
               >
                 {report ? <RefreshCw className="h-4 w-4" /> : <Play className="h-4 w-4" />}
                 {report ? 'Re-Extract' : 'Extract Artifacts'}
@@ -525,7 +524,7 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
                 <button
                   type="button"
                   onClick={() => setBrowserOpen(true)}
-                  className="flex-1 min-w-[160px] h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-2 hover:opacity-90"
+                  className="rea-btn flex-1 min-w-[160px] h-11 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <FolderOpen className="h-4 w-4" /> Browse Artifacts ({report.totalEntries})
                 </button>
@@ -539,9 +538,9 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
 
         {/* Category Breakdown */}
         {report && (
-          <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2.5">
+          <div className="rounded-xl border border-outline-variant bg-surface-low rea-surface-card p-4 flex flex-col gap-2.5">
             <SectionHeader title="Extracted Categories" icon={<Package className="h-4 w-4" />} />
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rea-stagger">
               {(Object.entries(report.categoryCounts) as [ExtractedArtifactCategory, number][]).map(
                 ([cat, count]) => (
                   <button
@@ -551,7 +550,7 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
                       setCatFilter(cat);
                       setBrowserOpen(true);
                     }}
-                    className="rounded-lg border border-outline-variant bg-surface-container hover:border-primary/45 p-2.5 text-left transition-colors"
+                    className="rea-card-hover rounded-lg border border-outline-variant bg-surface-container hover:border-primary/45 p-2.5 text-left cursor-pointer"
                   >
                     <div className="font-mono-code text-lg font-bold text-ink-primary tabular-nums">
                       {count}

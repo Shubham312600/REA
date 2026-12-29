@@ -181,7 +181,7 @@ export function SettingsScreen() {
 
   return (
     <div className="min-h-full bg-canvas overflow-y-auto">
-      <div className="p-4 pb-24 max-w-4xl w-full mx-auto flex flex-col gap-4">
+      <div className="rea-enter p-4 pb-24 max-w-4xl w-full mx-auto flex flex-col gap-4">
         <header className="pt-1">
           <h1 className="font-display text-2xl font-bold text-ink-primary">Settings</h1>
           <p className="text-xs text-ink-secondary">
@@ -191,7 +191,7 @@ export function SettingsScreen() {
 
         {/* Appearance */}
         <SectionHeader title="Appearance" icon={<Palette className="h-4.5 w-4.5" />} />
-        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+        <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-ink-secondary">
               Choose Light, Dark, or follow your device System setting.
@@ -205,7 +205,7 @@ export function SettingsScreen() {
           <div
             role="radiogroup"
             aria-label="Theme mode"
-            className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+            className="rea-stagger grid grid-cols-1 sm:grid-cols-3 gap-2.5"
           >
             {THEME_OPTIONS.map((opt) => {
               const Icon = opt.icon;
@@ -217,9 +217,9 @@ export function SettingsScreen() {
                   role="radio"
                   aria-checked={selected}
                   onClick={() => updateThemeMode(opt.value)}
-                  className={`flex items-start gap-3 rounded-lg border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  className={`rea-press rea-card-hover flex items-start gap-3 rounded-xl border p-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                     selected
-                      ? 'border-primary bg-primary-container text-on-primary-container'
+                      ? 'border-primary bg-primary-container text-on-primary-container rea-surface-card'
                       : 'border-outline-variant bg-surface text-ink-primary hover:bg-surface-container'
                   }`}
                 >
@@ -242,7 +242,7 @@ export function SettingsScreen() {
 
         {/* Default Workspace Layout */}
         <SectionHeader title="Default Workspace Layout" icon={<LayoutPanelLeft className="h-4.5 w-4.5" />} />
-        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2.5">
+        <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2.5">
           <p className="text-xs text-ink-secondary">
             Controls how Code Explorer and analysis panes adapt across screen sizes.
           </p>
@@ -260,7 +260,7 @@ export function SettingsScreen() {
 
         {/* AI Agent */}
         <SectionHeader title="AI Agent" icon={<Sparkles className="h-4.5 w-4.5" />} />
-        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+        <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-sm font-medium text-ink-primary">Auto-Continue Checkpoints</div>
@@ -520,7 +520,7 @@ export function SettingsScreen() {
 
         {/* Local Storage Usage */}
         <SectionHeader title="Local Storage Usage" icon={<HardDrive className="h-4.5 w-4.5" />} />
-        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="flex flex-col gap-0.5">
             <span className="text-[11px] font-mono-code text-ink-secondary">SANDBOX</span>
             <span className="text-sm font-medium text-ink-primary truncate">
@@ -529,14 +529,14 @@ export function SettingsScreen() {
           </div>
           <div className="flex flex-col gap-0.5">
             <span className="text-[11px] font-mono-code text-ink-secondary">WORKSPACE / LOGS</span>
-            <span className="text-sm font-mono-code font-medium text-ink-primary">
+            <span className="text-sm font-mono-code font-medium text-ink-primary tabular-nums">
               {formatByteSize(storageSummary?.usedWorkspaceBytes ?? 0)} /{' '}
               {formatByteSize(storageSummary?.usedDiagnosticsBytes ?? 0)}
             </span>
           </div>
           <div className="flex flex-col gap-0.5">
             <span className="text-[11px] font-mono-code text-ink-secondary">EST. AVAILABLE</span>
-            <span className="text-sm font-mono-code font-medium text-ready">
+            <span className="text-sm font-mono-code font-medium text-ready tabular-nums">
               {formatByteSize(storageSummary?.availableBytes ?? 0)}
             </span>
           </div>
@@ -544,7 +544,7 @@ export function SettingsScreen() {
 
         {/* Security & Resource Limits */}
         <SectionHeader title="Security & Resource Limits" icon={<Shield className="h-4.5 w-4.5" />} />
-        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+        <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
           <div className="flex flex-wrap gap-2">
             {PRESET_OPTIONS.map((opt) => (
               <FilterChip
@@ -555,7 +555,7 @@ export function SettingsScreen() {
               />
             ))}
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1 text-xs border-t border-outline-variant/60">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1 text-xs border-t border-outline-variant/60 tabular-nums">
             <div>
               <div className="text-[10px] font-mono-code text-ink-secondary">MAX APK SIZE</div>
               <div className="font-mono-code text-ink-primary">
@@ -597,7 +597,7 @@ export function SettingsScreen() {
 
         {/* Observability & Diagnostics */}
         <SectionHeader title="Observability & Diagnostics" icon={<Terminal className="h-4.5 w-4.5" />} />
-        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+        <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="text-sm font-medium text-ink-primary">Local Diagnostic Logging</div>
@@ -611,7 +611,7 @@ export function SettingsScreen() {
               aria-label="Toggle local diagnostic logging"
               aria-checked={settings.loggingEnabled}
               onClick={() => updateLoggingEnabled(!settings.loggingEnabled)}
-              className={`h-6 w-11 rounded-full transition-colors p-0.5 shrink-0 ${
+              className={`rea-press h-6 w-11 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                 settings.loggingEnabled ? 'bg-primary' : 'bg-surface-container border border-outline-variant'
               }`}
             >
@@ -634,21 +634,21 @@ export function SettingsScreen() {
             ))}
           </div>
           <div className="pt-1 border-t border-outline-variant/60 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-ink-secondary">
+            <span className="text-xs text-ink-secondary tabular-nums">
               {logs.length} stored log {logs.length === 1 ? 'entry' : 'entries'}
             </span>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => navigate({ name: 'diagnostics', initialTab: 'TESTING_LAB' })}
-                className="px-3 py-2 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5"
+                className="rea-btn px-3 py-2 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5 cursor-pointer"
               >
                 <ShieldCheck className="h-3.5 w-3.5" /> Testing Lab
               </button>
               <button
                 type="button"
                 onClick={() => navigate({ name: 'diagnostics' })}
-                className="px-3.5 py-2 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 flex items-center gap-1.5"
+                className="rea-btn rea-btn-primary px-3.5 py-2 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-95 flex items-center gap-1.5 cursor-pointer"
               >
                 <FileText className="h-3.5 w-3.5" /> Open Diagnostics Console
               </button>
@@ -754,7 +754,7 @@ export function SettingsScreen() {
 
         {/* Local Data Management */}
         <SectionHeader title="Local Data Management" icon={<Database className="h-4.5 w-4.5" />} />
-        <div className="rounded-xl border border-error/35 bg-surface-low p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="rea-surface-card rounded-2xl border border-error/35 bg-surface-low p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <div className="text-sm font-medium text-ink-primary">Clear Local Workstation Data</div>
             <div className="text-xs text-ink-secondary">
@@ -764,7 +764,7 @@ export function SettingsScreen() {
           <button
             type="button"
             onClick={() => setClearDialogOpen(true)}
-            className="h-9 px-3.5 rounded-lg bg-error text-on-error text-xs font-semibold hover:opacity-90 flex items-center gap-1.5 shrink-0"
+            className="rea-btn h-9 px-3.5 rounded-lg bg-error text-on-error text-xs font-semibold hover:opacity-90 flex items-center gap-1.5 shrink-0 cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5" /> Clear Local Data
           </button>
@@ -772,7 +772,7 @@ export function SettingsScreen() {
 
         {/* About */}
         <SectionHeader title="About" icon={<Info className="h-4.5 w-4.5" />} />
-        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs tabular-nums">
           <div>
             <div className="text-[10px] font-mono-code text-ink-secondary">VERSION</div>
             <div className="font-mono-code text-ink-primary">

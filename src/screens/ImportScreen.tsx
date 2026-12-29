@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Copy,
   ExternalLink,
@@ -26,6 +27,7 @@ import {
   SubScreenTopBar,
   validationStatusTone,
 } from '../components/WorkstationUI';
+import { ProgressStepper } from '../ui/primitives';
 
 type ImportPhase =
   | { kind: 'ready' }
@@ -58,6 +60,8 @@ export function ImportScreen() {
   const [phase, setPhase] = useState<ImportPhase>({ kind: 'ready' });
   const [lastFile, setLastFile] = useState<File | null>(null);
   const [nativeStagingBusy, setNativeStagingBusy] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [copiedSha, setCopiedSha] = useState(false);
   const [duplicateMatch, setDuplicateMatch] = useState<{
     existingId: string;
     existingName: string;
@@ -269,10 +273,24 @@ export function ImportScreen() {
   const handleCopySha = async (sha: string) => {
     try {
       await navigator.clipboard.writeText(sha);
+      setCopiedSha(true);
       showSnackbar('SHA-256 copied to clipboard.');
+      setTimeout(() => setCopiedSha(false), 1800);
     } catch {
       showSnackbar('Clipboard unavailable.');
     }
+  };
+
+  const handleDropFile = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragOver(false);
+    const file = event.dataTransfer.files?.[0];
+    if (!file) return;
+    if (!/\.(apk|apks|xapk|zip)$/i.test(file.name)) {
+      showSnackbar('Please drop a .apk, .apks, .xapk, or .zip package.');
+      return;
+    }
+    void handleFile(file);
   };
 
   return (
@@ -298,11 +316,11 @@ export function ImportScreen() {
         }}
       />
 
-      <div className="w-full max-w-[820px] mx-auto px-4 py-4 flex flex-col gap-4 pb-10">
+      <div className="w-full max-w-[880px] mx-auto px-4 sm:px-6 py-5 flex flex-col gap-4 pb-10">
         {duplicateMatch && (
           <div
             role="alert"
-            className="rounded-xl border border-caution/50 bg-caution-container/35 p-4 flex flex-col gap-2.5"
+            className="rea-pop rounded-xl border border-caution/50 bg-caution-container/35 p-4 flex flex-col gap-2.5"
           >
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
@@ -347,109 +365,125 @@ export function ImportScreen() {
 
         {phase.kind === 'ready' && (
           <>
-            <div className="rounded-2xl border border-outline-variant bg-surface-low p-5 flex flex-col gap-4">
-              <div className="flex items-start gap-3">
-                <div className="rounded-xl bg-primary-container text-on-primary-container p-2.5 shrink-0">
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (!isDragOver) setIsDragOver(true);
+              }}
+              onDragLeave={() => setIsDragOver(false)}
+              onDrop={handleDropFile}
+              className={`rea-enter rounded-2xl border-2 border-dashed p-6 sm:p-7 flex flex-col gap-4 transition-all duration-200 ${
+                isDragOver
+                  ? 'border-primary bg-primary-container/35 scale-[1.01] rea-surface-elevated'
+                  : 'rea-hero-surface rea-surface-card border-outline-variant'
+              }`}
+            >
+              <div className="flex items-start gap-3.5">
+                <div className={`rounded-xl p-3 shrink-0 transition-transform duration-200 ${
+                  isDragOver
+                    ? 'bg-primary text-on-primary scale-105'
+                    : 'bg-primary-container text-on-primary-container'
+                }`}>
                   <FileArchive className="h-6 w-6" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <h2 className="font-display text-base font-semibold text-ink-primary">
-                    Select an Android Package
+                  <h2 className="font-display text-lg font-semibold text-ink-primary">
+                    {isDragOver ? 'Drop package to validate' : 'Select or Drop an Android Package'}
                   </h2>
-                  <p className="text-xs text-ink-secondary mt-1">
-                    Choose a local .apk, .apks split archive, or .xapk container. Files are validated in-browser for SHA-256 digest, container safety, binary manifest metadata, and APK signature block.
+                  <p className="text-xs text-ink-secondary mt-1 leading-relaxed">
+                    Choose a local <span className="font-mono-code text-ink-primary">.apk</span>, <span className="font-mono-code text-ink-primary">.apks</span> split archive, or <span className="font-mono-code text-ink-primary">.xapk</span> container. Files are validated in-browser for SHA-256 digest, container safety, binary manifest metadata, and APK signature block.
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <StatusChip label=".apk" tone="ready" dot />
-                <StatusChip label=".apks (Split Bundle)" tone="ready" dot />
-                <StatusChip label=".xapk (Container)" tone="ready" dot />
+              <div className="flex items-center gap-2 text-xs text-ink-secondary flex-wrap">
+                <span className="font-medium text-ink-primary">Supported:</span>
+                <span>.apk</span>
+                <span aria-hidden="true">·</span>
+                <span>.apks split bundle</span>
+                <span aria-hidden="true">·</span>
+                <span>.xapk container</span>
               </div>
-              <button
-                type="button"
-                onClick={openFilePicker}
-                className="w-full h-12 rounded-xl bg-primary text-on-primary text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-90"
-              >
-                <Upload className="h-4.5 w-4.5" /> Select APK / APKS / XAPK
-              </button>
-              <button
-                type="button"
-                disabled={!nativeStageReady || nativeStagingBusy}
-                onClick={() => void handleNativeSafStage()}
-                className="w-full h-10 rounded-xl border border-outline-variant bg-surface text-xs font-semibold text-ink-primary flex items-center justify-center gap-2 hover:bg-surface-container disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <HardDrive className="h-4 w-4" />
-                {nativeStagingBusy
-                  ? 'Staging via Android SAF…'
-                  : nativeStageReady
-                    ? 'Import & Stage via Android SAF (Native Verified)'
-                    : 'Native SAF Staging Unavailable in Browser Mode'}
-              </button>
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={openFilePicker}
+                  className="rea-btn rea-btn-primary w-full sm:w-auto sm:min-w-[230px] h-11 px-6 rounded-xl bg-primary text-on-primary text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                >
+                  <Upload className="h-4.5 w-4.5 shrink-0" /> Select APK / APKS / XAPK
+                </button>
+                <button
+                  type="button"
+                  disabled={!nativeStageReady || nativeStagingBusy}
+                  onClick={() => void handleNativeSafStage()}
+                  className="rea-btn w-full sm:flex-1 h-11 px-4 rounded-xl border border-outline-variant bg-surface text-xs font-semibold text-ink-primary flex items-center justify-center gap-2 hover:bg-surface-container disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <HardDrive className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    {nativeStagingBusy
+                      ? 'Staging via Android SAF…'
+                      : nativeStageReady
+                        ? 'Stage via Android SAF'
+                        : 'Native SAF Unavailable in Browser'}
+                  </span>
+                </button>
+              </div>
             </div>
 
-            <div className="rounded-xl border border-outline-variant bg-surface-container p-4 flex flex-col gap-1.5">
-              <SectionHeader title="Storage Strategy" icon={<HardDrive className="h-4 w-4" />} />
-              <p className="text-xs text-ink-secondary">
-                {nativeStageReady
-                  ? 'Native Android host ready: SAF files stream into app-private rea_workspace/ with dual-pass SHA-256 verification and atomic journal recovery. Originals are never modified.'
-                  : 'Browser sandbox mode: validated packages are stored inside IndexedDB. Native rea_workspace/ staging and PackageInstaller paths require the Android APK runtime.'}
-              </p>
-            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rea-stagger">
+              <div className="rounded-xl border border-outline-variant bg-surface-low rea-surface-card p-4 flex flex-col gap-2">
+                <SectionHeader title="Storage Strategy" icon={<HardDrive className="h-4 w-4" />} />
+                <p className="text-xs text-ink-secondary leading-relaxed">
+                  {nativeStageReady
+                    ? 'Native Android host ready: SAF files stream into app-private rea_workspace/ with dual-pass SHA-256 verification and atomic journal recovery. Originals are never modified.'
+                    : 'Browser sandbox mode: validated packages are stored inside IndexedDB. Native rea_workspace/ staging and PackageInstaller paths require the Android APK runtime.'}
+                </p>
+              </div>
 
-            <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
-              <SectionHeader title="Active Safety Limits" icon={<Shield className="h-4 w-4" />} />
-              <MetaRow label="Max APK File Size" value={formatMegabytes(settings.securityLimits.maxApkSizeBytes)} />
-              <MetaRow label="Max Archive Entries" value={`${settings.securityLimits.maxExtractedEntries} entries`} />
-              <MetaRow label="Max Extracted Size" value={formatMegabytes(settings.securityLimits.maxTotalExtractedBytes)} />
-              <MetaRow label="Max Compression Ratio" value={`${Math.floor(settings.securityLimits.maxCompressionRatio)}:1`} />
+              <div className="rounded-xl border border-outline-variant bg-surface-low rea-surface-card p-4 flex flex-col gap-2">
+                <SectionHeader title="Active Safety Limits" icon={<Shield className="h-4 w-4" />} />
+                <MetaRow label="Max APK File Size" value={formatMegabytes(settings.securityLimits.maxApkSizeBytes)} />
+                <MetaRow label="Max Archive Entries" value={`${settings.securityLimits.maxExtractedEntries} entries`} />
+                <MetaRow label="Max Extracted Size" value={formatMegabytes(settings.securityLimits.maxTotalExtractedBytes)} />
+                <MetaRow label="Max Compression Ratio" value={`${Math.floor(settings.securityLimits.maxCompressionRatio)}:1`} />
+              </div>
             </div>
           </>
         )}
 
         {phase.kind === 'in_progress' && (
-          <div className="rounded-2xl border border-outline-variant bg-surface-low p-5 flex flex-col gap-4">
+          <div className="rea-enter rounded-2xl border border-outline-variant bg-surface-low rea-surface-card p-5 flex flex-col gap-4">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-base font-semibold text-ink-primary">{phase.progress.label}</span>
-              <span className="font-mono-code text-sm font-bold text-primary">
+              <span className="font-display text-base font-semibold text-ink-primary">{phase.progress.label}</span>
+              <span className="font-mono-code text-sm font-bold text-primary tabular-nums">
                 {phase.progress.progressPercent}%
               </span>
             </div>
             <div className="w-full h-2 rounded-full bg-surface-container overflow-hidden">
               <div
-                className="h-full bg-primary transition-all duration-150"
+                className="h-full bg-primary transition-all duration-150 rounded-full"
                 style={{ width: `${phase.progress.progressPercent}%` }}
               />
             </div>
-            <div className="text-xs font-mono-code text-ink-primary truncate">{phase.progress.fileName}</div>
-            <div className="text-xs text-ink-secondary">{phase.progress.detail}</div>
-            <div className="border-t border-outline-variant pt-3 flex flex-col gap-2">
-              {ORDERED_STAGES.map((stage, idx) => {
-                const curIdx = ORDERED_STAGES.indexOf(phase.progress.stage);
-                const done = idx < curIdx;
-                const active = idx === curIdx;
-                return (
-                  <div key={stage} className="flex items-center gap-2 text-xs">
-                    {done ? (
-                      <CheckCircle2 className="h-4 w-4 text-ready shrink-0" />
-                    ) : (
-                      <Info className={`h-4 w-4 shrink-0 ${active ? 'text-primary' : 'text-ink-secondary/40'}`} />
-                    )}
-                    <span
-                      className={
-                        done || active ? 'text-ink-primary font-medium' : 'text-ink-secondary/60'
-                      }
-                    >
-                      {IMPORT_STAGE_LABELS[stage]}
-                    </span>
-                  </div>
-                );
-              })}
+            <div className="flex flex-col gap-0.5">
+              <div className="text-xs font-mono-code text-ink-primary truncate">{phase.progress.fileName}</div>
+              <div className="text-xs text-ink-secondary">{phase.progress.detail}</div>
+            </div>
+            <div className="border-t border-outline-variant pt-3.5">
+              <ProgressStepper
+                steps={ORDERED_STAGES.map((stage, idx) => {
+                  const curIdx = ORDERED_STAGES.indexOf(phase.progress.stage);
+                  return {
+                    id: stage,
+                    label: IMPORT_STAGE_LABELS[stage],
+                    status: idx < curIdx ? 'done' : idx === curIdx ? 'active' : 'pending',
+                  };
+                })}
+              />
             </div>
             <button
               type="button"
               onClick={() => abortRef.current?.abort()}
-              className="w-full h-11 rounded-xl border border-outline-variant text-sm font-medium text-ink-primary hover:bg-surface-container"
+              className="rea-btn w-full h-11 rounded-xl border border-outline-variant text-sm font-medium text-ink-primary hover:bg-surface-container cursor-pointer"
             >
               Cancel Import
             </button>
@@ -562,10 +596,14 @@ export function ImportScreen() {
                 <button
                   type="button"
                   onClick={() => handleCopySha(phase.result.project.fileMetadata.sha256Hex ?? '')}
-                  className="h-9 w-9 rounded-lg flex items-center justify-center hover:bg-surface-container shrink-0"
+                  className="rea-press h-9 w-9 rounded-lg flex items-center justify-center hover:bg-surface-container shrink-0 cursor-pointer"
                   aria-label="Copy SHA-256 digest"
                 >
-                  <Copy className="h-4 w-4 text-ink-secondary" />
+                  {copiedSha ? (
+                    <Check className="h-4 w-4 text-ready" />
+                  ) : (
+                    <Copy className="h-4 w-4 text-ink-secondary" />
+                  )}
                 </button>
               </div>
             </div>

@@ -1,11 +1,15 @@
-import React, { Suspense, lazy, useEffect } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FolderKanban,
   History,
   Home,
   LayoutGrid,
+  Moon,
+  Search,
   Settings,
   Sparkles,
+  Sun,
+  X,
 } from 'lucide-react';
 import { useAppState, type AppRoute } from './state/AppStateContext';
 import {
@@ -13,6 +17,8 @@ import {
   type NativeOAuthCallbackDetail,
 } from './features/github/githubClient';
 import { LoadingIndicator } from './components/WorkstationUI';
+import { CommandPalette } from './ui/CommandPalette';
+import { buildCommandItems, type CommandItem } from './ui/commandPaletteItems';
 import { HomeScreen } from './screens/HomeScreen';
 import { ProjectsScreen } from './screens/ProjectsScreen';
 import { WorkspaceScreen } from './screens/WorkspaceScreen';
@@ -169,9 +175,94 @@ function renderRoute(route: AppRoute) {
   }
 }
 
+function getRouteKey(route: AppRoute): string {
+  switch (route.name) {
+    case 'ai':
+      return `ai:${route.mode ?? 'chat'}:${route.sessionId ?? ''}:${route.teamRunId ?? ''}`;
+    case 'project_detail':
+    case 'decompiler':
+    case 'explorer':
+    case 'preview_lab':
+    case 'preview':
+    case 'actual_preview':
+    case 'runtime_monitor':
+    case 'call_graph':
+    case 'editor':
+    case 'live_update':
+    case 'advanced_tools':
+      return `${route.name}:${route.projectId}`;
+    case 'local_execution':
+      return `local_execution:${route.projectId ?? 'none'}`;
+    case 'compare':
+      return `compare:${route.leftProjectId ?? ''}:${route.rightProjectId ?? ''}`;
+    default:
+      return route.name;
+  }
+}
+
 export default function App() {
-  const { route, navigate, snackbarMessage, consumeSnackbar, showSnackbar } = useAppState();
+  const {
+    route,
+    navigate,
+    projects,
+    selectedProjectId,
+    resolvedTheme,
+    updateThemeMode,
+    refreshStorage,
+    snackbarMessage,
+    consumeSnackbar,
+    showSnackbar,
+  } = useAppState();
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const isTopLevel = NAV_ITEMS.some((item) => item.id === route.name) || route.name === 'settings';
+  const routeKey = getRouteKey(route);
+
+  const commandItems = useMemo(
+    () =>
+      buildCommandItems({
+        projects,
+        selectedProjectId,
+        resolvedTheme,
+      }),
+    [projects, resolvedTheme, selectedProjectId],
+  );
+
+  const handleSelectCommand = useCallback(
+    (item: CommandItem) => {
+      setPaletteOpen(false);
+      if (item.action.kind === 'route') {
+        navigate(item.action.route);
+        return;
+      }
+      if (item.action.kind === 'toggle_theme') {
+        const next = resolvedTheme === 'DARK' ? 'LIGHT' : 'DARK';
+        updateThemeMode(next);
+        showSnackbar(`Switched to ${next === 'DARK' ? 'Dark' : 'Light'} mode.`);
+        return;
+      }
+      if (item.action.kind === 'refresh_storage') {
+        void refreshStorage();
+        showSnackbar('Refreshing local storage summary…');
+      }
+    },
+    [navigate, refreshStorage, resolvedTheme, showSnackbar, updateThemeMode],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    const onOpenEvent = () => setPaletteOpen(true);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('rea:open-command-palette', onOpenEvent);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('rea:open-command-palette', onOpenEvent);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -230,55 +321,91 @@ export default function App() {
       {isTopLevel && (
         <aside
           aria-label="Primary navigation"
-          className="hidden md:flex flex-col w-20 lg:w-52 shrink-0 border-r border-outline-variant bg-surface-low py-4 px-2.5 gap-1"
+          className="hidden md:flex flex-col w-20 lg:w-60 shrink-0 border-r border-outline-variant bg-surface-low py-4 px-2.5 lg:px-3 gap-1.5"
         >
-          <div className="flex items-center gap-2.5 px-2 pb-4 mb-2 border-b border-outline-variant/60">
+          <div className="flex items-center gap-2.5 px-2 pb-3.5 mb-1 border-b border-outline-variant/70">
             <img
               src="/icon.png"
               alt="APK Inspector Studio"
-              className="h-8 w-8 rounded-lg shrink-0 object-cover"
+              className="h-8 w-8 rounded-lg shrink-0 object-cover rea-nav-icon"
             />
             <div className="hidden lg:block min-w-0">
               <div className="font-display text-sm font-bold text-ink-primary truncate">
                 APK Inspector
               </div>
-              <div className="text-[10px] font-mono-code text-primary truncate">Studio</div>
+              <div className="text-[11px] text-ink-secondary truncate">Studio Workstation</div>
             </div>
           </div>
 
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = route.name === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={active ? 'page' : undefined}
-                onClick={() => navigate({ name: item.id })}
-                className={`flex flex-col lg:flex-row items-center lg:gap-3 gap-1 rounded-xl px-2 lg:px-3 py-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                  active
-                    ? 'bg-primary-container text-on-primary-container'
-                    : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
-                }`}
-              >
-                <Icon className="h-5 w-5 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </button>
-            );
-          })}
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="Open command palette"
+            className="mb-1.5 flex items-center justify-center lg:justify-between gap-2 rounded-xl border border-outline-variant bg-surface px-2 lg:px-3 py-2 text-xs text-ink-secondary hover:border-primary/40 hover:text-ink-primary hover:bg-surface-container rea-press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <Search className="h-4 w-4 shrink-0" />
+              <span className="hidden lg:inline truncate">Quick jump…</span>
+            </span>
+            <kbd className="hidden lg:inline-flex items-center rounded border border-outline-variant bg-surface-container px-1.5 py-0.5 font-mono-code text-[10px] text-ink-secondary shrink-0">
+              ⌘K
+            </kbd>
+          </button>
 
-          <div className="mt-auto pt-2 border-t border-outline-variant/60">
+          <nav aria-label="Workspace sections" className="flex flex-col gap-1">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = route.name === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => navigate({ name: item.id })}
+                  className={`rea-rail-btn flex flex-col lg:flex-row items-center lg:gap-3 gap-1 rounded-xl px-2 lg:px-3 py-2.5 text-xs font-medium whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    active
+                      ? 'bg-primary-container text-on-primary-container rea-surface-card'
+                      : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
+                  }`}
+                >
+                  <Icon className="rea-nav-icon h-4.5 w-4.5 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="mt-auto pt-2.5 border-t border-outline-variant/70 flex flex-col gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                const next = resolvedTheme === 'DARK' ? 'LIGHT' : 'DARK';
+                updateThemeMode(next);
+              }}
+              aria-label={`Switch to ${resolvedTheme === 'DARK' ? 'light' : 'dark'} theme`}
+              className="rea-rail-btn w-full flex flex-col lg:flex-row items-center lg:gap-3 gap-1 rounded-xl px-2 lg:px-3 py-2 text-xs font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-container whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              {resolvedTheme === 'DARK' ? (
+                <Sun className="rea-nav-icon h-4.5 w-4.5 shrink-0" />
+              ) : (
+                <Moon className="rea-nav-icon h-4.5 w-4.5 shrink-0" />
+              )}
+              <span className="hidden lg:inline truncate">
+                {resolvedTheme === 'DARK' ? 'Light theme' : 'Dark theme'}
+              </span>
+            </button>
+
             <button
               type="button"
               aria-current={route.name === 'settings' ? 'page' : undefined}
               onClick={() => navigate({ name: 'settings' })}
-              className={`w-full flex flex-col lg:flex-row items-center lg:gap-3 gap-1 rounded-xl px-2 lg:px-3 py-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+              className={`rea-rail-btn w-full flex flex-col lg:flex-row items-center lg:gap-3 gap-1 rounded-xl px-2 lg:px-3 py-2.5 text-xs font-medium whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                 route.name === 'settings'
-                  ? 'bg-primary-container text-on-primary-container'
+                  ? 'bg-primary-container text-on-primary-container rea-surface-card'
                   : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
               }`}
             >
-              <Settings className="h-5 w-5 shrink-0" />
+              <Settings className="rea-nav-icon h-4.5 w-4.5 shrink-0" />
               <span className="truncate">Settings</span>
             </button>
           </div>
@@ -292,7 +419,9 @@ export default function App() {
         className="flex-1 min-w-0 min-h-0 overflow-y-auto flex flex-col focus:outline-none"
       >
         <Suspense fallback={<LoadingIndicator caption="Loading module…" />}>
-          {renderRoute(route)}
+          <div key={routeKey} className="rea-route-enter flex-1 min-h-0 flex flex-col">
+            {renderRoute(route)}
+          </div>
         </Suspense>
       </main>
 
@@ -300,7 +429,7 @@ export default function App() {
       {isTopLevel && (
         <nav
           aria-label="Bottom navigation"
-          className="md:hidden shrink-0 border-t border-outline-variant bg-surface-low px-2 py-1.5 flex items-center justify-around z-30"
+          className="md:hidden shrink-0 border-t border-outline-variant bg-surface-low/95 backdrop-blur-md px-1.5 pt-1.5 pb-safe flex items-center justify-around z-30"
         >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -311,11 +440,11 @@ export default function App() {
                 type="button"
                 aria-current={active ? 'page' : undefined}
                 onClick={() => navigate({ name: item.id })}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl px-3 py-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                className={`rea-rail-btn relative flex flex-col items-center justify-center gap-0.5 rounded-xl px-3 py-1.5 min-w-[60px] text-[11px] font-medium whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                   active ? 'text-on-primary-container bg-primary-container' : 'text-ink-secondary'
                 }`}
               >
-                <Icon className="h-4.5 w-4.5" />
+                <Icon className="rea-nav-icon h-4.5 w-4.5" />
                 <span>{item.label}</span>
               </button>
             );
@@ -323,20 +452,29 @@ export default function App() {
         </nav>
       )}
 
+      {/* Command Palette (Ctrl/Cmd+K) */}
+      <CommandPalette
+        open={paletteOpen}
+        items={commandItems}
+        onClose={() => setPaletteOpen(false)}
+        onSelect={handleSelectCommand}
+      />
+
       {/* Snackbar Toast */}
       {snackbarMessage && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-18 md:bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-2rem)]"
+          className="fixed bottom-20 md:bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-2rem)] rea-toast-enter"
         >
           <button
             type="button"
             onClick={consumeSnackbar}
             aria-label={`Dismiss notification: ${snackbarMessage}`}
-            className="w-full rounded-xl border border-primary/40 bg-surface-container px-4 py-2.5 text-left text-xs font-medium text-ink-primary shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="w-full flex items-center justify-between gap-3 rounded-xl border border-primary/40 bg-surface-container px-4 py-2.5 text-left text-xs font-medium text-ink-primary rea-surface-overlay rea-press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
-            {snackbarMessage}
+            <span className="min-w-0 flex-1 leading-snug">{snackbarMessage}</span>
+            <X className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
           </button>
         </div>
       )}

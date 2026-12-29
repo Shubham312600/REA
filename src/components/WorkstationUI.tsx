@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowLeft,
   ChevronDown,
-  ChevronUp,
   ExternalLink,
   Hourglass,
   MoreVertical,
@@ -28,27 +28,35 @@ export function StatusChip({
   tone = 'secondary',
   icon,
   dot = false,
+  pulse = false,
   className = '',
 }: {
   label: string;
   tone?: 'primary' | 'secondary' | 'ready' | 'caution' | 'info' | 'error';
   icon?: React.ReactNode;
   dot?: boolean;
+  pulse?: boolean;
   className?: string;
 }) {
   const styles: Record<string, string> = {
-    primary: 'bg-primary-container text-on-primary-container',
-    secondary: 'bg-secondary-container text-on-secondary-container',
-    ready: 'bg-ready-container text-ready',
-    caution: 'bg-caution-container text-caution',
-    info: 'bg-info-container text-info',
-    error: 'bg-error-container text-on-error-container',
+    primary: 'bg-primary-container text-on-primary-container border border-primary/20',
+    secondary: 'bg-secondary-container text-on-secondary-container border border-outline-variant/60',
+    ready: 'bg-ready-container text-ready border border-ready/25',
+    caution: 'bg-caution-container text-caution border border-caution/25',
+    info: 'bg-info-container text-info border border-info/25',
+    error: 'bg-error-container text-on-error-container border border-error/30',
   };
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap shrink-0 font-mono-code ${styles[tone]} ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap shrink-0 font-mono-code transition-colors ${styles[tone]} ${className}`}
     >
-      {icon ? <span className="shrink-0">{icon}</span> : dot ? <span className="h-1.5 w-1.5 rounded-full bg-current shrink-0" /> : null}
+      {icon ? (
+        <span className="shrink-0">{icon}</span>
+      ) : dot ? (
+        <span
+          className={`h-1.5 w-1.5 rounded-full bg-current shrink-0 ${pulse ? 'rea-pulse-dot' : ''}`}
+        />
+      ) : null}
       <span className="truncate max-w-[180px]">{label}</span>
     </span>
   );
@@ -142,10 +150,12 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="w-full rounded-2xl border border-outline-variant bg-surface-low px-6 py-7 flex flex-col items-center text-center gap-2.5">
-      <div className="rounded-xl bg-primary-container text-on-primary-container p-3.5">{icon}</div>
+    <div className="rea-enter rea-surface-card w-full rounded-2xl border border-outline-variant bg-surface-low px-6 py-8 flex flex-col items-center text-center gap-3">
+      <div className="rounded-2xl bg-primary-container text-on-primary-container p-3.5 border border-primary/20 rea-pop">
+        {icon}
+      </div>
       <h3 className="font-display text-lg font-semibold text-ink-primary">{title}</h3>
-      <p className="text-sm text-ink-secondary max-w-md">{body}</p>
+      <p className="text-sm text-ink-secondary max-w-md leading-relaxed">{body}</p>
       {action && <div className="pt-1 w-full max-w-xs">{action}</div>}
     </div>
   );
@@ -153,9 +163,12 @@ export function EmptyState({
 
 export function LoadingIndicator({ caption = 'Loading workstation state…' }: { caption?: string }) {
   return (
-    <div className="p-6 flex flex-col items-center gap-3 text-ink-secondary">
-      <div className="h-7 w-7 rounded-full border-2 border-primary border-t-transparent animate-spin" />
-      <p className="text-xs">{caption}</p>
+    <div className="rea-enter p-8 flex flex-col items-center gap-3 text-ink-secondary">
+      <div className="relative h-8 w-8">
+        <div className="absolute inset-0 rounded-full border-2 border-primary/20" />
+        <div className="absolute inset-0 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+      </div>
+      <p className="text-xs font-medium tracking-wide">{caption}</p>
     </div>
   );
 }
@@ -167,7 +180,7 @@ export function ErrorBanner({ error, onDismiss }: { error: AppError; onDismiss: 
       role="alert"
       onClick={onDismiss}
       aria-label={`Dismiss error ${error.diagnosticId}`}
-      className="w-full text-left cursor-pointer rounded-xl border border-error/45 bg-error-container p-3.5 flex flex-col gap-1 text-on-error-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-error"
+      className="rea-enter rea-press w-full text-left cursor-pointer rounded-xl border border-error/45 bg-error-container p-3.5 flex flex-col gap-1 text-on-error-container rea-surface-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-error"
     >
       <div className="flex items-center justify-between gap-2 w-full">
         <div className="flex items-center gap-1.5 text-xs font-semibold font-mono-code">
@@ -228,8 +241,8 @@ export function WorkspacePanel({
   className?: string;
 }) {
   return (
-    <div className={`w-full rounded-xl border border-outline-variant bg-surface-low flex flex-col overflow-hidden ${className}`}>
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-outline-variant/60">
+    <div className={`rea-surface-card w-full rounded-xl border border-outline-variant bg-surface-low flex flex-col overflow-hidden transition-colors ${className}`}>
+      <div className="flex items-center gap-2 px-3 py-2.5 border-b border-outline-variant/60">
         <span className="text-primary shrink-0">{icon}</span>
         <span className="text-sm font-semibold text-ink-primary truncate flex-1">{title}</span>
         <StatusChip label={statusLabel} tone={statusTone} />
@@ -239,13 +252,15 @@ export function WorkspacePanel({
             onClick={onToggleExpand}
             aria-expanded={isExpanded}
             aria-label={`Toggle ${title}`}
-            className="p-1.5 rounded-lg text-ink-secondary hover:text-ink-primary hover:bg-surface-container transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="rea-press p-1.5 rounded-lg text-ink-secondary hover:text-ink-primary hover:bg-surface-container cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
-            {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
+            <ChevronDown
+              className={`h-4 w-4 transition-transform duration-200 ${isExpanded ? 'rotate-0' : '-rotate-180'}`}
+            />
           </button>
         )}
       </div>
-      {isExpanded && <div className="p-3.5 flex flex-col gap-2.5">{children}</div>}
+      {isExpanded && <div className="rea-enter p-3.5 flex flex-col gap-2.5">{children}</div>}
     </div>
   );
 }
@@ -267,14 +282,14 @@ export function SearchBar({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className="w-full h-11 rounded-xl border border-outline-variant bg-surface-low pl-10 pr-10 text-sm text-ink-primary placeholder:text-ink-secondary focus:outline-none focus:border-primary transition-colors"
+        className="w-full h-11 rounded-xl border border-outline-variant bg-surface-low pl-10 pr-10 text-sm text-ink-primary placeholder:text-ink-secondary focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all"
       />
       {value && (
         <button
           type="button"
           onClick={() => onChange('')}
           aria-label="Clear search"
-          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-ink-secondary hover:text-ink-primary"
+          className="rea-press absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-ink-secondary hover:text-ink-primary hover:bg-surface-container cursor-pointer"
         >
           <X className="h-4 w-4" />
         </button>
@@ -295,12 +310,12 @@ export function SubScreenTopBar({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="sticky top-0 z-20 flex items-center gap-3 px-4 py-3 bg-canvas/95 backdrop-blur border-b border-outline-variant">
+    <div className="pt-safe sticky top-0 z-20 flex items-center gap-3 px-4 py-3 bg-canvas/90 backdrop-blur-md border-b border-outline-variant/80">
       <button
         type="button"
         onClick={onBack}
         aria-label="Navigate back"
-        className="h-10 w-10 rounded-xl flex items-center justify-center text-ink-primary hover:bg-surface-container transition-colors shrink-0"
+        className="rea-press h-10 w-10 rounded-xl flex items-center justify-center text-ink-primary hover:bg-surface-container cursor-pointer shrink-0"
       >
         <ArrowLeft className="h-5 w-5" />
       </button>
@@ -343,9 +358,9 @@ export function ConfirmDialog({
 
   if (!open) return null;
   const titleId = `confirm-dialog-title-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}`;
-  return (
+  const modal = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="rea-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
       onClick={onCancel}
     >
       <div
@@ -353,25 +368,25 @@ export function ConfirmDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl"
+        className="rea-pop rea-surface-overlay w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3"
       >
         <h3 id={titleId} className="font-display text-lg font-semibold text-ink-primary">{title}</h3>
-        <p className="text-sm text-ink-secondary whitespace-pre-line">{body}</p>
+        <p className="text-sm text-ink-secondary whitespace-pre-line leading-relaxed">{body}</p>
         <div className="flex items-center justify-end gap-2 pt-2">
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 rounded-lg text-sm font-medium text-ink-secondary hover:bg-surface-container transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="rea-btn px-4 py-2 rounded-xl text-sm font-medium text-ink-secondary hover:bg-surface-container cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={onConfirm}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+            className={`rea-btn px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
               isDestructive
                 ? 'bg-error text-on-error hover:opacity-90'
-                : 'bg-primary text-on-primary hover:opacity-90'
+                : 'rea-btn-primary bg-primary text-on-primary hover:opacity-95'
             }`}
           >
             {confirmLabel}
@@ -380,6 +395,8 @@ export function ConfirmDialog({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
 }
 
 export function FilterChip({
@@ -398,10 +415,10 @@ export function FilterChip({
       type="button"
       aria-pressed={selected}
       onClick={onClick}
-      className={`h-9 px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+      className={`rea-press h-9 px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
         selected
-          ? 'bg-primary-container border-primary/40 text-on-primary-container'
-          : 'bg-surface-low border-outline-variant text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
+          ? 'bg-primary-container border-primary/45 text-on-primary-container rea-surface-card'
+          : 'bg-surface-low border-outline-variant text-ink-secondary hover:text-ink-primary hover:border-outline hover:bg-surface-container'
       } ${className}`}
     >
       {label}
@@ -444,10 +461,10 @@ export function ProjectCard({
   return (
     <div
       onClick={onOpen}
-      className="relative cursor-pointer rounded-xl border border-outline-variant bg-surface-low hover:border-primary/45 p-3.5 flex flex-col gap-2.5 transition-colors"
+      className="rea-card-hover relative cursor-pointer rounded-xl border border-outline-variant bg-surface-low hover:border-primary/45 p-3.5 flex flex-col gap-2.5"
     >
       <div className="flex items-center gap-2.5">
-        <div className="rounded-lg bg-primary-container text-on-primary-container p-2 shrink-0">
+        <div className="rounded-lg bg-primary-container text-on-primary-container p-2 shrink-0 border border-primary/15">
           <Smartphone className="h-5 w-5" />
         </div>
         <div className="min-w-0 flex-1">
@@ -459,14 +476,14 @@ export function ProjectCard({
             type="button"
             onClick={() => setMenuOpen((v) => !v)}
             aria-label="More project actions"
-            className="h-8 w-8 rounded-lg flex items-center justify-center text-ink-secondary hover:bg-surface-container hover:text-ink-primary"
+            className="rea-press h-8 w-8 rounded-lg flex items-center justify-center text-ink-secondary hover:bg-surface-container hover:text-ink-primary cursor-pointer"
           >
             <MoreVertical className="h-4 w-4" />
           </button>
           {menuOpen && (
             <>
               <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
-              <div className="absolute right-0 top-9 z-20 w-48 rounded-xl border border-outline-variant bg-surface py-1.5 shadow-lg">
+              <div className="rea-pop rea-surface-overlay absolute right-0 top-9 z-20 w-48 rounded-xl border border-outline-variant bg-surface py-1.5">
                 <button
                   type="button"
                   onClick={() => {

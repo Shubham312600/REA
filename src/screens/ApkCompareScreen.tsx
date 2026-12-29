@@ -176,14 +176,14 @@ export function ApkCompareScreen({
               <button
                 type="button"
                 onClick={() => handleExport('JSON')}
-                className="h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1 hover:bg-surface-container"
+                className="rea-press h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1 hover:bg-surface-container cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5 text-primary" /> JSON
               </button>
               <button
                 type="button"
                 onClick={() => handleExport('MD')}
-                className="h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1 hover:bg-surface-container"
+                className="rea-press h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1 hover:bg-surface-container cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5 text-primary" /> MD
               </button>
@@ -192,7 +192,7 @@ export function ApkCompareScreen({
         }
       />
 
-      <div className="w-full max-w-[1080px] mx-auto px-4 py-4 flex flex-col gap-3 pb-10">
+      <div className="rea-enter w-full max-w-[1080px] mx-auto px-4 py-4 flex flex-col gap-3 pb-10">
         {projects.length < 2 ? (
           <EmptyState
             icon={<FileDiff className="h-7 w-7" />}
@@ -202,7 +202,7 @@ export function ApkCompareScreen({
               <button
                 type="button"
                 onClick={() => navigate({ name: 'import' })}
-                className="w-full h-11 rounded-xl bg-primary text-on-primary text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-90"
+                className="rea-btn rea-btn-primary w-full h-11 rounded-xl bg-primary text-on-primary text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-90 cursor-pointer"
               >
                 <Upload className="h-4 w-4" /> Import Another APK
               </button>
@@ -237,7 +237,7 @@ export function ApkCompareScreen({
                             setRightId(g.projectIds[1]);
                           }
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-primary-container text-on-primary-container text-[11px] font-semibold hover:opacity-90"
+                        className="rea-press px-2.5 py-1 rounded-lg bg-primary-container text-on-primary-container text-[11px] font-semibold hover:opacity-90 cursor-pointer"
                       >
                         Compare Pair
                       </button>
@@ -248,7 +248,7 @@ export function ApkCompareScreen({
             )}
 
             {/* Selectors */}
-            <div className="rounded-2xl border border-outline-variant bg-surface-low p-4 grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-3 items-end">
+            <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-3 items-end">
               <label className="flex flex-col gap-1 text-xs">
                 <span className="font-semibold text-ink-secondary">Baseline (A)</span>
                 <select
@@ -268,7 +268,7 @@ export function ApkCompareScreen({
                 type="button"
                 onClick={handleSwap}
                 aria-label="Swap baseline and candidate APKs"
-                className="h-10 px-3 rounded-xl border border-outline-variant bg-surface-container text-ink-primary flex items-center justify-center gap-1.5 text-xs font-medium hover:bg-surface-high"
+                className="rea-btn h-10 px-3 rounded-xl border border-outline-variant bg-surface-container text-ink-primary flex items-center justify-center gap-1.5 text-xs font-medium hover:bg-surface-high cursor-pointer"
               >
                 <ArrowLeftRight className="h-4 w-4 text-primary" />
                 <span className="md:hidden">Swap A &amp; B</span>
@@ -302,14 +302,14 @@ export function ApkCompareScreen({
             ) : report && badge ? (
               <>
                 {/* Identity Banner */}
-                <div className="rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
+                <div className="rea-surface-card rea-enter rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <StatusChip
                       label={badge.label}
                       tone={badge.tone}
                       icon={report.identity === 'EXACT_BYTE_DUPLICATE' ? <CheckCircle2 className="h-3.5 w-3.5" /> : undefined}
                     />
-                    <span className="text-xs font-mono-code text-ink-secondary">
+                    <span className="text-xs font-mono-code tabular-nums text-ink-secondary">
                       Size Δ {formatDeltaBytes(report.byteLevel.byteDelta)} • {report.byteLevel.changedFileCount} changed entries
                     </span>
                   </div>
@@ -329,10 +329,10 @@ export function ApkCompareScreen({
                 </div>
 
                 {tab === 'OVERVIEW' && (
-                  <div className="flex flex-col gap-3">
+                  <div key="OVERVIEW" className="rea-enter flex flex-col gap-3">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {/* Byte-level Card */}
-                      <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2 text-xs">
+                      <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2 text-xs">
                         <SectionHeader title="Byte-Level Differences" icon={<FileDiff className="h-4 w-4" />} />
                         <DiffRow label="SHA-256 Match" value={report.byteLevel.sha256Match === null ? 'Unknown' : report.byteLevel.sha256Match ? 'IDENTICAL' : 'DIFFERENT'} />
                         <DiffRow label="Baseline SHA-256" value={report.left.sha256Hex ? `${report.left.sha256Hex.slice(0, 16)}…` : 'Unavailable'} mono />
@@ -343,7 +343,7 @@ export function ApkCompareScreen({
                       </div>
 
                       {/* Semantic Card */}
-                      <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2 text-xs">
+                      <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2 text-xs">
                         <SectionHeader title="Semantic Differences" icon={<Info className="h-4 w-4" />} />
                         <DiffRow label="Package A" value={report.left.packageName ?? 'Unknown'} mono />
                         <DiffRow label="Package B" value={report.right.packageName ?? 'Unknown'} mono />
@@ -376,10 +376,10 @@ export function ApkCompareScreen({
                     </div>
 
                     {/* Category Breakdown */}
-                    <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
+                    <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
                       <SectionHeader title="Category Byte & Count Breakdown" icon={<FileDiff className="h-4 w-4" />} />
                       <div className="overflow-x-auto">
-                        <table className="w-full text-xs font-mono-code">
+                        <table className="w-full text-xs font-mono-code tabular-nums">
                           <thead>
                             <tr className="text-left text-[11px] text-ink-secondary border-b border-outline-variant">
                               <th className="py-1.5 pr-3">Category</th>
@@ -409,12 +409,12 @@ export function ApkCompareScreen({
                 )}
 
                 {tab === 'PERMISSIONS' && (
-                  <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3 text-xs">
-                    <div className="text-ink-secondary">
+                  <div key="PERMISSIONS" className="rea-surface-card rea-enter rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3 text-xs">
+                    <div className="text-ink-secondary tabular-nums">
                       Unchanged permissions: <strong className="text-ink-primary">{report.permissions.unchangedCount}</strong>
                     </div>
                     <div>
-                      <div className="font-semibold text-ready mb-1.5">Added in B ({report.permissions.added.length})</div>
+                      <div className="font-semibold text-ready mb-1.5 tabular-nums">Added in B ({report.permissions.added.length})</div>
                       {report.permissions.added.length === 0 ? (
                         <p className="text-ink-secondary">None.</p>
                       ) : (
@@ -426,7 +426,7 @@ export function ApkCompareScreen({
                       )}
                     </div>
                     <div>
-                      <div className="font-semibold text-error mb-1.5">Removed from A ({report.permissions.removed.length})</div>
+                      <div className="font-semibold text-error mb-1.5 tabular-nums">Removed from A ({report.permissions.removed.length})</div>
                       {report.permissions.removed.length === 0 ? (
                         <p className="text-ink-secondary">None.</p>
                       ) : (
@@ -441,8 +441,8 @@ export function ApkCompareScreen({
                 )}
 
                 {tab === 'COMPONENTS' && (
-                  <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2 text-xs">
-                    <div className="text-ink-secondary pb-1">
+                  <div key="COMPONENTS" className="rea-surface-card rea-enter rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2 text-xs">
+                    <div className="text-ink-secondary pb-1 tabular-nums">
                       Unchanged: <strong className="text-ink-primary">{report.components.unchangedCount}</strong> • Added: {report.components.addedCount} • Removed: {report.components.removedCount} • Exported changed: {report.components.exportedChangedCount}
                     </div>
                     {report.components.changes.length === 0 ? (
@@ -471,7 +471,7 @@ export function ApkCompareScreen({
                 )}
 
                 {(tab === 'DEX_NATIVE' || tab === 'RESOURCES' || tab === 'FILES') && (
-                  <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+                  <div key={tab} className="rea-surface-card rea-enter rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
                     {tab === 'DEX_NATIVE' && (
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                         <div className="rounded-lg bg-surface-container p-2.5">
@@ -556,7 +556,7 @@ function DiffRow({ label, value, mono = false }: { label: string; value: string;
   return (
     <div className="flex items-center justify-between gap-3 border-b border-outline-variant/40 py-1">
       <span className="text-ink-secondary shrink-0">{label}</span>
-      <span className={`text-ink-primary text-right truncate ${mono ? 'font-mono-code' : ''}`}>{value}</span>
+      <span className={`text-ink-primary text-right truncate ${mono ? 'font-mono-code tabular-nums' : ''}`}>{value}</span>
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Columns2, Rows3 } from 'lucide-react';
 import { buildLineDiff } from '../engines/editorEngine';
 import type { DiffLine } from '../core/models';
+import { SegmentedControl } from '../ui/primitives';
 
 interface DiffViewerProps {
   leftLabel: string;
@@ -81,15 +82,15 @@ export function DiffViewer({ leftLabel, rightLabel, leftContent, rightContent }:
           <span className="rounded bg-surface-container px-2 py-0.5 font-mono-code text-ink-primary">
             {rightLabel}
           </span>
-          <span className="ml-1 font-mono-code font-semibold text-ready">+{addedCount}</span>
-          <span className="font-mono-code font-semibold text-error">-{removedCount}</span>
+          <span className="ml-1 font-mono-code tabular-nums font-semibold text-ready">+{addedCount}</span>
+          <span className="font-mono-code tabular-nums font-semibold text-error">-{removedCount}</span>
         </div>
 
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setContextOnly((v) => !v)}
-            className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+            className={`rea-press rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
               contextOnly
                 ? 'border-primary/50 bg-primary-container text-on-primary-container'
                 : 'border-outline-variant bg-surface text-ink-secondary hover:text-ink-primary'
@@ -97,44 +98,28 @@ export function DiffViewer({ leftLabel, rightLabel, leftContent, rightContent }:
           >
             {contextOnly ? 'Changes only' : 'Full file'}
           </button>
-          <div className="inline-flex overflow-hidden rounded-md border border-outline-variant">
-            <button
-              type="button"
-              onClick={() => setViewMode('UNIFIED')}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium ${
-                viewMode === 'UNIFIED'
-                  ? 'bg-primary-container text-on-primary-container'
-                  : 'bg-surface text-ink-secondary hover:text-ink-primary'
-              }`}
-              title="Unified diff"
-            >
-              <Rows3 className="h-3.5 w-3.5" />
-              Unified
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('SPLIT')}
-              className={`inline-flex items-center gap-1 border-l border-outline-variant px-2 py-1 text-[11px] font-medium ${
-                viewMode === 'SPLIT'
-                  ? 'bg-primary-container text-on-primary-container'
-                  : 'bg-surface text-ink-secondary hover:text-ink-primary'
-              }`}
-              title="Side-by-side diff"
-            >
-              <Columns2 className="h-3.5 w-3.5" />
-              Split
-            </button>
-          </div>
+          <SegmentedControl
+            ariaLabel="Diff view mode"
+            value={viewMode}
+            onChange={(next) => setViewMode(next)}
+            options={[
+              { value: 'UNIFIED', label: 'Unified', icon: <Rows3 className="h-3.5 w-3.5" /> },
+              { value: 'SPLIT', label: 'Split', icon: <Columns2 className="h-3.5 w-3.5" /> },
+            ]}
+          />
         </div>
       </div>
 
       {isIdentical ? (
         <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-ink-secondary">
-          No differences between <span className="mx-1 font-mono-code text-ink-primary">{leftLabel}</span> and{' '}
-          <span className="mx-1 font-mono-code text-ink-primary">{rightLabel}</span>.
+          <p className="max-w-sm leading-relaxed">
+            No differences between{' '}
+            <span className="font-mono-code text-ink-primary">{leftLabel}</span> and{' '}
+            <span className="font-mono-code text-ink-primary">{rightLabel}</span>.
+          </p>
         </div>
       ) : viewMode === 'UNIFIED' ? (
-        <div className="min-h-0 flex-1 overflow-auto font-mono-code text-[12px] leading-[1.55]">
+        <div key={`unified-${contextOnly}`} className="rea-enter min-h-0 flex-1 overflow-auto font-mono-code tabular-nums text-[12px] leading-[1.55]">
           <table className="w-full min-w-[520px] border-collapse">
             <tbody>
               {filteredUnified.map((line, idx) => (
@@ -172,7 +157,7 @@ export function DiffViewer({ leftLabel, rightLabel, leftContent, rightContent }:
           </table>
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-auto font-mono-code text-[12px] leading-[1.55]">
+        <div key={`split-${contextOnly}`} className="rea-enter min-h-0 flex-1 overflow-auto font-mono-code tabular-nums text-[12px] leading-[1.55]">
           <table className="w-full min-w-[780px] table-fixed border-collapse">
             <thead className="sticky top-0 z-10 bg-surface-container text-[10px] uppercase tracking-wider text-ink-secondary">
               <tr>

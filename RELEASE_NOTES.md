@@ -1,3 +1,175 @@
+# REA v2.0.72 (`versionCode: 174`, tag `v2.0.72`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **UI/UX Transformation Plan — Batch 10 (Final Cross-Screen Polish & Regression Gate):**
+  - Portaled remaining modal and drawer overlays in `HistoryScreen`, `ProjectsScreen`, and `AiScreen` (both AI Chat History and Team Run History drawers) to `document.body` with normalized `backdrop-blur-[2px]`, ensuring every dialog and drawer escapes transformed `.rea-enter` ancestors cleanly.
+  - Added `shrink-0` flex-squish guards to `overflow-x-auto` tables and horizontal filter/tab strips in `HistoryScreen`, `ProjectDetailScreen`, and `AdvancedToolsScreen` (matching Batch 9's Runtime Monitor, Live Update, and Diagnostics hardening).
+  - Added `src/engines/uiBatch10FullRegressionGate.test.ts` asserting portal coverage, backdrop consistency, `shrink-0` table/strip guards, motion & reduced-motion tokens in `src/index.css`, and zero forbidden DOM/JS patterns across all screens and components.
+  - Completed full version parity bump to `2.0.72` / `174`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.72` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.71 — Preview, Runtime, Local Execution, Diagnostics & Settings Polish
+
+- **App version:** `2.0.71`
+- **Version code:** `173`
+- **Release tag:** `v2.0.71`
+- **Date:** 2026-12-29
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, physical Android 12–16 hardware testing, and deploying updated Firestore rules remain pending)
+
+## Features & Improvements
+
+- Upgraded **PreviewLabScreen** with elevated cards, staggered readiness and dual-mode grids, tactile primary/secondary actions, and tabular numerals while preserving strict static vs. native copy.
+- Upgraded **ReconstructedPreviewScreen** with elevated boundary and canvas cards, tactile zoom/refresh/export controls, tabular metrics, and a portaled Compare Preview Modes modal (`createPortal` to `document.body`) with backdrop blur and `Escape` dismissal.
+- Upgraded **ActualPreviewScreen** with staggered execution strategy cards, elevated surface panels, tactile action buttons, tabular metadata, and portaled Strategy B Feasibility Gate, Screenshot Lightbox, and Install Confirmation modals (`createPortal` to `document.body`).
+- Upgraded **LiveUpdateScreen**, **RuntimeMonitorScreen**, and **LocalExecutionScreen** with cohesive elevated cards, animated target/plan transitions, tactile controls, and tabular timers, counters, and metrics while keeping all evidence boundaries truthful.
+- Portaled shared **ConfirmDialog** (`WorkstationUI`) and **ConsentConfirmationDialog** to `document.body` so fixed dialogs are never trapped by ancestor entrance transforms.
+- Upgraded **DiagnosticsScreen** and **SettingsScreen** with staggered KPI and theme option grids, animated tab panels, elevated cards, tactile buttons and switches, and tabular storage/limit/version readouts while preserving keyboard tab navigation, privacy disclosures, and Help accordions.
+- Added contract tests in `src/engines/uiBatch9RuntimeAndSettings.test.ts`.
+
+---
+
+# REA v2.0.70 — APK Compare, Advanced Tools, Installed Apps & Code Editor Polish
+
+- **App version:** `2.0.70`
+- **Version code:** `172`
+- **Release tag:** `v2.0.70`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, physical Android 12–16 hardware testing, and deploying updated Firestore rules remain pending)
+
+## Features & Improvements
+
+- Upgraded **ApkCompareScreen** with elevated cards, tactile export/swap/compare buttons, animated tab switches, and tabular numerals across byte deltas, entry counts, and category breakdown tables.
+- Upgraded **AdvancedToolsScreen** with staggered KPI summary grids, elevated hoverable capability cards, tactile action buttons and tabs, animated section switches, and tabular numerals.
+- Upgraded **InstalledAppsScreen** with staggered hoverable app cards, tactile actions, tabular version/SDK metadata, and a portaled uninstall confirmation dialog (`createPortal` to `document.body`) with `Escape` key dismissal while preserving strict `<queries>` privacy rules.
+- Upgraded **CodeEditorScreen** with tactile toolbar and mode-tab controls, tabular line numbers and status bar metrics, animated tab views, and portaled mobile artifact drawer and XML format preview modal with `Escape` key dismissal.
+- Upgraded **DiffViewer** with the shared `SegmentedControl` for Unified/Split switching, animated view updates, tactile context toggle, and tabular line numbers and change counters.
+- Added contract tests in `src/engines/uiBatch8ToolsAndEditor.test.ts`.
+
+---
+
+# REA v2.0.69 — Decompiler, Code Explorer, Search & Call Graph Polish
+
+- **App version:** `2.0.69`
+- **Version code:** `171`
+- **Release tag:** `v2.0.69`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, physical Android 12–16 hardware testing, and deploying updated Firestore rules remain pending)
+
+## Features & Improvements
+
+- Upgraded **DecompilerScreen** with elevated cards, `SegmentedControl` Java-like/Smali toggle, staggered stat boxes, tactile Run/Re-run/Mapping buttons, and smooth tab entrances while preserving class-row layout and ARSC empty-state invariants.
+- Upgraded **CodeExplorerScreen** with shared `SegmentedControl` switches for the mobile Browse/Code pane and Java-like/Smali format toggle, elevated search/index controls, smooth panel entrances, tactile toolbar actions, and tabular line numbers.
+- Upgraded **CallGraphScreen** with elevated filter/inspector panels, smooth button feedback, tabular node/edge metrics, and a portaled mobile bottom sheet (`createPortal` to `document.body`) so ancestor animations cannot clip it.
+- Upgraded **CallGraphCanvas** with smooth focus opacity transitions on nodes/edges and an elevated floating zoom/fit/reset control dock.
+- Upgraded **InvestigationToolkitCard** with elevated surfaces, tactile Export Bundle action, animated search results, and tabular counts.
+- Added contract tests in `src/engines/uiBatch7AnalysisViews.test.ts`.
+
+---
+
+# REA v2.0.68 — Team AI Control Room, Provider Health & Safe Git Changesets
+
+- **App version:** `2.0.68`
+- **Version code:** `170`
+- **Release tag:** `v2.0.68`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, physical Android 12–16 hardware testing, and deploying updated Firestore rules remain pending)
+
+## Features & Improvements
+
+- Upgraded **MultiAgentControlRoom** with a wider responsive desktop container (`1040px`), elevated Launch Panel and hero badge, tactile 5-agent live status grid with staggered entrances, and polished Inspector Tabs.
+- Wired **word-by-word reveal** into **TeamLeadReportChat** follow-up replies (reusing `wordReveal.ts`, live streaming caret, **Skip** control, instant rendering for historical sessions, and `prefers-reduced-motion` support) plus staggered agent cards and animated chat bubbles.
+- Upgraded **ProviderHealthPanel** with elevated surfaces, shimmer loading skeleton, rotating chevron, and tactile refresh/expand actions while keeping zero `animate-pulse` and zero browser storage contracts intact.
+- Upgraded **SafeGitChangesetsPanel** with elevated cards, shimmer loading, animated expanded details, and primary workflow transition buttons while preserving HTTPS URL validation.
+- Upgraded **AgentLiveInspectorDrawer** with smooth backdrop, GPU slide-in drawer/sheet animations, and a popping Jump to latest button while preserving touch-scrolling contracts.
+- Added contract tests in `src/engines/uiBatch6TeamAndGit.test.ts`.
+
+---
+
+# REA v2.0.67 — AI Chat Word-by-Word Reveal & Composer Upgrade
+
+- **App version:** `2.0.67`
+- **Version code:** `169`
+- **Release tag:** `v2.0.67`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, physical Android 12–16 hardware testing, and deploying updated Firestore rules remain pending)
+
+## Features & Improvements
+
+- Added **word-by-word AI response reveal** (`src/features/ai/wordReveal.ts`) with adaptive cadence for long replies, live blinking `.rea-caret`, **Skip** button (`Show full response immediately`), **Copy** button on completed assistant messages, instant rendering for historical sessions, and full `prefers-reduced-motion` support.
+- Upgraded **SafeMarkdownView** to auto-close triple-backtick code fences while streaming/revealing so code blocks render cleanly mid-message with tactile copy feedback.
+- Added a backward-compatible SSE endpoint **`POST /api/ai/step/stream`** in `server.ts` (preserving `POST /api/ai/step` unchanged).
+- Upgraded **AiScreen** with the shared `SegmentedControl` Chat/Team mode switch, elevated auto-growing multi-line composer (fixing single-line clipping), animated slide-in History & Team History drawers (`.rea-drawer-enter`, Escape dismiss), bubble entrances (`.rea-bubble-enter`), shimmer loading skeleton, and staggered starter prompt cards.
+- Added unit and contract tests in `src/engines/uiBatch5AiChat.test.ts`.
+
+---
+
+# REA v2.0.66 — Project Detail, Workspace & History Polish
+
+- **App version:** `2.0.66`
+- **Version code:** `168`
+- **Release tag:** `v2.0.66`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, physical Android 12–16 hardware testing, and deploying updated Firestore rules remain pending)
+
+## Features & Improvements
+
+- Upgraded **ProjectDetailScreen** with a wider responsive container (`1120px`), 4-column desktop tool launcher grid, tactile elevated cards and buttons, tabular numerals, and staggered artifact/category entrances while preserving Web Worker extraction and SHA-256 verification.
+- Upgraded **WorkspaceScreen** with `SegmentedControl` switches for Preview Mode and mobile Compact/Split tabs, a hairline split divider, elevated top bar, and smooth panel transitions.
+- Upgraded **HistoryScreen** with wider desktop layout, elevated Cloud Backup card and history rows, and an accessible animated Session Details dialog (`role="dialog"`, Escape dismiss) while keeping all separate Chat/Team history and owner-only Firestore sync contracts intact.
+- Added contract tests in `src/engines/uiBatch4CoreViews.test.ts`.
+
+---
+
+# REA v2.0.65 — Home, Projects & Import APK Redesign
+
+- **App version:** `2.0.65`
+- **Version code:** `167`
+- **Release tag:** `v2.0.65`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, physical Android 12–16 hardware testing, and deploying updated Firestore rules remain pending)
+
+## Features & Improvements
+
+- Upgraded **HomeScreen** with balanced desktop hero proportions (`.rea-hero-surface`, proportional `Import APK` primary CTA + secondary action), a 4-column responsive KPI grid, a mobile Command Palette trigger button, clean single-elevation quick actions, and a 2-column capability grid.
+- Upgraded **ProjectsScreen** with the accessible `SegmentedControl` sort bar, wider desktop container, staggered project cards/grid, and an animated accessible Rename Project dialog (`role="dialog"`, Escape/Enter keyboard support).
+- Upgraded **ImportScreen** with a real drag-and-drop package zone (`.apk`/`.apks`/`.xapk`/`.zip`), the animated `ProgressStepper` during import, side-by-side storage & safety limit panels on desktop, and instant SHA-256 copy check feedback.
+- Added contract tests in `src/engines/uiBatch3CoreScreens.test.ts`.
+
+---
+
+# REA v2.0.64 — Responsive AppShell, Animated Navigation & Command Palette
+
+- **App version:** `2.0.64`
+- **Version code:** `166`
+- **Release tag:** `v2.0.64`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, physical Android 12–16 hardware testing, and deploying updated Firestore rules remain pending)
+
+## Features & Improvements
+
+- Added a keyboard-driven **Command Palette** (`Ctrl/Cmd+K`, rail **Quick jump…** trigger, and `rea:open-command-palette` event) with ranked search, grouped sections (`Navigation`, `Tools`, `Projects`, `Actions`), theme switching, storage refresh, and full arrow/Enter/Escape navigation (`src/ui/commandPaletteItems.ts`, `src/ui/CommandPalette.tsx`).
+- Upgraded `src/App.tsx` with snappy compositor-only route transitions (`.rea-route-enter`), tactile rail/bottom navigation buttons (`.rea-rail-btn`, `.rea-nav-icon`), quick Light/Dark theme switch in the sidebar footer, frosted safe-area mobile bottom bar (`pb-safe`), and animated dismissible snackbar toasts (`.rea-toast-enter`).
+- Added reduced-motion overrides for the new shell/navigation animations in `src/index.css` and unit tests in `src/engines/uiBatch2AppShell.test.ts`.
+
+---
+
+# REA v2.0.63 — Design Tokens, Motion Engine & Core Primitives
+
+- **App version:** `2.0.63`
+- **Version code:** `165`
+- **Release tag:** `v2.0.63`
+- **Date:** 2026-12-28
+- **Public release decision:** **`NO-GO`** (external CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, physical Android 12–16 hardware testing, and deploying updated Firestore rules remain pending)
+
+## Features & Improvements
+
+- Upgraded `src/index.css` with refined Pearl Light and Graphite-Navy Dark workstation tokens, elevation/ring variables, GPU-composited motion curves (`--ease-spring`, `--ease-bounce`, `--ease-snap`), tactile sheen buttons (`.rea-btn`, `.rea-btn-primary`, `.rea-press`), enter/pop/sheet/toast/stagger/pulse/shimmer/caret animations, safe-area helpers, and full `prefers-reduced-motion: reduce` overrides.
+- Added shared UI primitives in `src/ui/primitives.tsx` (`Button`, `IconButton`, `Surface`, `BottomSheet`, `ProgressStepper`, `SegmentedControl`, `SkeletonLine`, `SkeletonCard`) with accessible roles and crisp keyboard/focus states.
+- Enhanced `src/components/WorkstationUI.tsx` (`StatusChip` with optional `pulse`, `EmptyState`, dual-ring `LoadingIndicator`, `ErrorBanner`, rotating chevron `WorkspacePanel`, `SearchBar`, `SubScreenTopBar`, `ConfirmDialog`, `FilterChip`, and `ProjectCard`) and removed the unused `ChevronUp` import.
+- Added unit checks in `src/engines/uiBatch1DesignSystem.test.ts` verifying design tokens, reduced-motion overrides, and primitive exports.
+
+---
+
 # REA v2.0.62 — Web Worker Extraction, Rebuild Dockerfile & Docs Sync
 
 - **App version:** `2.0.62`

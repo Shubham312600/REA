@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { ConsentPrompt } from '../../features/localExecution/executionCoordinator';
 
 export function ConsentConfirmationDialog({
@@ -31,9 +32,9 @@ export function ConsentConfirmationDialog({
   const phraseMatches = !phraseRequired || typedPhrase.trim() === phraseRequired;
   const isStrong = prompt.tier === 'STRONG_CONFIRM';
 
-  return (
+  const modal = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="rea-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
       onClick={onCancel}
     >
       <div
@@ -41,7 +42,7 @@ export function ConsentConfirmationDialog({
         aria-modal="true"
         aria-labelledby="rea-consent-dialog-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl"
+        className="rea-pop rea-surface-overlay w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3"
       >
         <div>
           <p className="text-xs font-mono-code text-ink-secondary">
@@ -79,7 +80,7 @@ export function ConsentConfirmationDialog({
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-container whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="rea-btn px-4 py-2 rounded-xl text-xs font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-container whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             Cancel
           </button>
@@ -87,10 +88,10 @@ export function ConsentConfirmationDialog({
             type="button"
             disabled={!phraseMatches}
             onClick={() => onConfirm(phraseRequired ? typedPhrase.trim() : null)}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:bg-surface-container disabled:text-ink-secondary disabled:border disabled:border-outline-variant disabled:cursor-not-allowed ${
+            className={`rea-btn px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:bg-surface-container disabled:text-ink-secondary disabled:border disabled:border-outline-variant disabled:cursor-not-allowed ${
               isStrong
                 ? 'bg-error text-on-error hover:opacity-90'
-                : 'bg-primary text-on-primary hover:opacity-90'
+                : 'rea-btn-primary bg-primary text-on-primary hover:opacity-95'
             }`}
           >
             Confirm
@@ -99,4 +100,6 @@ export function ConsentConfirmationDialog({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
 }

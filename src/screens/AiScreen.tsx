@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Bot,
@@ -7,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Copy,
   Cpu,
   FileCode2,
   History,
@@ -34,6 +36,7 @@ import {
 } from 'lucide-react';
 import { formatTimestamp } from '../core/format';
 import { SafeMarkdownView } from '../components/SafeMarkdownView';
+import { SegmentedControl } from '../ui/primitives';
 import { MultiAgentControlRoom } from '../components/ai/MultiAgentControlRoom';
 import {
   REA_AI_MODEL,
@@ -97,6 +100,12 @@ import {
   isNearBottom,
   type ChatScrollReason,
 } from '../features/ai/chatScrollPolicy';
+import {
+  computeWordRevealStep,
+  getWordRevealDelayMs,
+  shouldAnimateMessageReveal,
+  splitRevealTokens,
+} from '../features/ai/wordReveal';
 import { useAppState } from '../state/AppStateContext';
 
 const STARTER_PROMPTS = [
@@ -147,11 +156,11 @@ function ToolCallCard({
   }, [trace.arguments]);
 
   return (
-    <div className="rounded-xl border border-outline-variant bg-surface-low overflow-hidden">
+    <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low overflow-hidden">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="w-full px-3 py-2 flex items-center gap-2 text-left hover:bg-surface-container/60 transition-colors"
+        className="rea-press w-full px-3 py-2 flex items-center gap-2 text-left hover:bg-surface-container/60 cursor-pointer transition-colors"
       >
         {statusIcon}
         <Wrench className="h-3.5 w-3.5 text-ink-secondary shrink-0" />
@@ -316,6 +325,17 @@ export function AiScreen({
   const [health, setHealth] = useState<AiHealthStatus | null>(null);
   const [pendingApproval, setPendingApproval] = useState<PendingEditApproval | null>(null);
   const [attachedFile, setAttachedFile] = useState<{ label: string; content: string } | null>(null);
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [revealState, setRevealState] = useState<{
+    messageId: string;
+    tokens: string[];
+    revealedCount: number;
+  } | null>(null);
+  const revealedIdsRef = useRef<Set<string>>(
+    new Set((initialSession?.messages ?? []).map((m) => m.id)),
+  );
+  const revealTimerRef = useRef<number | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyQuery, setHistoryQuery] = useState('');
@@ -385,11 +405,111 @@ export function AiScreen({
     setAutoResume(null);
   };
 
+  const clearRevealTimer = () => {
+    if (revealTimerRef.current !== null) {
+      window.clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+  };
+
+  const finishRevealImmediately = (messageId?: string) => {
+    clearRevealTimer();
+    setRevealState((prev) => {
+      if (!prev) return null;
+      if (messageId && prev.messageId !== messageId) return prev;
+      revealedIdsRef.current.add(prev.messageId);
+      return null;
+    });
+  };
+
+  const markMessagesRevealed = (msgs: AiChatMessage[]) => {
+    clearRevealTimer();
+    revealedIdsRef.current = new Set(msgs.map((m) => m.id));
+    setRevealState(null);
+  };
+
+  const triggerWordReveal = (messageId: string, fullText: string) => {
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (
+      !shouldAnimateMessageReveal({
+        messageId,
+        role: 'assistant',
+        text: fullText,
+        activeRevealId: revealState?.messageId ?? null,
+        completedIds: revealedIdsRef.current,
+        prefersReducedMotion,
+      })
+    ) {
+      revealedIdsRef.current.add(messageId);
+      return;
+    }
+    const tokens = splitRevealTokens(fullText);
+    if (tokens.length <= 1) {
+      revealedIdsRef.current.add(messageId);
+      return;
+    }
+    clearRevealTimer();
+    setRevealState({ messageId, tokens, revealedCount: 1 });
+  };
+
+  useEffect(() => {
+    if (!revealState) return;
+    if (revealState.revealedCount >= revealState.tokens.length) {
+      revealedIdsRef.current.add(revealState.messageId);
+      setRevealState(null);
+      return;
+    }
+    const delay = getWordRevealDelayMs(revealState.tokens.length);
+    revealTimerRef.current = window.setTimeout(() => {
+      setRevealState((prev) => {
+        if (!prev) return null;
+        const step = computeWordRevealStep(prev.tokens.length, prev.revealedCount, 1);
+        const nextCount = Math.min(prev.tokens.length, prev.revealedCount + step);
+        if (nextCount >= prev.tokens.length) {
+          revealedIdsRef.current.add(prev.messageId);
+          return null;
+        }
+        return { ...prev, revealedCount: nextCount };
+      });
+    }, delay);
+    return () => clearRevealTimer();
+  }, [revealState]);
+
+  useEffect(() => {
+    if (!revealState) return;
+    if (shouldFollowRef.current) {
+      scrollContainerToBottom('auto');
+    }
+  }, [revealState?.revealedCount]);
+
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+  }, [input]);
+
+  useEffect(() => {
+    if (!historyOpen && !teamHistoryOpen && !serverConfigOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (historyOpen) setHistoryOpen(false);
+      else if (teamHistoryOpen) setTeamHistoryOpen(false);
+      else if (serverConfigOpen) setServerConfigOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [historyOpen, teamHistoryOpen, serverConfigOpen]);
+
   useEffect(() => () => {
     if (autoResumeTimerRef.current !== null) {
       window.clearTimeout(autoResumeTimerRef.current);
       autoResumeTimerRef.current = null;
     }
+    clearRevealTimer();
   }, []);
   const buildSessionSaveKey = (
     id: string,
@@ -524,6 +644,7 @@ export function AiScreen({
     scrollReasonRef.current = 'session_switch';
     shouldFollowRef.current = true;
     setShowJumpToLatest(false);
+    markMessagesRevealed(target.messages);
     setMessages(target.messages);
     setThinkingLevel(target.thinkingLevel);
     priorStepsRef.current = target.priorSteps ?? [];
@@ -743,6 +864,7 @@ export function AiScreen({
     setActiveSessionTitle('New AI Chat');
     setActiveSessionProject({ id: selectedProjectId, name: selectedProject?.name ?? null });
     setActiveAiSessionId(null);
+    markMessagesRevealed([]);
     setMessages([]);
     setAttachedFile(null);
     setIsRunning(false);
@@ -771,6 +893,7 @@ export function AiScreen({
     scrollReasonRef.current = 'session_switch';
     shouldFollowRef.current = true;
     setShowJumpToLatest(false);
+    markMessagesRevealed(session.messages);
     setMessages(session.messages);
     setThinkingLevel(session.thinkingLevel);
     priorStepsRef.current = session.priorSteps ?? [];
@@ -959,6 +1082,12 @@ export function AiScreen({
               remainingChunks: remaining.length,
             })
           : result.finalText;
+
+      if (!result.aborted && finalText) {
+        triggerWordReveal(opts.assistantId, finalText);
+      } else {
+        revealedIdsRef.current.add(opts.assistantId);
+      }
 
       setMessages((prev) =>
         prev.map((m) =>
@@ -1222,16 +1351,16 @@ export function AiScreen({
   return (
     <div className="flex flex-col h-full min-h-0 bg-canvas">
       {/* Header */}
-      <header className="shrink-0 border-b border-outline-variant bg-surface-low px-4 py-2.5 flex items-center justify-between gap-2">
+      <header className="shrink-0 border-b border-outline-variant bg-surface-low/95 backdrop-blur-sm px-4 py-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="h-9 w-9 rounded-xl bg-primary-container text-on-primary-container flex items-center justify-center shrink-0">
+          <div className="rea-hero-surface h-9 w-9 rounded-xl border border-primary/25 text-primary flex items-center justify-center shrink-0">
             <Sparkles className="h-5 w-5" />
           </div>
           <div className="min-w-0">
             <h1 className="font-display text-base font-bold text-ink-primary truncate leading-tight">
               REA AI Agent
             </h1>
-            <p className="text-[11px] font-mono-code text-ink-secondary truncate">
+            <p className="text-[11px] font-mono-code text-ink-secondary truncate tabular-nums">
               {REA_AI_MODEL}
               {health?.toolCount
                 ? ` · ${health.toolCount} tools`
@@ -1254,7 +1383,7 @@ export function AiScreen({
             }}
             aria-label="AI backend server"
             title="AI backend server URL"
-            className={`h-9 w-9 rounded-xl flex items-center justify-center transition-colors ${
+            className={`rea-press h-9 w-9 rounded-xl flex items-center justify-center cursor-pointer transition-colors ${
               health && !health.ok
                 ? 'text-caution bg-caution-container/60 hover:bg-caution-container'
                 : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
@@ -1272,7 +1401,7 @@ export function AiScreen({
               }}
               aria-label="Team history"
               title="Team run history"
-              className="h-9 px-2 rounded-xl flex items-center gap-1 text-ink-secondary hover:text-ink-primary hover:bg-surface-container transition-colors"
+              className="rea-press h-9 px-2 rounded-xl flex items-center gap-1 text-ink-secondary hover:text-ink-primary hover:bg-surface-container cursor-pointer transition-colors"
             >
               <History className="h-4.5 w-4.5" />
               {teamRuns.length > 0 && (
@@ -1292,7 +1421,7 @@ export function AiScreen({
               }}
               aria-label="Chat history"
               title="Chat history"
-              className="h-9 px-2 rounded-xl flex items-center gap-1 text-ink-secondary hover:text-ink-primary hover:bg-surface-container transition-colors"
+              className="rea-press h-9 px-2 rounded-xl flex items-center gap-1 text-ink-secondary hover:text-ink-primary hover:bg-surface-container cursor-pointer transition-colors"
             >
               <History className="h-4.5 w-4.5" />
               {sessions.length > 0 && (
@@ -1308,7 +1437,7 @@ export function AiScreen({
               onClick={handleResetChat}
               aria-label="New chat"
               title="New chat"
-              className="h-9 w-9 rounded-xl flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-container transition-colors"
+              className="rea-press h-9 w-9 rounded-xl flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-container cursor-pointer transition-colors"
             >
               <RotateCcw className="h-4.5 w-4.5" />
             </button>
@@ -1318,7 +1447,7 @@ export function AiScreen({
             onClick={() => navigate({ name: 'settings' })}
             aria-label="Open settings"
             title="Settings"
-            className="h-9 w-9 rounded-xl flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-container transition-colors"
+            className="rea-press h-9 w-9 rounded-xl flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-container cursor-pointer transition-colors"
           >
             <Settings className="h-4.5 w-4.5" />
           </button>
@@ -1338,7 +1467,7 @@ export function AiScreen({
               selectProject(nextId);
               setActiveSessionProject({ id: nextId, name: nextProj?.name ?? null });
             }}
-            className="w-full min-w-0 rounded-lg border border-outline-variant bg-surface px-2 py-1.5 text-xs text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="w-full min-w-0 h-9 rounded-xl border border-outline-variant bg-surface px-2.5 text-xs text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             <option value="">All / No APK selected</option>
             {projects.map((p) => (
@@ -1356,7 +1485,7 @@ export function AiScreen({
               aria-label="Reasoning level"
               value={thinkingLevel}
               onChange={(e) => setThinkingLevel(e.target.value as ReaAiThinkingLevel)}
-              className="rounded-lg border border-outline-variant bg-surface px-2 py-1 text-xs text-ink-primary capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              className="h-9 rounded-xl border border-outline-variant bg-surface px-2.5 text-xs text-ink-primary capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
               {REA_AI_THINKING_LEVELS.map((lvl) => (
                 <option key={lvl} value={lvl}>
@@ -1369,7 +1498,7 @@ export function AiScreen({
           <button
             type="button"
             onClick={() => setRequireEditApproval((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors shrink-0 ${
+            className={`rea-press h-9 inline-flex items-center gap-1.5 rounded-xl border px-3 text-xs font-medium cursor-pointer transition-colors shrink-0 ${
               requireEditApproval
                 ? 'border-ready/50 bg-ready-container text-ink-primary'
                 : 'border-caution/50 bg-caution-container text-ink-primary'
@@ -1380,44 +1509,22 @@ export function AiScreen({
             {requireEditApproval ? 'Approve Edits' : 'Auto-Apply'}
           </button>
 
-          <div
-            role="tablist"
-            aria-label="AI workspace mode"
-            className="inline-flex items-center rounded-lg border border-outline-variant bg-surface p-0.5 shrink-0"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'chat'}
-              onClick={() => setViewMode('chat')}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                viewMode === 'chat'
-                  ? 'bg-primary text-on-primary'
-                  : 'text-ink-secondary hover:text-ink-primary'
-              }`}
-            >
-              <MessageSquare className="h-3 w-3" /> Chat
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'team'}
-              onClick={() => setViewMode('team')}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                viewMode === 'team'
-                  ? 'bg-primary text-on-primary'
-                  : 'text-ink-secondary hover:text-ink-primary'
-              }`}
-            >
-              <Users className="h-3 w-3" /> Team
-            </button>
-          </div>
+          <SegmentedControl
+            ariaLabel="AI workspace mode"
+            value={viewMode}
+            onChange={setViewMode}
+            className="h-9"
+            options={[
+              { value: 'chat', label: 'Chat', icon: <MessageSquare className="h-3.5 w-3.5" /> },
+              { value: 'team', label: 'Team', icon: <Users className="h-3.5 w-3.5" /> },
+            ]}
+          />
         </div>
       </div>
 
       {serverConfigOpen && (
-        <div className="max-w-[900px] w-full mx-auto px-3 sm:px-4 pt-3 shrink-0">
-          <div className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-2 text-xs">
+        <div className="rea-enter max-w-[900px] w-full mx-auto px-3 sm:px-4 pt-3 shrink-0">
+          <div className="rea-surface-elevated rounded-2xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2 text-xs">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 font-semibold text-ink-primary">
                 <Server className="h-4 w-4 text-primary shrink-0" />
@@ -1427,7 +1534,7 @@ export function AiScreen({
                 type="button"
                 onClick={() => setServerConfigOpen(false)}
                 aria-label="Close server configuration"
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-container"
+                className="rea-press h-7 w-7 rounded-lg flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-container cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1446,7 +1553,7 @@ export function AiScreen({
                 }}
                 placeholder="https://apk-inspector-rea-backend-sri3.onrender.com"
                 aria-label="AI backend server URL"
-                className="flex-1 min-w-0 rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-xs font-mono-code text-ink-primary placeholder:text-ink-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                className="flex-1 min-w-0 rounded-xl border border-outline-variant bg-surface px-3 py-1.5 text-xs font-mono-code text-ink-primary placeholder:text-ink-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               />
               <div className="flex items-center gap-2 shrink-0">
                 {getStoredAiBackendUrl() && (
@@ -1454,7 +1561,7 @@ export function AiScreen({
                     type="button"
                     onClick={() => void handleClearBackendUrl()}
                     disabled={checkingHealth}
-                    className="rounded-lg border border-outline-variant px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-container disabled:opacity-50"
+                    className="rea-btn rounded-xl border border-outline-variant bg-surface px-3 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-container cursor-pointer disabled:opacity-50"
                   >
                     Reset
                   </button>
@@ -1463,7 +1570,7 @@ export function AiScreen({
                   type="button"
                   onClick={() => void handleSaveBackendUrl()}
                   disabled={checkingHealth}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary text-on-primary px-3 py-1.5 text-[11px] font-semibold hover:opacity-90 disabled:opacity-50"
+                  className="rea-btn rea-btn-primary inline-flex items-center gap-1.5 rounded-xl bg-primary text-on-primary px-3.5 py-1.5 text-[11px] font-semibold cursor-pointer hover:opacity-95 disabled:opacity-50"
                 >
                   {checkingHealth && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   Save & Test
@@ -1574,27 +1681,27 @@ export function AiScreen({
         )}
 
         {messages.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-start sm:justify-center text-center gap-3.5 py-4 sm:py-6">
-            <div className="h-12 w-12 sm:h-14 sm:w-14 rounded-2xl bg-primary-container text-on-primary-container flex items-center justify-center shrink-0">
-              <Bot className="h-6 w-6 sm:h-7 sm:w-7" />
+          <div className="rea-enter flex-1 flex flex-col items-center justify-start sm:justify-center text-center gap-4 py-5 sm:py-8">
+            <div className="rea-hero-surface rea-surface-elevated h-14 w-14 rounded-2xl border border-primary/25 text-primary flex items-center justify-center shrink-0">
+              <Bot className="h-7 w-7" />
             </div>
-            <div className="flex flex-col gap-1 max-w-md px-1">
-              <h2 className="font-display text-lg sm:text-xl font-bold text-ink-primary">
+            <div className="flex flex-col gap-1.5 max-w-md px-1">
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-ink-primary tracking-tight">
                 Inspect, trace, and edit with REA AI
               </h2>
-              <p className="text-xs sm:text-sm text-ink-secondary">
+              <p className="text-xs sm:text-sm text-ink-secondary leading-relaxed">
                 Powered by Gemini 3.5 Flash-Lite with live access to your imported APKs, Smali/XML working copies, call graph, ELF, SQLite, and security tools.
               </p>
             </div>
 
             {(crossChatMemory.sessionCount > 0 || teamMemory.runCount > 0) && (
-              <div className="flex flex-wrap items-center justify-center gap-1.5 px-2">
+              <div className="flex flex-wrap items-center justify-center gap-2 px-2">
                 {crossChatMemory.sessionCount > 0 && (
-                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-outline-variant bg-surface-low px-2.5 py-1 text-[11px] text-ink-secondary">
+                  <div className="rea-surface-card inline-flex items-center gap-1.5 rounded-xl border border-outline-variant bg-surface-low px-3 py-1.5 text-[11px] text-ink-secondary">
                     <History className="h-3.5 w-3.5 text-primary shrink-0" />
                     <span>
                       Cross-chat memory:{' '}
-                      <strong className="text-ink-primary">{crossChatMemory.sessionCount}</strong>{' '}
+                      <strong className="text-ink-primary tabular-nums">{crossChatMemory.sessionCount}</strong>{' '}
                       {crossChatMemory.sessionCount === 1 ? 'chat' : 'chats'}
                       {crossChatMemory.editCount > 0
                         ? ` & ${crossChatMemory.editCount} ${crossChatMemory.editCount === 1 ? 'edit' : 'edits'}`
@@ -1610,11 +1717,11 @@ export function AiScreen({
                         'Give me a complete summary and report of the most recent Team AI run, including every agent’s tasks, statuses, outputs, evidence, and any errors.',
                       )
                     }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary-container/25 px-2.5 py-1 text-[11px] text-ink-primary hover:bg-primary-container/45 transition-colors"
+                    className="rea-press inline-flex items-center gap-1.5 rounded-xl border border-primary/40 bg-primary-container/25 px-3 py-1.5 text-[11px] text-ink-primary hover:bg-primary-container/45 cursor-pointer transition-colors"
                   >
                     <Users className="h-3.5 w-3.5 text-primary shrink-0" />
                     <span>
-                      Team memory: <strong>{teamMemory.runCount}</strong>{' '}
+                      Team memory: <strong className="tabular-nums">{teamMemory.runCount}</strong>{' '}
                       {teamMemory.runCount === 1 ? 'run' : 'runs'}
                       {teamMemory.taskCount > 0 ? ` (${teamMemory.taskCount} tasks)` : ''} · Summarize latest
                     </span>
@@ -1627,25 +1734,25 @@ export function AiScreen({
               <button
                 type="button"
                 onClick={() => navigate({ name: 'import' })}
-                className="inline-flex items-center gap-2 rounded-xl bg-primary text-on-primary px-4 py-2 text-xs font-semibold hover:opacity-90 transition-opacity shrink-0"
+                className="rea-btn rea-btn-primary inline-flex items-center gap-2 rounded-xl bg-primary text-on-primary px-4 py-2.5 text-xs font-semibold cursor-pointer hover:opacity-95 shrink-0"
               >
                 <Upload className="h-4 w-4" />
                 Import an APK to inspect
               </button>
             )}
 
-            <div className="grid grid-cols-2 gap-2 w-full max-w-lg pt-1">
+            <div className="rea-stagger grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-xl pt-1">
               {STARTER_PROMPTS.map((item) => (
                 <button
                   key={item.label}
                   type="button"
                   onClick={() => void sendMessage(item.prompt)}
-                  className="text-left rounded-xl border border-outline-variant bg-surface-low hover:border-primary/50 hover:bg-surface-container px-3 py-2.5 transition-colors"
+                  className="rea-card-hover text-left rounded-2xl border border-outline-variant bg-surface-low hover:border-primary/50 hover:bg-surface-container/70 px-3.5 py-3 cursor-pointer"
                 >
                   <div className="text-xs font-semibold text-ink-primary leading-tight">
                     {item.label}
                   </div>
-                  <div className="text-[10.5px] sm:text-[11px] text-ink-secondary line-clamp-2 mt-1 leading-snug">
+                  <div className="text-[11px] text-ink-secondary line-clamp-2 mt-1 leading-snug">
                     {item.prompt}
                   </div>
                 </button>
@@ -1653,75 +1760,128 @@ export function AiScreen({
             </div>
           </div>
         ) : (
-          messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`flex flex-col gap-2 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
-            >
-              {msg.role === 'user' ? (
-                <div className="max-w-[88%] sm:max-w-[78%] rounded-2xl rounded-br-sm bg-primary-container text-on-primary-container px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words">
-                  {msg.attachedLabel && (
-                    <div className="mb-1.5 inline-flex items-center gap-1 rounded-md bg-surface/60 px-2 py-0.5 font-mono-code text-[10px]">
-                      <Paperclip className="h-3 w-3" /> {msg.attachedLabel}
-                    </div>
-                  )}
-                  <div>{msg.text}</div>
-                </div>
-              ) : msg.role === 'error' ? (
-                <div className="w-full rounded-2xl border border-error/50 bg-error-container px-3.5 py-2.5 text-xs text-on-error-container flex items-start gap-2">
-                  <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <span className="break-words">{msg.text}</span>
-                </div>
-              ) : (
-                <div className="w-full flex flex-col gap-2">
-                  {msg.toolCalls && msg.toolCalls.length > 0 && (
-                    <div className="flex flex-col gap-1.5">
-                      {msg.toolCalls.map((trace) => (
-                        <ToolCallCard
-                          key={trace.id}
-                          trace={trace}
-                          onOpenEditor={(projectId, artifactId) =>
-                            navigate({ name: 'editor', projectId, initialArtifactId: artifactId })
-                          }
-                          onNavigateRoute={(nextRoute) => {
-                            if (nextRoute) navigate(nextRoute);
-                          }}
-                        />
-                      ))}
-                    </div>
-                  )}
+          messages.map((msg) => {
+            const isActivelyRevealing = revealState?.messageId === msg.id;
+            const visibleText = isActivelyRevealing
+              ? revealState.tokens.slice(0, revealState.revealedCount).join('')
+              : msg.text;
+            const isCopied = copiedMessageId === msg.id;
 
-                  {msg.thoughts && msg.thoughts.length > 0 && (
-                    <details className="rounded-xl border border-outline-variant/60 bg-surface-low/60 px-3 py-1.5 text-xs">
-                      <summary className="cursor-pointer text-[11px] font-medium text-ink-secondary">
-                        Reasoning ({msg.thoughts.length})
-                      </summary>
-                      <div className="mt-1.5 text-[11px] text-ink-secondary whitespace-pre-wrap flex flex-col gap-1">
-                        {msg.thoughts.map((t, i) => (
-                          <div key={i}>{t}</div>
+            return (
+              <div
+                key={msg.id}
+                className={`rea-bubble-enter flex flex-col gap-2 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+              >
+                {msg.role === 'user' ? (
+                  <div className="rea-surface-card max-w-[88%] sm:max-w-[78%] rounded-2xl rounded-br-sm bg-primary-container text-on-primary-container px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words">
+                    {msg.attachedLabel && (
+                      <div className="mb-1.5 inline-flex items-center gap-1 rounded-md bg-surface/60 px-2 py-0.5 font-mono-code text-[10px]">
+                        <Paperclip className="h-3 w-3" /> {msg.attachedLabel}
+                      </div>
+                    )}
+                    <div>{msg.text}</div>
+                  </div>
+                ) : msg.role === 'error' ? (
+                  <div className="w-full rounded-2xl border border-error/50 bg-error-container px-3.5 py-2.5 text-xs text-on-error-container flex items-start gap-2">
+                    <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span className="break-words">{msg.text}</span>
+                  </div>
+                ) : (
+                  <div className="w-full flex flex-col gap-2">
+                    {msg.toolCalls && msg.toolCalls.length > 0 && (
+                      <div className="flex flex-col gap-1.5">
+                        {msg.toolCalls.map((trace) => (
+                          <ToolCallCard
+                            key={trace.id}
+                            trace={trace}
+                            onOpenEditor={(projectId, artifactId) =>
+                              navigate({ name: 'editor', projectId, initialArtifactId: artifactId })
+                            }
+                            onNavigateRoute={(nextRoute) => {
+                              if (nextRoute) navigate(nextRoute);
+                            }}
+                          />
                         ))}
                       </div>
-                    </details>
-                  )}
+                    )}
 
-                  {msg.text ? (
-                    <div
-                      className={`rounded-2xl rounded-tl-sm border px-4 py-3 ${
-                        msg.canContinue
-                          ? 'border-caution/60 bg-caution-container/25'
-                          : 'border-outline-variant bg-surface-low'
-                      }`}
-                    >
-                      <SafeMarkdownView content={msg.text} />
-                    </div>
-                  ) : isRunning && msg === messages[messages.length - 1] ? (
-                    <div className="inline-flex items-center gap-2 text-xs text-ink-secondary px-2 py-1">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                      {msg.toolCalls?.some((t) => t.status === 'pending_approval')
-                        ? 'Waiting for your edit approval…'
-                        : 'Thinking & calling REA tools…'}
-                    </div>
-                  ) : null}
+                    {msg.thoughts && msg.thoughts.length > 0 && (
+                      <details className="rea-surface-card rounded-xl border border-outline-variant/60 bg-surface-low/60 px-3 py-1.5 text-xs">
+                        <summary className="cursor-pointer text-[11px] font-medium text-ink-secondary hover:text-ink-primary transition-colors">
+                          Reasoning ({msg.thoughts.length})
+                        </summary>
+                        <div className="mt-1.5 text-[11px] text-ink-secondary whitespace-pre-wrap flex flex-col gap-1">
+                          {msg.thoughts.map((t, i) => (
+                            <div key={i}>{t}</div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+
+                    {visibleText ? (
+                      <div
+                        className={`rea-surface-card rounded-2xl rounded-tl-sm border px-4 py-3 ${
+                          msg.canContinue
+                            ? 'border-caution/60 bg-caution-container/25'
+                            : 'border-outline-variant bg-surface-low'
+                        }`}
+                      >
+                        <SafeMarkdownView content={visibleText} streaming={isActivelyRevealing} />
+                        <div className="mt-2 pt-2 border-t border-outline-variant/40 flex items-center justify-between gap-2 text-[10.5px] text-ink-secondary">
+                          <span className="inline-flex items-center gap-1.5 font-mono-code tabular-nums">
+                            {isActivelyRevealing ? (
+                              <>
+                                <span className="h-1.5 w-1.5 rounded-full bg-primary rea-pulse-dot" aria-hidden="true" />
+                                Streaming response…
+                              </>
+                            ) : (
+                              formatTimestamp(msg.timestampEpochMs)
+                            )}
+                          </span>
+                          {isActivelyRevealing ? (
+                            <button
+                              type="button"
+                              onClick={() => finishRevealImmediately(msg.id)}
+                              aria-label="Show full response immediately"
+                              className="rea-press inline-flex items-center gap-1 rounded-md border border-outline-variant bg-surface px-2 py-0.5 text-[10.5px] font-semibold text-ink-primary hover:border-primary/45 hover:bg-surface-container cursor-pointer transition-colors"
+                            >
+                              Skip
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(msg.text).catch(() => undefined);
+                                setCopiedMessageId(msg.id);
+                                window.setTimeout(() => {
+                                  setCopiedMessageId((prev) => (prev === msg.id ? null : prev));
+                                }, 1600);
+                              }}
+                              aria-label="Copy assistant response"
+                              className="rea-press inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-container cursor-pointer transition-colors"
+                            >
+                              {isCopied ? <Check className="h-3 w-3 text-ready" /> : <Copy className="h-3 w-3" />}
+                              {isCopied ? 'Copied' : 'Copy'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : isRunning && msg === messages[messages.length - 1] ? (
+                      <div className="rea-surface-card rounded-2xl rounded-tl-sm border border-outline-variant bg-surface-low px-4 py-3 flex flex-col gap-2.5 w-full max-w-md">
+                        <div className="inline-flex items-center gap-2 text-xs font-medium text-ink-secondary">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
+                          <span>
+                            {msg.toolCalls?.some((t) => t.status === 'pending_approval')
+                              ? 'Waiting for your edit approval…'
+                              : 'Thinking & calling REA tools…'}
+                          </span>
+                        </div>
+                        <div className="flex flex-col gap-1.5" aria-hidden="true">
+                          <div className="rea-shimmer h-2.5 w-4/5 rounded-md" />
+                          <div className="rea-shimmer h-2.5 w-3/5 rounded-md" />
+                        </div>
+                      </div>
+                    ) : null}
 
                   {msg.errorBanner && (
                     <div className="w-full rounded-xl border border-error/50 bg-error-container px-3.5 py-2.5 text-xs text-on-error-container flex items-start gap-2">
@@ -1793,14 +1953,14 @@ export function AiScreen({
                           <button
                             type="button"
                             onClick={() => handleDismissCheckpoint(msg.id)}
-                            className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-high"
+                            className="rea-btn rounded-xl border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-high cursor-pointer"
                           >
                             Stop here
                           </button>
                           <button
                             type="button"
                             onClick={() => void handleContinueCheckpoint(msg)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-primary text-on-primary px-3 py-1.5 text-[11px] font-semibold hover:opacity-90"
+                            className="rea-btn rea-btn-primary inline-flex items-center gap-1 rounded-xl bg-primary text-on-primary px-3 py-1.5 text-[11px] font-semibold cursor-pointer hover:opacity-95"
                           >
                             <Play className="h-3.5 w-3.5 fill-current" />
                             {isAutoPending
@@ -1818,7 +1978,8 @@ export function AiScreen({
                 </div>
               )}
             </div>
-          ))
+            );
+          })
         )}
 
         {/* Inline Edit Approval Gate */}
@@ -1861,13 +2022,13 @@ export function AiScreen({
       </div>
 
       {/* Composer */}
-      <div className="shrink-0 relative border-t border-outline-variant bg-surface-low px-3 py-2.5">
+      <div className="shrink-0 relative border-t border-outline-variant bg-surface-low/95 backdrop-blur-sm px-3 py-2.5">
         {showJumpToLatest && messages.length > 0 && (
           <button
             type="button"
             onClick={handleJumpToLatest}
             aria-label="Jump to latest messages"
-            className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-20 inline-flex items-center gap-1.5 rounded-full border border-outline-variant bg-surface px-3 py-1.5 text-xs font-medium text-ink-primary shadow-md hover:bg-surface-container transition-colors"
+            className="rea-pop rea-press rea-surface-elevated absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-20 inline-flex items-center gap-1.5 rounded-full border border-outline-variant bg-surface px-3.5 py-1.5 text-xs font-semibold text-ink-primary hover:border-primary/45 hover:bg-surface-container cursor-pointer transition-colors"
           >
             <ChevronDown className="h-3.5 w-3.5 text-primary" />
             <span>Jump to latest</span>
@@ -1875,21 +2036,21 @@ export function AiScreen({
         )}
         <div className="max-w-[900px] mx-auto flex flex-col gap-2">
           {attachedFile && (
-            <div className="inline-flex items-center gap-1.5 self-start rounded-lg border border-primary/40 bg-primary-container px-2.5 py-1 text-[11px] text-on-primary-container">
+            <div className="rea-pop inline-flex items-center gap-1.5 self-start rounded-lg border border-primary/40 bg-primary-container px-2.5 py-1 text-[11px] text-on-primary-container">
               <Paperclip className="h-3 w-3" />
               <span className="font-mono-code truncate max-w-[200px]">{attachedFile.label}</span>
               <button
                 type="button"
                 onClick={() => setAttachedFile(null)}
                 aria-label="Remove attached file"
-                className="hover:opacity-75"
+                className="rea-press cursor-pointer hover:opacity-75"
               >
                 <X className="h-3 w-3" />
               </button>
             </div>
           )}
 
-          <div className="flex items-end gap-2">
+          <div className="rea-surface-card flex items-end gap-2 rounded-2xl border border-outline-variant bg-surface p-1.5 transition-colors focus-within:border-primary/60">
             <input
               ref={fileInputRef}
               type="file"
@@ -1902,12 +2063,13 @@ export function AiScreen({
               onClick={() => fileInputRef.current?.click()}
               aria-label="Attach code file"
               title="Attach code file"
-              className="h-10 w-10 rounded-xl border border-outline-variant bg-surface flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-container shrink-0"
+              className="rea-press h-10 w-10 rounded-xl bg-surface-container/60 hover:bg-surface-container flex items-center justify-center text-ink-secondary hover:text-ink-primary shrink-0 cursor-pointer transition-colors"
             >
               <Paperclip className="h-4.5 w-4.5" />
             </button>
 
             <textarea
+              ref={composerRef}
               rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -1919,25 +2081,27 @@ export function AiScreen({
               }}
               placeholder="Ask REA AI to inspect or edit…"
               aria-label="Message REA AI Agent"
-              className="flex-1 min-w-0 min-h-[40px] max-h-32 resize-none rounded-xl border border-outline-variant bg-surface px-3 py-2 text-[13px] sm:text-sm leading-snug text-ink-primary placeholder:text-ink-secondary whitespace-nowrap overflow-hidden text-ellipsis focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              className="flex-1 min-w-0 min-h-[40px] max-h-36 resize-none overflow-y-auto bg-transparent px-2 py-2 text-[13px] sm:text-sm leading-snug text-ink-primary placeholder:text-ink-secondary focus:outline-none focus-visible:outline-none"
             />
 
             {isRunning ? (
               <button
+                key="stop"
                 type="button"
                 onClick={handleStop}
                 aria-label="Stop generation"
-                className="h-10 w-10 rounded-xl bg-error text-on-error flex items-center justify-center shrink-0 hover:opacity-90"
+                className="rea-pop rea-btn h-10 w-10 rounded-xl bg-error text-on-error flex items-center justify-center shrink-0 cursor-pointer hover:opacity-90"
               >
                 <Square className="h-4 w-4 fill-current" />
               </button>
             ) : (
               <button
+                key="send"
                 type="button"
                 onClick={() => void sendMessage()}
                 disabled={!input.trim()}
                 aria-label="Send message"
-                className="h-10 w-10 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0 hover:opacity-90 disabled:opacity-40 transition-opacity"
+                className="rea-pop rea-btn rea-btn-primary h-10 w-10 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0 cursor-pointer hover:opacity-95 disabled:opacity-35 disabled:cursor-not-allowed"
               >
                 <Send className="h-4 w-4" />
               </button>
@@ -1949,16 +2113,17 @@ export function AiScreen({
       )}
 
       {/* Saved AI Chats History Drawer */}
-      {historyOpen && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/60"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Saved AI chat history"
-          onClick={() => setHistoryOpen(false)}
-        >
+      {historyOpen && (() => {
+        const drawer = (
           <div
-            className="w-full max-w-sm h-full bg-surface border-l border-outline-variant flex flex-col shadow-2xl"
+            className="rea-backdrop fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Saved AI chat history"
+            onClick={() => setHistoryOpen(false)}
+          >
+          <div
+            className="rea-drawer-enter rea-surface-overlay w-full max-w-sm h-full bg-surface border-l border-outline-variant flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="shrink-0 px-4 py-3 border-b border-outline-variant flex items-center justify-between gap-2">
@@ -2162,20 +2327,23 @@ export function AiScreen({
               </div>
             )}
           </div>
-        </div>
-      )}
+          </div>
+        );
+        return typeof document !== 'undefined' ? createPortal(drawer, document.body) : drawer;
+      })()}
 
       {/* Separate Team AI Run History Drawer */}
-      {teamHistoryOpen && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/60"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Team AI run history"
-          onClick={() => setTeamHistoryOpen(false)}
-        >
+      {teamHistoryOpen && (() => {
+        const drawer = (
           <div
-            className="w-full max-w-sm h-full bg-surface border-l border-outline-variant flex flex-col shadow-2xl"
+            className="rea-backdrop fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Team AI run history"
+            onClick={() => setTeamHistoryOpen(false)}
+          >
+          <div
+            className="rea-drawer-enter rea-surface-overlay w-full max-w-sm h-full bg-surface border-l border-outline-variant flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="shrink-0 px-4 py-3 border-b border-outline-variant flex items-center justify-between gap-2">
@@ -2368,8 +2536,10 @@ export function AiScreen({
               </div>
             )}
           </div>
-        </div>
-      )}
+          </div>
+        );
+        return typeof document !== 'undefined' ? createPortal(drawer, document.body) : drawer;
+      })()}
     </div>
   );
 }

@@ -325,17 +325,17 @@ export function LocalExecutionScreen({ projectId }: { projectId?: string }) {
         }
       />
 
-      <div className="w-full max-w-6xl mx-auto px-4 py-5 flex flex-col gap-4">
+      <div className="rea-enter w-full max-w-6xl mx-auto px-4 py-5 flex flex-col gap-4 pb-20">
         <div
           role="note"
-          className="rounded-xl border border-outline-variant bg-surface-low px-4 py-3 text-xs text-ink-secondary flex flex-wrap items-center justify-between gap-2"
+          className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low px-4 py-3 text-xs text-ink-secondary flex flex-wrap items-center justify-between gap-2"
         >
           <span>
             {bridgeAvailable
               ? 'Running on Android native host. Privileged actions stay allowlisted and require explicit confirmation.'
               : 'Running in a browser sandbox. Shizuku, MediaProjection, Accessibility, and live device telemetry cannot execute here and are reported honestly as unavailable.'}
           </span>
-          <span className="font-mono-code text-ink-primary whitespace-nowrap">
+          <span className="font-mono-code text-ink-primary whitespace-nowrap tabular-nums">
             Effective mode: {effectiveMode} · Tier: {modeTier}
           </span>
         </div>

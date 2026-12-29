@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Brain,
@@ -220,16 +221,16 @@ export function AgentLiveInspectorDrawer({
             ? 'caution'
             : 'neutral';
 
-  return (
+  const drawer = (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-stretch sm:justify-end bg-black/50 backdrop-blur-[1px]"
+      className="rea-backdrop fixed inset-0 z-50 flex items-end sm:items-stretch sm:justify-end bg-black/55 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
       aria-label={`${selectedCard.displayName} live activity inspector`}
       onClick={onClose}
     >
       <div
-        className="w-full h-[90dvh] sm:h-full sm:max-w-[680px] rounded-t-2xl sm:rounded-none sm:border-l border-t sm:border-t-0 border-outline-variant bg-surface flex flex-col shadow-2xl overflow-hidden"
+        className="rea-sheet-enter sm:rea-drawer-enter rea-surface-overlay w-full h-[90dvh] sm:h-full sm:max-w-[680px] rounded-t-3xl sm:rounded-none sm:border-l border-t sm:border-t-0 border-outline-variant bg-surface flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -261,7 +262,7 @@ export function AgentLiveInspectorDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close live inspector"
-            className="rounded-lg border border-outline-variant bg-surface p-1.5 text-ink-secondary hover:text-ink-primary shrink-0"
+            className="rea-press rounded-xl border border-outline-variant bg-surface p-1.5 text-ink-secondary hover:text-ink-primary hover:bg-surface-container cursor-pointer shrink-0 transition-colors"
           >
             <X className="h-4 w-4" />
           </button>
@@ -280,10 +281,10 @@ export function AgentLiveInspectorDrawer({
                 key={id}
                 type="button"
                 onClick={() => onSelectAgent(id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors shrink-0 ${
+                className={`rea-press inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors shrink-0 ${
                   active
                     ? 'border-primary bg-primary text-on-primary'
-                    : 'border-outline-variant bg-surface text-ink-secondary hover:text-ink-primary hover:border-primary/40'
+                    : 'border-outline-variant bg-surface text-ink-secondary hover:text-ink-primary hover:border-primary/45'
                 }`}
               >
                 {card?.status === 'running' && (
@@ -310,7 +311,7 @@ export function AgentLiveInspectorDrawer({
                   key={opt.id}
                   type="button"
                   onClick={() => setFilter(opt.id)}
-                  className={`rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  className={`rea-press rounded-lg px-2.5 py-1 text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
                     selected
                       ? 'bg-primary-container text-primary font-semibold'
                       : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-low'
@@ -351,7 +352,7 @@ export function AgentLiveInspectorDrawer({
                 type="button"
                 onClick={() => onRetryTask(task.taskId)}
                 disabled={busyAction !== null}
-                className="inline-flex items-center gap-1 rounded-lg border border-primary/45 bg-surface px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-primary-container/40 shrink-0 disabled:opacity-50"
+                className="rea-btn inline-flex items-center gap-1 rounded-xl border border-primary/45 bg-surface px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-primary-container/40 shrink-0 cursor-pointer disabled:opacity-50"
               >
                 <RotateCcw className="h-3 w-3" /> Retry
               </button>
@@ -483,7 +484,7 @@ export function AgentLiveInspectorDrawer({
             <button
               type="button"
               onClick={jumpToBottom}
-              className="inline-flex items-center gap-1 rounded-lg bg-primary text-on-primary px-3 py-1 text-[11px] font-semibold hover:opacity-90"
+              className="rea-pop rea-btn rea-btn-primary inline-flex items-center gap-1 rounded-full bg-primary text-on-primary px-3.5 py-1 text-[11px] font-semibold cursor-pointer hover:opacity-95"
             >
               <ChevronDown className="h-3.5 w-3.5" />
               Jump to latest
@@ -493,4 +494,7 @@ export function AgentLiveInspectorDrawer({
       </div>
     </div>
   );
+
+  if (typeof document === 'undefined') return drawer;
+  return createPortal(drawer, document.body);
 }

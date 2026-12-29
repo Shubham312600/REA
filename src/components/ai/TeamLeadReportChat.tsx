@@ -18,6 +18,12 @@ import {
 } from 'lucide-react';
 import { SafeMarkdownView } from '../SafeMarkdownView';
 import {
+  computeWordRevealStep,
+  getWordRevealDelayMs,
+  shouldAnimateMessageReveal,
+  splitRevealTokens,
+} from '../../features/ai/wordReveal';
+import {
   buildLeadFollowUpContext,
   buildLeadRunReport,
   buildLeadStarterPrompts,
@@ -166,11 +172,85 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
   const [activeStatusText, setActiveStatusText] = useState('');
   const [activeTools, setActiveTools] = useState<AiToolCallTrace[]>([]);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [revealState, setRevealState] = useState<{
+    messageId: string;
+    tokens: string[];
+    revealedCount: number;
+  } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const priorStepsRef = useRef<unknown[]>([]);
   const loadedRunIdRef = useRef<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const revealedIdsRef = useRef<Set<string>>(new Set());
+  const revealTimerRef = useRef<number | null>(null);
+
+  const clearRevealTimer = () => {
+    if (revealTimerRef.current !== null) {
+      window.clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+  };
+
+  const finishRevealImmediately = (messageId?: string) => {
+    clearRevealTimer();
+    setRevealState((prev) => {
+      if (!prev) return null;
+      if (messageId && prev.messageId !== messageId) return prev;
+      revealedIdsRef.current.add(prev.messageId);
+      return null;
+    });
+  };
+
+  const triggerWordReveal = (messageId: string, fullText: string) => {
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (
+      !shouldAnimateMessageReveal({
+        messageId,
+        role: 'assistant',
+        text: fullText,
+        activeRevealId: revealState?.messageId ?? null,
+        completedIds: revealedIdsRef.current,
+        prefersReducedMotion,
+      })
+    ) {
+      revealedIdsRef.current.add(messageId);
+      return;
+    }
+    const tokens = splitRevealTokens(fullText);
+    if (tokens.length <= 1) {
+      revealedIdsRef.current.add(messageId);
+      return;
+    }
+    clearRevealTimer();
+    setRevealState({ messageId, tokens, revealedCount: 1 });
+  };
+
+  useEffect(() => {
+    if (!revealState) return;
+    if (revealState.revealedCount >= revealState.tokens.length) {
+      revealedIdsRef.current.add(revealState.messageId);
+      setRevealState(null);
+      return;
+    }
+    const delay = getWordRevealDelayMs(revealState.tokens.length);
+    revealTimerRef.current = window.setTimeout(() => {
+      setRevealState((prev) => {
+        if (!prev) return null;
+        const step = computeWordRevealStep(prev.tokens.length, prev.revealedCount, 1);
+        const nextCount = Math.min(prev.tokens.length, prev.revealedCount + step);
+        if (nextCount >= prev.tokens.length) {
+          revealedIdsRef.current.add(prev.messageId);
+          return null;
+        }
+        return { ...prev, revealedCount: nextCount };
+      });
+    }, delay);
+    return () => clearRevealTimer();
+  }, [revealState]);
 
   // Load saved follow-up Q&A messages whenever the active run changes
   useEffect(() => {
@@ -178,12 +258,15 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
     if (loadedRunIdRef.current === runId) return;
     loadedRunIdRef.current = runId;
     abortRef.current?.abort();
+    clearRevealTimer();
+    setRevealState(null);
     setSending(false);
     setChatError(null);
     setActiveTools([]);
     const saved = loadStoredLeadChats()[runId];
     const initialMessages = saved?.messages ?? [];
     const initialSteps = saved?.priorSteps ?? [];
+    revealedIdsRef.current = new Set(initialMessages.map((m) => m.id));
     setMessages(initialMessages);
     setPriorSteps(initialSteps);
     priorStepsRef.current = initialSteps;
@@ -201,6 +284,7 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      clearRevealTimer();
     };
   }, []);
 
@@ -221,6 +305,9 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
 
   const handleResetChat = () => {
     abortRef.current?.abort();
+    clearRevealTimer();
+    setRevealState(null);
+    revealedIdsRef.current = new Set();
     setSending(false);
     setMessages([]);
     setPriorSteps([]);
@@ -299,15 +386,18 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
         priorStepsRef.current = result.nextSteps;
         setPriorSteps(result.nextSteps);
       } else {
+        const assistantId = `lead_a_${Date.now()}`;
+        const replyText =
+          result.finalText ||
+          'I reviewed the team report above — ask a specific question about any agent or finding.';
         const assistantMsg: LeadChatMessage = {
-          id: `lead_a_${Date.now()}`,
+          id: assistantId,
           role: 'assistant',
-          text:
-            result.finalText ||
-            'I reviewed the team report above — ask a specific question about any agent or finding.',
+          text: replyText,
           toolCalls: result.toolCalls.length > 0 ? result.toolCalls : undefined,
           timestampEpochMs: Date.now(),
         };
+        triggerWordReveal(assistantId, replyText);
         const updated = [...nextWithUser, assistantMsg];
         setMessages(updated);
         priorStepsRef.current = result.nextSteps;
@@ -345,19 +435,19 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
   return (
     <section
       aria-label="Lead AI final report and follow-up chat"
-      className="rounded-xl border border-primary/35 bg-surface-low overflow-hidden flex flex-col"
+      className="rea-surface-card rounded-2xl border border-primary/35 bg-surface-low overflow-hidden flex flex-col"
     >
       {/* Header */}
-      <div className="px-3 py-2.5 border-b border-outline-variant bg-surface flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="h-7 w-7 rounded-lg bg-primary-container text-on-primary-container flex items-center justify-center shrink-0">
+      <div className="px-3.5 py-3 border-b border-outline-variant bg-surface flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="rea-hero-surface h-8 w-8 rounded-xl border border-primary/25 text-primary flex items-center justify-center shrink-0">
             <Bot className="h-4 w-4" />
           </div>
           <div className="min-w-0">
             <div className="font-display text-xs font-bold text-ink-primary truncate">
               Lead AI Detailed Report &amp; Chat
             </div>
-            <div className="text-[10px] font-mono-code text-ink-secondary truncate tabular-nums">
+            <div className="text-[10.5px] font-mono-code text-ink-secondary truncate tabular-nums">
               {report.completedTasks}/{report.totalTasks} tasks · {report.formattedTotalActive} active ·{' '}
               {report.totalEvidenceCount} evidence
             </div>
@@ -375,7 +465,7 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
             type="button"
             onClick={() => void handleCopyReport()}
             aria-label="Copy Lead AI report"
-            className="inline-flex items-center gap-1 rounded-lg border border-outline-variant bg-surface-low px-2 py-1 text-[10px] font-medium text-ink-secondary hover:text-ink-primary"
+            className="rea-press inline-flex items-center gap-1 rounded-xl border border-outline-variant bg-surface-low px-2.5 py-1 text-[10.5px] font-medium text-ink-secondary hover:text-ink-primary hover:border-primary/45 cursor-pointer transition-colors"
           >
             {copied ? <Check className="h-3 w-3 text-ready" /> : <Copy className="h-3 w-3" />}
             {copied ? 'Copied' : 'Copy'}
@@ -394,7 +484,7 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
             </span>
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="rea-stagger flex flex-col gap-1.5">
             {report.agents.map((agent) => {
               const isOpen = Boolean(expandedAgents[agent.agentId]);
               const hasDetails =
@@ -404,13 +494,13 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
               return (
                 <div
                   key={agent.agentId}
-                  className="rounded-lg border border-outline-variant bg-surface overflow-hidden"
+                  className="rounded-xl border border-outline-variant bg-surface overflow-hidden"
                 >
                   <button
                     type="button"
                     disabled={!hasDetails}
                     onClick={() => hasDetails && toggleAgent(agent.agentId)}
-                    className={`w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left ${
+                    className={`rea-press w-full px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors ${
                       hasDetails ? 'hover:bg-surface-low/80 cursor-pointer' : 'cursor-default'
                     }`}
                   >
@@ -578,46 +668,64 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
 
           {messages.length > 0 && (
             <div className="flex flex-col gap-2 max-h-[420px] overflow-y-auto pr-0.5">
-              {messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`flex flex-col gap-1 ${
-                    msg.role === 'user' ? 'items-end' : 'items-start'
-                  }`}
-                >
-                  {msg.role === 'user' ? (
-                    <div className="max-w-[88%] rounded-xl bg-primary-container text-on-primary-container px-3 py-2 text-xs break-words">
-                      {msg.text}
-                    </div>
-                  ) : msg.role === 'error' ? (
-                    <div className="w-full rounded-xl border border-error/45 bg-error-container/50 px-3 py-2 text-xs text-ink-primary flex items-start gap-2">
-                      <XCircle className="h-4 w-4 text-error shrink-0 mt-0.5" />
-                      <span className="break-words">{msg.text}</span>
-                    </div>
-                  ) : (
-                    <div className="w-full rounded-xl border border-outline-variant bg-surface-low px-3 py-2 text-xs text-ink-primary flex flex-col gap-1.5">
-                      <div className="flex items-center gap-1.5 text-[10px] font-semibold text-primary">
-                        <Bot className="h-3 w-3" />
-                        Lead AI
+              {messages.map((msg) => {
+                const isRevealing = revealState?.messageId === msg.id;
+                const visibleText = isRevealing
+                  ? revealState.tokens.slice(0, revealState.revealedCount).join('')
+                  : msg.text;
+                return (
+                  <div
+                    key={msg.id}
+                    className={`rea-bubble-enter flex flex-col gap-1 ${
+                      msg.role === 'user' ? 'items-end' : 'items-start'
+                    }`}
+                  >
+                    {msg.role === 'user' ? (
+                      <div className="max-w-[88%] rounded-xl bg-primary-container text-on-primary-container px-3 py-2 text-xs break-words">
+                        {msg.text}
                       </div>
-                      {msg.toolCalls && msg.toolCalls.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {msg.toolCalls.map((tc) => (
-                            <span
-                              key={tc.id}
-                              className="inline-flex items-center gap-1 rounded border border-outline-variant bg-surface px-1.5 py-0.5 text-[10px] font-mono-code text-ink-secondary"
+                    ) : msg.role === 'error' ? (
+                      <div className="w-full rounded-xl border border-error/45 bg-error-container/50 px-3 py-2 text-xs text-ink-primary flex items-start gap-2">
+                        <XCircle className="h-4 w-4 text-error shrink-0 mt-0.5" />
+                        <span className="break-words">{msg.text}</span>
+                      </div>
+                    ) : (
+                      <div className="w-full rounded-xl border border-outline-variant bg-surface-low px-3 py-2 text-xs text-ink-primary flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-[10px] font-semibold text-primary">
+                            <Bot className="h-3 w-3" />
+                            Lead AI
+                          </div>
+                          {isRevealing && (
+                            <button
+                              type="button"
+                              onClick={() => finishRevealImmediately(msg.id)}
+                              aria-label="Show full Lead AI reply immediately"
+                              className="rea-press rounded-md border border-outline-variant bg-surface px-1.5 py-0.5 text-[10px] font-semibold text-ink-primary hover:border-primary/45 cursor-pointer"
                             >
-                              <Wrench className="h-2.5 w-2.5" />
-                              {tc.name}
-                            </span>
-                          ))}
+                              Skip
+                            </button>
+                          )}
                         </div>
-                      )}
-                      <SafeMarkdownView content={msg.text} />
-                    </div>
-                  )}
-                </div>
-              ))}
+                        {msg.toolCalls && msg.toolCalls.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {msg.toolCalls.map((tc) => (
+                              <span
+                                key={tc.id}
+                                className="inline-flex items-center gap-1 rounded border border-outline-variant bg-surface px-1.5 py-0.5 text-[10px] font-mono-code text-ink-secondary"
+                              >
+                                <Wrench className="h-2.5 w-2.5" />
+                                {tc.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <SafeMarkdownView content={visibleText} streaming={isRevealing} />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               {sending && (
                 <div className="rounded-xl border border-outline-variant bg-surface-low px-3 py-2 text-xs text-ink-secondary flex flex-col gap-1">
                   <div className="flex items-center gap-2">
@@ -666,7 +774,7 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
                 type="button"
                 onClick={handleStop}
                 aria-label="Stop Lead AI response"
-                className="h-9 w-9 rounded-lg bg-error text-on-primary flex items-center justify-center shrink-0 hover:opacity-90"
+                className="rea-pop rea-btn h-9 w-9 rounded-xl bg-error text-on-primary flex items-center justify-center shrink-0 cursor-pointer hover:opacity-90"
               >
                 <Square className="h-3.5 w-3.5 fill-current" />
               </button>
@@ -676,7 +784,7 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
                 onClick={() => void handleSend()}
                 disabled={!draft.trim()}
                 aria-label="Send question to Lead AI"
-                className="h-9 w-9 rounded-lg bg-primary text-on-primary flex items-center justify-center shrink-0 hover:opacity-90 disabled:opacity-45"
+                className="rea-pop rea-btn rea-btn-primary h-9 w-9 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0 cursor-pointer hover:opacity-95 disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Send className="h-4 w-4" />
               </button>

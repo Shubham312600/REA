@@ -265,7 +265,7 @@ export function LiveUpdateScreen({
             <button
               type="button"
               onClick={() => navigate({ name: 'editor', projectId })}
-              className="h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5"
+              className="rea-btn h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5 cursor-pointer"
             >
               <Code2 className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Code Editor</span>
@@ -273,7 +273,7 @@ export function LiveUpdateScreen({
             <button
               type="button"
               onClick={() => navigate({ name: 'preview', projectId })}
-              className="h-9 px-2.5 rounded-lg bg-primary-container text-xs font-semibold text-on-primary-container hover:opacity-90 flex items-center gap-1.5"
+              className="rea-btn h-9 px-2.5 rounded-lg bg-primary-container text-xs font-semibold text-on-primary-container hover:opacity-90 flex items-center gap-1.5 cursor-pointer"
             >
               <Eye className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Reconstructed Preview</span>
@@ -282,7 +282,7 @@ export function LiveUpdateScreen({
         }
       />
 
-      <div className="w-full max-w-6xl mx-auto px-4 py-4 pb-20 flex flex-col gap-4">
+      <div className="rea-enter w-full max-w-6xl mx-auto px-4 py-4 pb-20 flex flex-col gap-4">
         {/* Truthfulness Banner */}
         <div className="rounded-xl border border-caution/40 bg-caution-container/80 p-3.5 flex items-start gap-2.5">
           <ShieldAlert className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
@@ -312,16 +312,16 @@ export function LiveUpdateScreen({
         ) : (
           <>
             {/* Target Strategy Selector */}
-            <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+            <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <SectionHeader title="Select Active Target" icon={<Smartphone className="h-4.5 w-4.5" />} />
                 {syncState && (
-                  <span className="text-[11px] font-mono-code text-ink-secondary">
+                  <span className="text-[11px] font-mono-code text-ink-secondary tabular-nums">
                     Preview cache: Rev #{syncState.workingRevision} ({syncState.previewCacheKey.split('::').pop()?.slice(0, 20) ?? 'synced'})
                   </span>
                 )}
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <div className="rea-stagger grid grid-cols-1 md:grid-cols-3 gap-2.5">
                 {(
                   [
                     {
@@ -353,9 +353,9 @@ export function LiveUpdateScreen({
                       key={opt.id}
                       type="button"
                       onClick={() => setTargetType(opt.id)}
-                      className={`text-left rounded-xl border p-3 flex flex-col gap-1.5 transition-colors ${
+                      className={`rea-press text-left rounded-xl border p-3 flex flex-col gap-1.5 transition-colors cursor-pointer ${
                         selected
-                          ? 'border-primary bg-primary-container/25'
+                          ? 'border-primary bg-primary-container/25 rea-surface-card'
                           : 'border-outline-variant bg-surface hover:bg-surface-container'
                       }`}
                     >
@@ -371,7 +371,7 @@ export function LiveUpdateScreen({
             </div>
 
             {/* Update Plan Summary Card */}
-            <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+            <div key={targetType} className="rea-enter rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="font-display text-base font-semibold text-ink-primary">Update Decision Plan</h2>
@@ -394,7 +394,7 @@ export function LiveUpdateScreen({
                     <button
                       type="button"
                       onClick={() => navigate({ name: 'editor', projectId })}
-                      className="h-10 px-4 rounded-xl bg-primary text-on-primary text-xs font-semibold"
+                      className="rea-btn rea-btn-primary h-10 px-4 rounded-xl bg-primary text-on-primary text-xs font-semibold cursor-pointer"
                     >
                       Open Code Editor
                     </button>
@@ -402,12 +402,12 @@ export function LiveUpdateScreen({
                 />
               ) : (
                 <>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
-                    <div className="rounded-lg border border-outline-variant bg-surface p-2.5">
+                  <div className="rea-stagger grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+                    <div className="rounded-xl border border-outline-variant bg-surface p-2.5">
                       <div className="text-[10px] uppercase tracking-wider text-ink-secondary">Expected Interruption</div>
                       <div className="mt-1 font-medium text-ink-primary">{plan.expectedInterruption}</div>
                     </div>
-                    <div className="rounded-lg border border-outline-variant bg-surface p-2.5">
+                    <div className="rounded-xl border border-outline-variant bg-surface p-2.5">
                       <div className="text-[10px] uppercase tracking-wider text-ink-secondary">Rollback Support</div>
                       <div className="mt-1 flex items-center gap-1.5 font-medium text-ink-primary">
                         <RotateCcw className="h-3.5 w-3.5 text-info" />
@@ -417,7 +417,7 @@ export function LiveUpdateScreen({
                         <div className="mt-1 text-[10px] text-caution">{plan.rollbackWarning}</div>
                       )}
                     </div>
-                    <div className="rounded-lg border border-outline-variant bg-surface p-2.5">
+                    <div className="rounded-xl border border-outline-variant bg-surface p-2.5">
                       <div className="text-[10px] uppercase tracking-wider text-ink-secondary">Validation &amp; Impact</div>
                       <div className="mt-1 flex items-center gap-1.5 font-medium text-ink-primary">
                         {plan.validationPassed ? (
@@ -427,14 +427,14 @@ export function LiveUpdateScreen({
                         )}
                         {plan.validationPassed ? 'All revisions valid' : 'Validation errors detected'}
                       </div>
-                      <div className="mt-0.5 text-[10px] text-ink-secondary font-mono-code">
+                      <div className="mt-0.5 text-[10px] text-ink-secondary font-mono-code tabular-nums">
                         {plan.affectedResourceIds.length} resource ref(s) • {plan.affectedSymbolIds.length} symbol ref(s)
                       </div>
                     </div>
                   </div>
 
                   {/* Changed Artifacts Table */}
-                  <div className="overflow-x-auto rounded-lg border border-outline-variant">
+                  <div className="shrink-0 overflow-x-auto rounded-lg border border-outline-variant">
                     <table className="w-full min-w-[540px] text-left text-xs border-collapse">
                       <thead className="bg-surface-container text-[10px] uppercase tracking-wider text-ink-secondary">
                         <tr>
@@ -494,7 +494,7 @@ export function LiveUpdateScreen({
                       <button
                         type="button"
                         onClick={() => setPart14ModalOpen(true)}
-                        className="h-10 px-4 rounded-xl border border-info/50 bg-info-container text-info text-xs font-semibold flex items-center gap-1.5 hover:opacity-90"
+                        className="rea-btn h-10 px-4 rounded-xl border border-info/50 bg-info-container text-info text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
                       >
                         <Wrench className="h-4 w-4" /> Prepare rebuild
                       </button>
@@ -504,7 +504,7 @@ export function LiveUpdateScreen({
                         type="button"
                         disabled={executing}
                         onClick={() => (plan.requiresConfirmation ? setConfirmOpen(true) : executePlan())}
-                        className="h-10 px-4 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50"
+                        className="rea-btn rea-btn-primary h-10 px-4 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center gap-1.5 hover:opacity-95 disabled:opacity-50 cursor-pointer"
                       >
                         <RefreshCw className={`h-4 w-4 ${executing ? 'animate-spin' : ''}`} />
                         {executing ? 'Applying…' : plan.actionLabel}
@@ -516,7 +516,7 @@ export function LiveUpdateScreen({
             </div>
 
             {/* Isolated Host Rebuild Service Probe (in-memory only; fail-closed) */}
-            <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+            <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
               <SectionHeader title="Isolated Host Rebuild Service" icon={<Wrench className="h-4.5 w-4.5" />} />
               <p className="text-xs text-ink-secondary">
                 Connect an optional self-hosted Linux/Docker worker running <span className="font-mono-code">server/rebuild/hostServer.ts</span> for full APK rebuild, alignment, and signing. Requires HTTPS (or HTTP loopback only). Tokens stay in memory and are never saved.
@@ -541,7 +541,7 @@ export function LiveUpdateScreen({
                   type="button"
                   disabled={hostChecking || !hostEndpointUrl.trim()}
                   onClick={handleProbeHostRebuild}
-                  className="h-9 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40 shrink-0"
+                  className="rea-btn rea-btn-primary h-9 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40 shrink-0 cursor-pointer"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${hostChecking ? 'animate-spin' : ''}`} />
                   {hostChecking ? 'Checking…' : 'Check Health'}
@@ -570,9 +570,9 @@ export function LiveUpdateScreen({
             </div>
 
             {/* Compatibility Matrix */}
-            <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+            <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
               <SectionHeader title="Provider Compatibility Matrix" icon={<Layers className="h-4.5 w-4.5" />} />
-              <div className="overflow-x-auto rounded-lg border border-outline-variant">
+              <div className="shrink-0 overflow-x-auto rounded-lg border border-outline-variant">
                 <table className="w-full min-w-[680px] text-left text-xs border-collapse">
                   <thead className="bg-surface-container text-[10px] uppercase tracking-wider text-ink-secondary">
                     <tr>
@@ -599,7 +599,7 @@ export function LiveUpdateScreen({
             </div>
 
             {/* Transaction History */}
-            <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+            <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
               <SectionHeader title={`Update Transaction Log (${transactions.length})`} icon={<History className="h-4.5 w-4.5" />} />
               {transactions.length === 0 ? (
                 <div className="text-xs text-ink-secondary py-2">

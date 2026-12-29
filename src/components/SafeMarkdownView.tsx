@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { ensureClosedMarkdownFences } from '../features/ai/wordReveal';
 
 interface Block {
   kind: 'code' | 'heading' | 'list' | 'paragraph';
@@ -118,7 +119,15 @@ function renderInline(text: string): React.ReactNode[] {
   return nodes;
 }
 
-function CodeBlock({ lang, text }: { lang: string; text: string }) {
+function CodeBlock({
+  lang,
+  text,
+  showCaret = false,
+}: {
+  lang: string;
+  text: string;
+  showCaret?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
 
   const onCopy = () => {
@@ -128,7 +137,7 @@ function CodeBlock({ lang, text }: { lang: string; text: string }) {
   };
 
   return (
-    <div className="rounded-xl border border-outline-variant bg-canvas overflow-hidden my-1.5">
+    <div className="rea-surface-card rounded-xl border border-outline-variant bg-canvas overflow-hidden my-1.5">
       <div className="flex items-center justify-between px-3 py-1.5 bg-surface-high/60 border-b border-outline-variant/60">
         <span className="font-mono-code text-[10px] uppercase tracking-wider text-ink-secondary">
           {lang}
@@ -137,27 +146,48 @@ function CodeBlock({ lang, text }: { lang: string; text: string }) {
           type="button"
           onClick={onCopy}
           aria-label="Copy code block"
-          className="inline-flex items-center gap-1 text-[10px] font-medium text-ink-secondary hover:text-ink-primary transition-colors"
+          className="rea-press inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-container cursor-pointer transition-colors"
         >
           {copied ? <Check className="h-3 w-3 text-ready" /> : <Copy className="h-3 w-3" />}
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
       <pre className="p-3 overflow-x-auto text-xs leading-relaxed font-mono-code text-ink-primary m-0">
-        <code>{text}</code>
+        <code>
+          {text}
+          {showCaret && <span className="rea-caret" aria-hidden="true" />}
+        </code>
       </pre>
     </div>
   );
 }
 
-export function SafeMarkdownView({ content }: { content: string }) {
-  const blocks = parseBlocks(content);
+export function SafeMarkdownView({
+  content,
+  streaming = false,
+}: {
+  content: string;
+  streaming?: boolean;
+}) {
+  const prepared = streaming ? ensureClosedMarkdownFences(content) : content;
+  const blocks = parseBlocks(prepared);
 
   return (
     <div className="flex flex-col gap-2 text-sm leading-relaxed text-ink-primary break-words">
+      {blocks.length === 0 && streaming && (
+        <span className="rea-caret" aria-hidden="true" />
+      )}
       {blocks.map((block, idx) => {
+        const isLast = streaming && idx === blocks.length - 1;
         if (block.kind === 'code') {
-          return <CodeBlock key={idx} lang={block.lang ?? 'text'} text={block.text ?? ''} />;
+          return (
+            <CodeBlock
+              key={idx}
+              lang={block.lang ?? 'text'}
+              text={block.text ?? ''}
+              showCaret={isLast}
+            />
+          );
         }
         if (block.kind === 'heading') {
           const cls =
@@ -169,15 +199,20 @@ export function SafeMarkdownView({ content }: { content: string }) {
           return (
             <div key={idx} className={cls}>
               {renderInline(block.text ?? '')}
+              {isLast && <span className="rea-caret" aria-hidden="true" />}
             </div>
           );
         }
         if (block.kind === 'list') {
+          const items = block.items ?? [];
           return (
             <ul key={idx} className="list-disc pl-5 flex flex-col gap-1 my-0.5">
-              {(block.items ?? []).map((item, li) => (
+              {items.map((item, li) => (
                 <li key={li} className="text-sm text-ink-primary">
                   {renderInline(item)}
+                  {isLast && li === items.length - 1 && (
+                    <span className="rea-caret" aria-hidden="true" />
+                  )}
                 </li>
               ))}
             </ul>
@@ -186,6 +221,7 @@ export function SafeMarkdownView({ content }: { content: string }) {
         return (
           <p key={idx} className="whitespace-pre-wrap text-sm text-ink-primary m-0">
             {renderInline(block.text ?? '')}
+            {isLast && <span className="rea-caret" aria-hidden="true" />}
           </p>
         );
       })}

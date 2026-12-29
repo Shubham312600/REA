@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Download,
   ExternalLink,
@@ -60,6 +61,15 @@ export function InstalledAppsScreen() {
   useEffect(() => {
     void loadApps();
   }, [loadApps]);
+
+  useEffect(() => {
+    if (!uninstallTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setUninstallTarget(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [uninstallTarget]);
 
   const filteredApps = useMemo(
     () => filterInstalledApps(apps, searchQuery, kindFilter),
@@ -124,7 +134,7 @@ export function InstalledAppsScreen() {
               <button
                 type="button"
                 onClick={handleExport}
-                className="h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1 hover:bg-surface-container"
+                className="rea-press h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1 hover:bg-surface-container cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5 text-primary" /> Export
               </button>
@@ -133,7 +143,7 @@ export function InstalledAppsScreen() {
               type="button"
               onClick={() => void loadApps()}
               aria-label="Refresh installed apps"
-              className="h-9 w-9 rounded-lg border border-outline-variant bg-surface-low text-ink-primary flex items-center justify-center hover:bg-surface-container"
+              className="rea-press h-9 w-9 rounded-lg border border-outline-variant bg-surface-low text-ink-primary flex items-center justify-center hover:bg-surface-container cursor-pointer"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
@@ -141,8 +151,8 @@ export function InstalledAppsScreen() {
         }
       />
 
-      <div className="w-full max-w-[960px] mx-auto px-4 py-4 flex flex-col gap-3 pb-10">
-        <div className="rounded-xl border border-info/40 bg-info-container/25 p-3 text-xs text-ink-primary flex items-start gap-2.5">
+      <div className="rea-enter w-full max-w-[960px] mx-auto px-4 py-4 flex flex-col gap-3 pb-10">
+        <div className="rea-surface-card rounded-xl border border-info/40 bg-info-container/25 p-3 text-xs text-ink-primary flex items-start gap-2.5">
           <Info className="h-4 w-4 text-info shrink-0 mt-0.5" />
           <div className="flex flex-col gap-1">
             <span className="font-semibold text-info">Filtered Visibility &amp; Privacy Notice</span>
@@ -194,14 +204,14 @@ export function InstalledAppsScreen() {
                 body="Adjust the search query or filter chips, or refresh if an app was installed or removed."
               />
             ) : (
-              <div className="flex flex-col gap-2.5">
+              <div className="rea-stagger flex flex-col gap-2.5">
                 {filteredApps.map((app) => {
                   const link = linkInstalledAppToProjects(app, projects);
                   const isBusy = busyPkg === app.packageName;
                   return (
                     <div
                       key={app.packageName}
-                      className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2.5"
+                      className="rea-surface-card rea-card-hover rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2.5"
                     >
                       <div className="flex items-start justify-between gap-3 flex-wrap">
                         <div className="min-w-0 flex-1">
@@ -223,7 +233,7 @@ export function InstalledAppsScreen() {
                           <div className="text-[11px] font-mono-code text-ink-secondary break-all mt-0.5">
                             {app.packageName}
                           </div>
-                          <div className="text-[11px] text-ink-secondary mt-1">
+                          <div className="text-[11px] text-ink-secondary tabular-nums mt-1">
                             Version {app.versionName} (code {app.versionCode}) • targetSdk {app.targetSdk}
                             {app.installerSource ? ` • installer: ${app.installerSource}` : ''}
                           </div>
@@ -238,7 +248,7 @@ export function InstalledAppsScreen() {
                               selectProject(link.projectId!);
                               navigate({ name: 'project_detail', projectId: link.projectId! });
                             }}
-                            className="h-8 px-2.5 rounded-lg bg-primary-container text-on-primary-container text-xs font-medium flex items-center gap-1 hover:opacity-90"
+                            className="rea-press h-8 px-2.5 rounded-lg bg-primary-container text-on-primary-container text-xs font-medium flex items-center gap-1 hover:opacity-90 cursor-pointer"
                           >
                             <FolderOpen className="h-3.5 w-3.5" /> Open Project
                           </button>
@@ -248,7 +258,7 @@ export function InstalledAppsScreen() {
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleLaunch(app)}
-                            className="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-xs text-ink-primary flex items-center gap-1 hover:bg-surface-container disabled:opacity-50"
+                            className="rea-press h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-xs text-ink-primary flex items-center gap-1 hover:bg-surface-container disabled:opacity-50 cursor-pointer"
                           >
                             <Play className="h-3.5 w-3.5 text-ready" /> Launch
                           </button>
@@ -257,7 +267,7 @@ export function InstalledAppsScreen() {
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleOpenAppInfo(app)}
-                          className="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-xs text-ink-primary flex items-center gap-1 hover:bg-surface-container disabled:opacity-50"
+                          className="rea-press h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-xs text-ink-primary flex items-center gap-1 hover:bg-surface-container disabled:opacity-50 cursor-pointer"
                         >
                           <ExternalLink className="h-3.5 w-3.5 text-primary" /> App Info
                         </button>
@@ -266,7 +276,7 @@ export function InstalledAppsScreen() {
                             type="button"
                             disabled={isBusy}
                             onClick={() => setUninstallTarget(app)}
-                            className="h-8 px-2.5 rounded-lg border border-error/40 bg-error-container/30 text-xs text-error flex items-center gap-1 hover:opacity-90 disabled:opacity-50"
+                            className="rea-press h-8 px-2.5 rounded-lg border border-error/40 bg-error-container/30 text-xs text-error flex items-center gap-1 hover:opacity-90 disabled:opacity-50 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" /> Uninstall
                           </button>
@@ -281,14 +291,17 @@ export function InstalledAppsScreen() {
         )}
       </div>
 
-      {uninstallTarget && (
+      {uninstallTarget && typeof document !== 'undefined' && createPortal(
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="uninstall-dialog-title"
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          className="rea-backdrop fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setUninstallTarget(null);
+          }}
         >
-          <div className="w-full max-w-md rounded-2xl border border-outline-variant bg-surface-low p-5 flex flex-col gap-3 shadow-xl">
+          <div className="rea-pop rea-surface-overlay w-full max-w-md rounded-2xl border border-outline-variant bg-surface-low p-5 flex flex-col gap-3 shadow-xl">
             <div className="flex items-center gap-2 text-error">
               <ShieldAlert className="h-5 w-5 shrink-0" />
               <h2 id="uninstall-dialog-title" className="font-display text-base font-semibold">
@@ -305,20 +318,21 @@ export function InstalledAppsScreen() {
               <button
                 type="button"
                 onClick={() => setUninstallTarget(null)}
-                className="h-9 px-3 rounded-lg border border-outline-variant text-xs font-medium text-ink-primary hover:bg-surface-container"
+                className="rea-press h-9 px-3 rounded-lg border border-outline-variant text-xs font-medium text-ink-primary hover:bg-surface-container cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={() => void handleConfirmUninstall()}
-                className="h-9 px-3 rounded-lg bg-error text-on-error text-xs font-semibold hover:opacity-90"
+                className="rea-btn h-9 px-3 rounded-lg bg-error text-on-error text-xs font-semibold hover:opacity-90 cursor-pointer"
               >
                 Open System Prompt
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

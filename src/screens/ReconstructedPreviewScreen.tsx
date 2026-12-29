@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
@@ -1168,7 +1169,7 @@ export function ReconstructedPreviewScreen({
             <button
               type="button"
               onClick={() => navigate({ name: 'actual_preview', projectId })}
-              className="h-9 px-2 sm:px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1.5 hover:bg-surface-container"
+              className="rea-btn h-9 px-2 sm:px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1.5 hover:bg-surface-container cursor-pointer"
               title="Open Actual Android Execution"
               aria-label="Open Actual Android Execution"
             >
@@ -1178,7 +1179,7 @@ export function ReconstructedPreviewScreen({
             <button
               type="button"
               onClick={() => setRefreshTick((t) => t + 1)}
-              className="h-9 px-2 sm:px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1.5 hover:bg-surface-container"
+              className="rea-press h-9 px-2 sm:px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1.5 hover:bg-surface-container cursor-pointer"
               aria-label="Refresh reconstructed preview"
             >
               <RefreshCw className="h-3.5 w-3.5 text-ready" />
@@ -1189,7 +1190,7 @@ export function ReconstructedPreviewScreen({
                 disabled={exporting}
                 onClick={handleExportSnapshot}
                 aria-label="Export watermarked screenshot"
-                className="h-9 px-2 sm:px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1.5 hover:bg-surface-container disabled:opacity-60"
+                className="rea-btn h-9 px-2 sm:px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1.5 hover:bg-surface-container disabled:opacity-60 cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5 text-primary" />
                 <span className="hidden sm:inline">{exporting ? 'Exporting…' : 'Export'}</span>
@@ -1199,7 +1200,7 @@ export function ReconstructedPreviewScreen({
               type="button"
               onClick={() => setShowModeInfo(true)}
               aria-label="Compare preview modes"
-              className="h-9 px-2 sm:px-2.5 rounded-lg bg-surface-container text-xs text-ink-primary flex items-center gap-1.5"
+              className="rea-press h-9 px-2 sm:px-2.5 rounded-lg bg-surface-container text-xs text-ink-primary flex items-center gap-1.5 cursor-pointer"
             >
               <Info className="h-4 w-4 text-primary" />
             </button>
@@ -1207,9 +1208,9 @@ export function ReconstructedPreviewScreen({
         }
       />
 
-      <div className="w-full max-w-[1360px] mx-auto px-4 py-3 flex flex-col gap-3 pb-10">
+      <div className="rea-enter w-full max-w-[1360px] mx-auto px-4 py-3 flex flex-col gap-3 pb-10">
         {/* Persistent Mode Boundary Bar */}
-        <div className="rounded-xl border border-info/45 bg-info-container px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap">
+        <div className="rea-surface-card rounded-2xl border border-info/45 bg-info-container px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap text-xs font-mono-code text-info">
             <Layers className="h-4 w-4 shrink-0" />
             <span className="font-bold">{modeBoundary.badge}</span>
@@ -1513,7 +1514,7 @@ export function ReconstructedPreviewScreen({
             )}
 
             {/* Canvas & Source Tabs */}
-            <div className="rounded-xl border border-outline-variant bg-surface-low flex flex-col overflow-hidden min-h-[520px] min-w-0">
+            <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low flex flex-col overflow-hidden min-h-[520px] min-w-0">
               <div className="px-3 py-2 border-b border-outline-variant flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1 flex-wrap">
                   <FilterChip selected={canvasTab === 'PREVIEW'} onClick={() => setCanvasTab('PREVIEW')} label="Preview" />
@@ -1528,7 +1529,7 @@ export function ReconstructedPreviewScreen({
                 {canvasTab === 'PREVIEW' && (
                   <div className="flex items-center gap-1">
                     {incrementalStats.isIncremental && isActiveLayoutDirty && (
-                      <span className="hidden xl:inline text-[10px] font-mono-code text-ready mr-1">
+                      <span className="hidden xl:inline text-[10px] font-mono-code text-ready mr-1 tabular-nums">
                         {incrementalStats.reused} reused / {incrementalStats.updated} updated
                       </span>
                     )}
@@ -1536,16 +1537,16 @@ export function ReconstructedPreviewScreen({
                       type="button"
                       aria-label="Zoom out"
                       onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.1).toFixed(2))))}
-                      className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-surface-container"
+                      className="rea-press h-7 w-7 rounded-lg flex items-center justify-center hover:bg-surface-container cursor-pointer"
                     >
                       <ZoomOut className="h-3.5 w-3.5" />
                     </button>
-                    <span className="text-[11px] font-mono-code w-9 text-center">{Math.round(zoom * 100)}%</span>
+                    <span className="text-[11px] font-mono-code w-9 text-center tabular-nums">{Math.round(zoom * 100)}%</span>
                     <button
                       type="button"
                       aria-label="Zoom in"
                       onClick={() => setZoom((z) => Math.min(1.4, Number((z + 0.1).toFixed(2))))}
-                      className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-surface-container"
+                      className="rea-press h-7 w-7 rounded-lg flex items-center justify-center hover:bg-surface-container cursor-pointer"
                     >
                       <ZoomIn className="h-3.5 w-3.5" />
                     </button>
@@ -2215,39 +2216,42 @@ export function ReconstructedPreviewScreen({
         )}
       </div>
 
-      {showModeInfo && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setShowModeInfo(false)}
-        >
+      {showModeInfo && (() => {
+        const modal = (
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="compare-modes-title"
-            className="w-full max-w-lg rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
+            className="rea-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+            onClick={() => setShowModeInfo(false)}
           >
-            <h3 id="compare-modes-title" className="font-display text-lg font-semibold text-ink-primary">
-              Reconstructed vs. Actual Android Execution
-            </h3>
-            <p className="text-xs text-ink-secondary">
-              <strong className="text-ink-primary">Reconstructed Preview:</strong> Builds a static, non-executing visual estimate from decoded XML and resources.arsc. Interactions are local-only (<span className="font-mono-code">isSimulated: true</span>).
-            </p>
-            <p className="text-xs text-ink-secondary">
-              <strong className="text-ink-primary">Run on Android:</strong> Installs and launches the real APK through Android <span className="font-mono-code">PackageInstaller</span> on a native Android device after preflight and explicit confirmation.
-            </p>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setShowModeInfo(false)}
-                className="px-4 py-2 rounded-lg text-sm font-semibold text-primary hover:bg-surface-container"
-              >
-                Close
-              </button>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="compare-modes-title"
+              className="rea-pop rea-surface-overlay w-full max-w-lg rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3 id="compare-modes-title" className="font-display text-lg font-semibold text-ink-primary">
+                Reconstructed vs. Actual Android Execution
+              </h3>
+              <p className="text-xs text-ink-secondary">
+                <strong className="text-ink-primary">Reconstructed Preview:</strong> Builds a static, non-executing visual estimate from decoded XML and resources.arsc. Interactions are local-only (<span className="font-mono-code">isSimulated: true</span>).
+              </p>
+              <p className="text-xs text-ink-secondary">
+                <strong className="text-ink-primary">Run on Android:</strong> Installs and launches the real APK through Android <span className="font-mono-code">PackageInstaller</span> on a native Android device after preflight and explicit confirmation.
+              </p>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowModeInfo(false)}
+                  className="rea-btn px-4 py-2 rounded-xl text-sm font-semibold text-primary hover:bg-surface-container cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
+      })()}
     </div>
   );
 }

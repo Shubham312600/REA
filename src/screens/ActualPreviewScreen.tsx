@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
@@ -765,9 +766,9 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
         onBack={goBack}
       />
 
-      <div className="flex-1 overflow-y-auto p-4 pb-24 max-w-5xl w-full mx-auto flex flex-col gap-4">
+      <div className="rea-enter flex-1 overflow-y-auto p-4 pb-24 max-w-5xl w-full mx-auto flex flex-col gap-4">
         {/* Live Native Provider Handshake Banner */}
-        <div className="rounded-xl border border-caution/35 bg-surface-container p-3.5 flex items-start gap-2.5">
+        <div className="rea-surface-card rounded-2xl border border-caution/35 bg-surface-container p-3.5 flex items-start gap-2.5">
           <ShieldAlert className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
           <div className="text-xs text-ink-secondary leading-relaxed flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap mb-1">
@@ -834,11 +835,11 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
 
         {/* Execution Strategy Cards */}
         <SectionHeader title="Execution Strategies" icon={<Layers className="h-4.5 w-4.5" />} />
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="rea-stagger grid grid-cols-1 md:grid-cols-3 gap-3">
           {/* Strategy A */}
-          <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-display text-sm font-semibold text-ink-primary">Strategy A: OS Install</span>
+          <div className="rea-surface-card rea-card-hover rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-display text-[13px] font-semibold text-ink-primary whitespace-nowrap">Strategy A: OS Install</span>
               <StatusChip label={strategyAReadiness.label} tone={strategyAReadiness.tone} />
             </div>
             <p className="text-xs text-ink-secondary flex-1">
@@ -941,9 +942,9 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
           </div>
 
           {/* Strategy B */}
-          <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-display text-sm font-semibold text-ink-primary">Strategy B: Virtual Env</span>
+          <div className="rea-surface-card rea-card-hover rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-display text-[13px] font-semibold text-ink-primary whitespace-nowrap">Strategy B: Virtual Env</span>
               <StatusChip label="GATED" tone="caution" />
             </div>
             <p className="text-xs text-ink-secondary flex-1">
@@ -953,16 +954,16 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
             <button
               type="button"
               onClick={() => setFeasibilityOpen(true)}
-              className="mt-1 h-9 rounded-lg bg-surface-container border border-outline-variant text-xs font-medium text-ink-primary hover:border-primary/40 flex items-center justify-center gap-1.5"
+              className="rea-btn mt-1 h-9 rounded-lg bg-surface-container border border-outline-variant text-xs font-medium text-ink-primary hover:border-primary/40 flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Info className="h-3.5 w-3.5" /> View Feasibility Gate
             </button>
           </div>
 
           {/* Strategy C */}
-          <div className="rounded-xl border border-primary/40 bg-surface-low p-4 flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-display text-sm font-semibold text-ink-primary">Strategy C: Static Fallback</span>
+          <div className="rea-surface-card rea-card-hover rounded-2xl border border-primary/40 bg-surface-low p-4 flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-display text-[13px] font-semibold text-ink-primary whitespace-nowrap">Strategy C: Static Fallback</span>
               <StatusChip label="STATIC ANALYSIS" tone="info" />
             </div>
             <p className="text-xs text-ink-secondary flex-1">
@@ -972,7 +973,7 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
             <button
               type="button"
               onClick={() => navigate({ name: 'preview', projectId })}
-              className="mt-1 h-9 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 flex items-center justify-center gap-1.5"
+              className="rea-btn rea-btn-primary mt-1 h-9 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-95 flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Eye className="h-3.5 w-3.5" /> Open Reconstructed Preview
             </button>
@@ -1086,7 +1087,7 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
         )}
 
         {/* Live Update Readiness */}
-        <div className="rounded-xl border border-info/35 bg-surface-low p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="rea-surface-card rounded-2xl border border-info/35 bg-surface-low p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-display text-sm font-semibold text-ink-primary">Live Update Engine</span>
@@ -1100,7 +1101,7 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
           <button
             type="button"
             onClick={() => navigate({ name: 'live_update', projectId, initialTarget: 'IMPORTED_RELEASE_APK' })}
-            className="h-9 px-3 rounded-lg border border-info/45 bg-info-container text-xs font-semibold text-info hover:opacity-90 flex items-center justify-center gap-1.5 shrink-0"
+            className="rea-btn h-9 px-3 rounded-lg border border-info/45 bg-info-container text-xs font-semibold text-info hover:opacity-90 flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
           >
             <RefreshCw className="h-3.5 w-3.5" /> Open Live Update Plan
           </button>
@@ -1369,189 +1370,198 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
       </div>
 
       {/* Strategy B Feasibility Gate Modal */}
-      {feasibilityOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setFeasibilityOpen(false)}
-        >
+      {feasibilityOpen && (() => {
+        const modal = (
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="strategy-b-gate-title"
-            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
+            className="rea-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+            onClick={() => setFeasibilityOpen(false)}
           >
-            <div className="flex items-center justify-between gap-2">
-              <h3 id="strategy-b-gate-title" className="font-display text-lg font-semibold text-ink-primary">
-                Strategy B Feasibility Gate
-              </h3>
-              <button
-                type="button"
-                aria-label="Close Strategy B feasibility dialog"
-                onClick={() => setFeasibilityOpen(false)}
-                className="p-1.5 rounded-lg text-ink-secondary hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="text-xs text-ink-secondary">
-              APK Inspector Studio explicitly blocks unverified in-app virtualization engines. Below is the engineering
-              assessment for each evaluated runtime isolation option:
-            </p>
-            <div className="flex flex-col gap-2">
-              {strategyBOptions.map((opt) => (
-                <div
-                  key={opt.id}
-                  className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-1.5"
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="strategy-b-gate-title"
+              className="rea-pop rea-surface-overlay w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 id="strategy-b-gate-title" className="font-display text-lg font-semibold text-ink-primary">
+                  Strategy B Feasibility Gate
+                </h3>
+                <button
+                  type="button"
+                  aria-label="Close Strategy B feasibility dialog"
+                  onClick={() => setFeasibilityOpen(false)}
+                  className="rea-press p-1.5 rounded-lg text-ink-secondary hover:text-ink-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-ink-primary">{opt.name}</span>
-                    <StatusChip label={opt.displayLabel} tone={opt.tone} />
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <p className="text-xs text-ink-secondary">
+                APK Inspector Studio explicitly blocks unverified in-app virtualization engines. Below is the engineering
+                assessment for each evaluated runtime isolation option:
+              </p>
+              <div className="flex flex-col gap-2">
+                {strategyBOptions.map((opt) => (
+                  <div
+                    key={opt.id}
+                    className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-ink-primary">{opt.name}</span>
+                      <StatusChip label={opt.displayLabel} tone={opt.tone} />
+                    </div>
+                    <p className="text-xs text-ink-secondary">{opt.reason}</p>
+                    <p className="text-[11px] text-ink-secondary/90">
+                      <span className="font-semibold text-ink-primary">Evidence:</span> {opt.evidence}
+                    </p>
+                    <p className="text-[11px] text-info">
+                      <span className="font-semibold">Next action:</span> {opt.nextAction}
+                    </p>
                   </div>
-                  <p className="text-xs text-ink-secondary">{opt.reason}</p>
-                  <p className="text-[11px] text-ink-secondary/90">
-                    <span className="font-semibold text-ink-primary">Evidence:</span> {opt.evidence}
-                  </p>
-                  <p className="text-[11px] text-info">
-                    <span className="font-semibold">Next action:</span> {opt.nextAction}
-                  </p>
-                </div>
-              ))}
-            </div>
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={() => setFeasibilityOpen(false)}
-                className="px-4 py-2 rounded-lg bg-primary text-on-primary text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Screenshot Lightbox */}
-      {lightboxShot && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-          onClick={() => setLightboxShot(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="screenshot-lightbox-title"
-            className="max-w-2xl max-h-[90vh] flex flex-col gap-2"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-3 text-white">
-              <div id="screenshot-lightbox-title" className="text-xs font-mono-code truncate">
-                {lightboxShot.fileName} • {formatTimestamp(lightboxShot.capturedAtEpochMs)}
-              </div>
-              <button
-                type="button"
-                aria-label="Close screenshot preview"
-                onClick={() => setLightboxShot(null)}
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <img
-              src={lightboxShot.dataUrl}
-              alt={lightboxShot.fileName}
-              className="max-h-[82vh] w-auto rounded-xl border border-white/15 object-contain mx-auto"
-            />
-          </div>
-        </div>
-      )}
-      {/* Install Confirmation Modal (P0-03) */}
-      {confirmInstallOpen && confirmDetails && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setConfirmInstallOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="install-confirm-title"
-            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h3 id="install-confirm-title" className="font-display text-lg font-semibold text-ink-primary">
-                Confirm Android Installation
-              </h3>
-              <button
-                type="button"
-                aria-label="Close install confirmation dialog"
-                onClick={() => setConfirmInstallOpen(false)}
-                className="p-1.5 rounded-lg text-ink-secondary hover:text-ink-primary"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="rounded-xl border border-outline-variant bg-surface-low p-3 text-xs flex flex-col gap-1.5">
-              <div className="flex justify-between gap-2">
-                <span className="text-ink-secondary">App Label</span>
-                <span className="font-semibold text-ink-primary">{confirmDetails.appLabel}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-ink-secondary">Package Name</span>
-                <span className="font-mono-code text-ink-primary">{confirmDetails.packageName}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-ink-secondary">Version</span>
-                <span className="font-mono-code text-ink-primary">
-                  {confirmDetails.versionLabel} (code {confirmDetails.versionCode ?? 'n/a'})
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-ink-secondary">Staged Size / Splits</span>
-                <span className="font-mono-code text-ink-primary">
-                  {formatByteSize(confirmDetails.sizeBytes)} • {confirmDetails.splitCount} file(s)
-                </span>
-              </div>
-              <div className="pt-1 border-t border-outline-variant/60">
-                <div className="text-ink-secondary mb-0.5">Staged APK SHA-256</div>
-                <div className="font-mono-code text-[11px] text-ink-primary break-all">{confirmDetails.sha256}</div>
-              </div>
-              {confirmDetails.signerFingerprint && (
-                <div className="pt-1 border-t border-outline-variant/60">
-                  <div className="text-ink-secondary mb-0.5">Signing Block Digest</div>
-                  <div className="font-mono-code text-[11px] text-ink-primary break-all">
-                    {confirmDetails.signerFingerprint}
-                  </div>
-                </div>
-              )}
-            </div>
-            {confirmDetails.warnings.length > 0 && (
-              <div className="rounded-xl border border-caution/40 bg-surface-container p-3 flex flex-col gap-1 text-xs text-caution">
-                {confirmDetails.warnings.map((w) => (
-                  <p key={w}>{w}</p>
                 ))}
               </div>
-            )}
-            <p className="text-xs text-ink-secondary">{confirmDetails.androidConfirmationNotice}</p>
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setConfirmInstallOpen(false)}
-                className="px-4 py-2 rounded-lg border border-outline-variant text-xs font-medium text-ink-primary"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleConfirmInstall()}
-                className="px-4 py-2 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90"
-              >
-                Submit Install Session
-              </button>
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setFeasibilityOpen(false)}
+                  className="rea-btn rea-btn-primary px-4 py-2 rounded-xl bg-primary text-on-primary text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
+      })()}
+
+      {/* Screenshot Lightbox */}
+      {lightboxShot && (() => {
+        const modal = (
+          <div
+            className="rea-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-[2px] p-4"
+            onClick={() => setLightboxShot(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="screenshot-lightbox-title"
+              className="rea-pop max-w-2xl max-h-[90vh] flex flex-col gap-2"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-3 text-white">
+                <div id="screenshot-lightbox-title" className="text-xs font-mono-code truncate tabular-nums">
+                  {lightboxShot.fileName} • {formatTimestamp(lightboxShot.capturedAtEpochMs)}
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close screenshot preview"
+                  onClick={() => setLightboxShot(null)}
+                  className="rea-press p-1.5 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <img
+                src={lightboxShot.dataUrl}
+                alt={lightboxShot.fileName}
+                className="max-h-[82vh] w-auto rounded-xl border border-white/15 object-contain mx-auto"
+              />
+            </div>
+          </div>
+        );
+        return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
+      })()}
+      {/* Install Confirmation Modal (P0-03) */}
+      {confirmInstallOpen && confirmDetails && (() => {
+        const modal = (
+          <div
+            className="rea-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+            onClick={() => setConfirmInstallOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="install-confirm-title"
+              className="rea-pop rea-surface-overlay w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-outline-variant bg-surface p-5 flex flex-col gap-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 id="install-confirm-title" className="font-display text-lg font-semibold text-ink-primary">
+                  Confirm Android Installation
+                </h3>
+                <button
+                  type="button"
+                  aria-label="Close install confirmation dialog"
+                  onClick={() => setConfirmInstallOpen(false)}
+                  className="rea-press p-1.5 rounded-lg text-ink-secondary hover:text-ink-primary cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="rounded-xl border border-outline-variant bg-surface-low p-3 text-xs flex flex-col gap-1.5 tabular-nums">
+                <div className="flex justify-between gap-2">
+                  <span className="text-ink-secondary">App Label</span>
+                  <span className="font-semibold text-ink-primary">{confirmDetails.appLabel}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-ink-secondary">Package Name</span>
+                  <span className="font-mono-code text-ink-primary">{confirmDetails.packageName}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-ink-secondary">Version</span>
+                  <span className="font-mono-code text-ink-primary">
+                    {confirmDetails.versionLabel} (code {confirmDetails.versionCode ?? 'n/a'})
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-ink-secondary">Staged Size / Splits</span>
+                  <span className="font-mono-code text-ink-primary">
+                    {formatByteSize(confirmDetails.sizeBytes)} • {confirmDetails.splitCount} file(s)
+                  </span>
+                </div>
+                <div className="pt-1 border-t border-outline-variant/60">
+                  <div className="text-ink-secondary mb-0.5">Staged APK SHA-256</div>
+                  <div className="font-mono-code text-[11px] text-ink-primary break-all">{confirmDetails.sha256}</div>
+                </div>
+                {confirmDetails.signerFingerprint && (
+                  <div className="pt-1 border-t border-outline-variant/60">
+                    <div className="text-ink-secondary mb-0.5">Signing Block Digest</div>
+                    <div className="font-mono-code text-[11px] text-ink-primary break-all">
+                      {confirmDetails.signerFingerprint}
+                    </div>
+                  </div>
+                )}
+              </div>
+              {confirmDetails.warnings.length > 0 && (
+                <div className="rounded-xl border border-caution/40 bg-surface-container p-3 flex flex-col gap-1 text-xs text-caution">
+                  {confirmDetails.warnings.map((w) => (
+                    <p key={w}>{w}</p>
+                  ))}
+                </div>
+              )}
+              <p className="text-xs text-ink-secondary">{confirmDetails.androidConfirmationNotice}</p>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setConfirmInstallOpen(false)}
+                  className="rea-btn px-4 py-2 rounded-xl border border-outline-variant text-xs font-medium text-ink-primary cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmInstall()}
+                  className="rea-btn rea-btn-primary px-4 py-2 rounded-xl bg-primary text-on-primary text-xs font-semibold hover:opacity-95 cursor-pointer"
+                >
+                  Submit Install Session
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+        return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
+      })()}
     </div>
   );
 }

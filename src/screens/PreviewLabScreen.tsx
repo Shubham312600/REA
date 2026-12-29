@@ -131,12 +131,12 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
         onBack={goBack}
       />
 
-      <div className="w-full max-w-[1040px] mx-auto px-4 py-4 flex flex-col gap-4 pb-10">
+      <div className="rea-enter w-full max-w-[1040px] mx-auto px-4 py-4 flex flex-col gap-4 pb-10">
         {/* Project Identity */}
-        <section className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <section className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="font-display text-base font-bold text-ink-primary truncate">{project.name}</h2>
-            <p className="text-xs font-mono-code text-ink-secondary truncate">
+            <p className="text-xs font-mono-code text-ink-secondary truncate tabular-nums">
               {extraction?.manifestOverview?.packageName ?? project.packageNameHint ?? 'Package pending extraction'}
               {' • '}
               {project.containerType}
@@ -156,9 +156,9 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
         </section>
 
         {/* Analysis Readiness Grid */}
-        <section className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+        <section className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
           <h3 className="text-xs font-semibold text-ink-primary">Analysis Readiness</h3>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="rea-stagger grid grid-cols-2 sm:grid-cols-4 gap-2">
             <ReadinessTile label="Manifest" ready={hasManifest} detail={hasManifest ? 'Decoded' : 'Pending'} />
             <ReadinessTile label="Layouts" ready={layoutCount > 0} detail={`${layoutCount} XML`} />
             <ReadinessTile label="Resources" ready={resourceCount > 0} detail={`${resourceCount} ARSC`} />
@@ -167,11 +167,11 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
         </section>
 
         {/* Dual Mode Cards (Spec §4.1) */}
-        <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <section className="rea-stagger grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* Card 1: Reconstructed Interactive Preview */}
-          <div className="rounded-2xl border border-outline-variant bg-surface-low p-5 flex flex-col justify-between gap-4">
+          <div className="rea-surface-card rea-card-hover rounded-2xl border border-outline-variant bg-surface-low p-5 flex flex-col justify-between gap-4">
             <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 text-primary">
                   <Layers className="h-5 w-5" />
                   <h3 className="font-display text-base font-bold text-ink-primary">Reconstructed Preview</h3>
@@ -184,7 +184,7 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
               <p className="text-xs text-ink-secondary leading-relaxed">
                 Explore screens built from decoded APK resources. Some controls and navigation are simulated.
               </p>
-              <ul className="text-[11px] font-mono-code text-ink-secondary flex flex-col gap-1 pt-1">
+              <ul className="text-[11px] font-mono-code text-ink-secondary flex flex-col gap-1 pt-1 tabular-nums">
                 <li>• Discovered screens: {screens.length}</li>
                 <li>• Runs target APK code: NO (static IR renderer)</li>
                 <li>• Safe local simulation with Reset</li>
@@ -193,16 +193,16 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
             <button
               type="button"
               onClick={() => navigate({ name: 'preview', projectId })}
-              className="h-11 px-4 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-2 hover:opacity-95 focus-visible:outline-2 focus-visible:outline-primary"
+              className="rea-btn rea-btn-primary h-11 px-4 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-2 hover:opacity-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
               Open Reconstructed Preview <ArrowRight className="h-4 w-4" />
             </button>
           </div>
 
           {/* Card 2: Actual Android Execution */}
-          <div className="rounded-2xl border border-outline-variant bg-surface-low p-5 flex flex-col justify-between gap-4">
+          <div className="rea-surface-card rea-card-hover rounded-2xl border border-outline-variant bg-surface-low p-5 flex flex-col justify-between gap-4">
             <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 text-ink-primary">
                   <Smartphone className="h-5 w-5 text-info" />
                   <h3 className="font-display text-base font-bold text-ink-primary">Run on Android</h3>
@@ -230,7 +230,7 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
             <button
               type="button"
               onClick={() => navigate({ name: 'actual_preview', projectId })}
-              className="h-11 px-4 rounded-xl border border-outline bg-surface-container text-ink-primary text-xs font-semibold flex items-center justify-center gap-2 hover:bg-surface-high focus-visible:outline-2 focus-visible:outline-primary"
+              className="rea-btn h-11 px-4 rounded-xl border border-outline-variant bg-surface-container text-ink-primary text-xs font-semibold flex items-center justify-center gap-2 hover:bg-surface-high cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
               Open Actual Execution <ArrowRight className="h-4 w-4" />
             </button>
@@ -266,10 +266,10 @@ export function PreviewLabScreen({ projectId }: { projectId: string }) {
 
 function ReadinessTile({ label, ready, detail }: { label: string; ready: boolean; detail: string }) {
   return (
-    <div className="rounded-lg border border-outline-variant bg-surface-container px-3 py-2 flex items-center justify-between gap-2">
+    <div className="rounded-xl border border-outline-variant bg-surface-container px-3 py-2 flex items-center justify-between gap-2">
       <div className="min-w-0">
         <div className="text-[11px] font-semibold text-ink-primary truncate">{label}</div>
-        <div className="text-[10px] font-mono-code text-ink-secondary truncate">{detail}</div>
+        <div className="text-[10px] font-mono-code text-ink-secondary truncate tabular-nums">{detail}</div>
       </div>
       {ready ? (
         <CheckCircle2 className="h-4 w-4 text-ready shrink-0" />

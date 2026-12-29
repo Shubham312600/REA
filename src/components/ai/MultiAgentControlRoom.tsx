@@ -614,7 +614,7 @@ export function MultiAgentControlRoom({
   };
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-3 flex flex-col gap-3 max-w-[900px] w-full mx-auto">
+    <div className="rea-enter flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-3.5 flex flex-col gap-3.5 max-w-[1040px] w-full mx-auto">
       {/* Status Banner */}
       {(healthError || (health && !health.anyAvailable)) && (
         <div className="rounded-xl border border-caution/50 bg-caution-container px-3 py-2 flex items-start gap-2 text-xs text-ink-primary">
@@ -679,11 +679,13 @@ export function MultiAgentControlRoom({
       )}
 
       {/* Launch Panel */}
-      <section className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-2.5">
+      <section className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Users className="h-4 w-4 text-primary shrink-0" />
-            <h2 className="font-display text-sm font-bold text-ink-primary truncate">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="rea-hero-surface h-8 w-8 rounded-xl border border-primary/25 text-primary flex items-center justify-center shrink-0">
+              <Users className="h-4 w-4" />
+            </div>
+            <h2 className="font-display text-sm sm:text-base font-bold text-ink-primary truncate">
               Multi-Agent Control Room
             </h2>
           </div>
@@ -720,7 +722,7 @@ export function MultiAgentControlRoom({
                 type="button"
                 onClick={() => void handleSignIn()}
                 disabled={authBusy}
-                className="inline-flex items-center gap-1 rounded-lg border border-outline-variant bg-surface px-2 py-1 text-[11px] font-medium text-ink-primary hover:border-primary/50 disabled:opacity-50 shrink-0"
+                className="rea-press inline-flex items-center gap-1 rounded-xl border border-outline-variant bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-primary hover:border-primary/50 hover:bg-surface-container cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
               >
                 <LogIn className="h-3 w-3" />
                 Sign in
@@ -786,7 +788,7 @@ export function MultiAgentControlRoom({
             type="button"
             onClick={() => void handleLaunch()}
             disabled={!goalInput.trim() || launching}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-primary text-on-primary px-4 py-2 text-xs font-semibold hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
+            className="rea-btn rea-btn-primary inline-flex items-center justify-center gap-1.5 rounded-xl bg-primary text-on-primary px-4 py-2 text-xs font-semibold cursor-pointer hover:opacity-95 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
           >
             {launching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
             Start Run
@@ -800,7 +802,7 @@ export function MultiAgentControlRoom({
                 key={preset}
                 type="button"
                 onClick={() => setGoalInput(preset)}
-                className="text-left rounded-lg border border-outline-variant bg-surface px-2.5 py-1 text-[11px] text-ink-secondary hover:text-ink-primary hover:border-primary/40 transition-colors"
+                className="rea-press text-left rounded-xl border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px] text-ink-secondary hover:text-ink-primary hover:border-primary/45 hover:bg-surface-container/60 cursor-pointer transition-colors"
               >
                 {preset.length > 52 ? `${preset.slice(0, 52)}…` : preset}
               </button>
@@ -1028,7 +1030,7 @@ export function MultiAgentControlRoom({
           </span>
           <span className="font-mono-code shrink-0">No wall-clock cap</span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        <div className="rea-stagger grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
           {agentCards.map((card) => {
             const cred = credByAgent.get(card.agentId);
             const livePreview = getAgentLivePreviewLine({
@@ -1053,7 +1055,7 @@ export function MultiAgentControlRoom({
                 type="button"
                 onClick={() => setInspectingAgentId(card.agentId)}
                 aria-label={`Inspect ${card.displayName} live activity`}
-                className={`text-left rounded-xl border p-2.5 flex flex-col gap-1.5 min-w-0 transition-colors hover:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer ${
+                className={`rea-card-hover text-left rounded-2xl border p-3 flex flex-col gap-1.5 min-w-0 hover:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer ${
                   card.status === 'running'
                     ? 'border-primary/55 bg-primary-container/20'
                     : 'border-outline-variant bg-surface-low'
@@ -1117,7 +1119,7 @@ export function MultiAgentControlRoom({
 
       {/* Run Detail Inspector Tabs */}
       {snapshot && (
-        <section className="rounded-xl border border-outline-variant bg-surface-low overflow-hidden flex flex-col">
+        <section className="rea-surface-card rea-enter rounded-2xl border border-outline-variant bg-surface-low overflow-hidden flex flex-col">
           <div className="flex items-center border-b border-outline-variant bg-surface overflow-x-auto">
             {(
               [
@@ -1133,7 +1135,7 @@ export function MultiAgentControlRoom({
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`px-3 py-2 text-xs font-medium flex items-center gap-1.5 border-b-2 whitespace-nowrap transition-colors ${
+                className={`rea-press px-3 py-2.5 text-xs font-medium flex items-center gap-1.5 border-b-2 whitespace-nowrap cursor-pointer transition-colors ${
                   activeTab === id
                     ? 'border-primary text-primary bg-surface-low'
                     : 'border-transparent text-ink-secondary hover:text-ink-primary'
@@ -1145,7 +1147,7 @@ export function MultiAgentControlRoom({
             ))}
           </div>
 
-          <div className="p-3 flex flex-col gap-2 text-xs">
+          <div className="rea-enter p-3.5 flex flex-col gap-2 text-xs">
             {activeTab === 'tasks' &&
               (snapshot.tasks.length === 0 ? (
                 <div className="text-ink-secondary py-2">No tasks scheduled yet.</div>

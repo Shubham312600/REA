@@ -688,6 +688,144 @@ async function startServer() {
     }
   });
 
+  // Backward-compatible SSE endpoint for progressive word-by-word AI step delivery.
+  // Existing clients continue using POST /api/ai/step unchanged.
+  app.post('/api/ai/step/stream', async (req, res) => {
+    const now = Date.now();
+    const clientIp = req.ip || 'unknown';
+    const windowStart = now - 60_000;
+    const recent = (rateBuckets.get(clientIp) ?? []).filter((ts) => ts > windowStart);
+    if (recent.length >= rateLimitPerMin) {
+      res.setHeader('Retry-After', '60');
+      res.status(429).json({
+        ok: false,
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: 60,
+        message: 'Too many AI requests. Progress is saved — wait ~60s and tap Continue to resume.',
+      });
+      return;
+    }
+    recent.push(now);
+    rateBuckets.set(clientIp, recent);
+
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        ok: false,
+        code: 'AI_NOT_CONFIGURED',
+        message: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in AI Studio Settings > Secrets or Render Environment Variables.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      input?: unknown;
+      thinkingLevel?: unknown;
+      activeProjectContext?: unknown;
+    };
+
+    const rawInput = body.input;
+    const validStringInput = typeof rawInput === 'string' && rawInput.trim().length > 0;
+    const validArrayInput =
+      Array.isArray(rawInput) && rawInput.length > 0 && rawInput.length <= MAX_INPUT_STEPS;
+
+    if (!validStringInput && !validArrayInput) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_INPUT',
+        message: 'Request must include a non-empty input string or bounded step array.',
+      });
+      return;
+    }
+
+    const thinkingLevel: ReaAiThinkingLevel = isValidThinkingLevel(body.thinkingLevel)
+      ? body.thinkingLevel
+      : 'medium';
+
+    const contextText =
+      typeof body.activeProjectContext === 'string' && body.activeProjectContext.trim().length > 0
+        ? redactPotentialSecrets(body.activeProjectContext.trim()).slice(0, MAX_CONTEXT_CHARS)
+        : '';
+
+    const systemInstruction = contextText
+      ? `${REA_AI_SYSTEM_INSTRUCTION}\n\nActive workstation context:\n${contextText}`
+      : REA_AI_SYSTEM_INSTRUCTION;
+
+    const sanitizedInput = Array.isArray(rawInput)
+      ? sanitizeReplayStepsForThoughtSignatures(rawInput)
+      : rawInput;
+
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (event: string, data: unknown) => {
+      if (clientClosed || res.writableEnded) return;
+      const payload = typeof data === 'string' ? data : JSON.stringify(data);
+      const lines = payload.split(/\r?\n/).map((line) => `data: ${line}`);
+      res.write(`event: ${event}\n${lines.join('\n')}\n\n`);
+    };
+
+    try {
+      const interaction = await runInteractionWithRetry(ai, {
+        model: REA_AI_MODEL,
+        input: sanitizedInput as Parameters<GoogleGenAI['interactions']['create']>[0]['input'],
+        system_instruction: systemInstruction,
+        tools: REA_AGENT_TOOL_DECLARATIONS as Parameters<
+          GoogleGenAI['interactions']['create']
+        >[0]['tools'],
+        generation_config: {
+          thinking_level: thinkingLevel,
+        },
+        store: false,
+      });
+
+      const steps = Array.isArray(interaction.steps) ? interaction.steps : [];
+      const outputText = extractCombinedOutputText(steps, interaction.output_text);
+
+      writeEvent('meta', {
+        id: interaction.id,
+        status: interaction.status,
+        model: REA_AI_MODEL,
+      });
+
+      if (outputText) {
+        const tokens = outputText.match(/(\S+\s*|\s+)/g) ?? [outputText];
+        for (const token of tokens) {
+          if (clientClosed) break;
+          writeEvent('delta', { text: token });
+        }
+      }
+
+      writeEvent('done', {
+        ok: true,
+        id: interaction.id,
+        status: interaction.status,
+        model: REA_AI_MODEL,
+        steps,
+        output_text: outputText,
+      });
+    } catch (err) {
+      const info = classifyGeminiError(err);
+      writeEvent('error', {
+        ok: false,
+        status: info.status,
+        code: info.code,
+        retryAfterSeconds: info.retryAfterSeconds,
+        message: info.message,
+      });
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+  });
+
   function extractSessionId(req: express.Request): string | undefined {
     const authHeader = req.headers.authorization;
     if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {

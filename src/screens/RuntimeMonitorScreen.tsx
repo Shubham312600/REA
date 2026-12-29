@@ -653,7 +653,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
             <button
               type="button"
               onClick={() => navigate({ name: 'call_graph', projectId, initialLayer: 'TIMELINE' })}
-              className="h-9 px-3 rounded-lg border border-primary/40 bg-primary-container/25 text-xs font-semibold text-primary hover:bg-primary-container/40 flex items-center gap-1.5"
+              className="rea-btn h-9 px-3 rounded-lg border border-primary/40 bg-primary-container/25 text-xs font-semibold text-primary hover:bg-primary-container/40 flex items-center gap-1.5 cursor-pointer"
             >
               <GitBranch className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Graph &amp; Timeline</span>
@@ -662,7 +662,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
               type="button"
               disabled={events.length === 0}
               onClick={handleExportJsonl}
-              className="h-9 px-3 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-40 flex items-center gap-1.5"
+              className="rea-btn h-9 px-3 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-40 flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" /> JSONL
             </button>
@@ -670,9 +670,9 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
         }
       />
 
-      <div className="flex-1 overflow-y-auto p-4 pb-24 max-w-6xl w-full mx-auto flex flex-col gap-4">
+      <div className="rea-enter flex-1 overflow-y-auto p-4 pb-24 max-w-6xl w-full mx-auto flex flex-col gap-4">
         {/* Provider Unavailable / Evidence Integrity Notice */}
-        <div className="rounded-xl border border-caution/35 bg-surface-container p-3.5 flex flex-col gap-2.5">
+        <div className="rea-surface-card rounded-2xl border border-caution/35 bg-surface-container p-3.5 flex flex-col gap-2.5">
           <div className="flex flex-col sm:flex-row sm:items-start gap-2.5">
             <div className="flex items-start gap-2.5 flex-1 min-w-0">
               <ShieldAlert className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
@@ -740,7 +740,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
         )}
 
         {/* Session Control Bar */}
-        <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex flex-col gap-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-display text-sm font-semibold text-ink-primary">
@@ -763,10 +763,10 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
                 }
               />
               {demoModeEnabled && (
-                <span className="text-xs font-mono-code text-ink-secondary">{formatElapsed(elapsedMs)}</span>
+                <span className="text-xs font-mono-code text-ink-secondary tabular-nums">{formatElapsed(elapsedMs)}</span>
               )}
             </div>
-            <div className="flex items-center gap-3 text-[11px] font-mono-code text-ink-secondary flex-wrap">
+            <div className="flex items-center gap-3 text-[11px] font-mono-code text-ink-secondary flex-wrap tabular-nums">
               <span>Companion: {originCounts.DEVICE_COMPANION}</span>
               <span>Imported Log: {originCounts.IMPORTED_LOG}</span>
               <span>REA Self-Test: {originCounts.REA_SELF_TEST}</span>
@@ -787,7 +787,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
                 type="button"
                 disabled={!demoModeEnabled}
                 onClick={() => setConsentOpen(true)}
-                className="h-9 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5"
+                className="rea-btn rea-btn-primary h-9 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-95 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
               >
                 <Play className="h-3.5 w-3.5" /> Start Self-Test Demo
               </button>
@@ -946,7 +946,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
           title="Instrumentation Capability Matrix"
           icon={<ShieldCheck className="h-4.5 w-4.5" />}
         />
-        <div className="rounded-xl border border-outline-variant bg-surface-low overflow-x-auto">
+        <div className="shrink-0 rea-surface-card rounded-2xl border border-outline-variant bg-surface-low overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-outline-variant text-ink-secondary font-mono-code text-[11px]">
@@ -989,7 +989,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
             placeholder="Filter by component, method, exception, or redacted detail…"
             className="w-full h-10 rounded-xl border border-outline-variant bg-surface-low px-3.5 text-xs text-ink-primary placeholder:text-ink-secondary focus:outline-none focus:border-primary"
           />
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-1">
             {ORIGIN_FILTER_OPTIONS.map((opt) => (
               <FilterChip
                 key={opt.value}
@@ -999,7 +999,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
               />
             ))}
           </div>
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-1">
             {(Object.keys(CATEGORY_LABELS) as (RuntimeEventCategory | 'ALL')[]).map((cat) => (
               <FilterChip
                 key={cat}
@@ -1029,15 +1029,15 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
                   key={ev.eventId}
                   type="button"
                   onClick={() => setSelectedEvent(ev)}
-                  className={`w-full text-left rounded-xl border p-3 flex flex-col gap-1.5 transition-colors ${
+                  className={`rea-press w-full text-left rounded-xl border p-3 flex flex-col gap-1.5 transition-colors cursor-pointer ${
                     selectedEvent?.eventId === ev.eventId
-                      ? 'border-primary bg-primary-container/20'
+                      ? 'border-primary bg-primary-container/20 rea-surface-card'
                       : 'border-outline-variant bg-surface-low hover:border-primary/40'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[10px] font-mono-code text-ink-secondary">#{ev.sequenceNumber}</span>
+                      <span className="text-[10px] font-mono-code text-ink-secondary tabular-nums">#{ev.sequenceNumber}</span>
                       <StatusChip
                         label={EVIDENCE_ORIGIN_META[resolveEventOrigin(ev)].shortLabel}
                         tone={EVIDENCE_ORIGIN_META[resolveEventOrigin(ev)].tone}
@@ -1053,7 +1053,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
                         <StatusChip label="RECOVERED" tone="info" />
                       )}
                     </div>
-                    <span className="text-[10px] font-mono-code text-ink-secondary">
+                    <span className="text-[10px] font-mono-code text-ink-secondary tabular-nums">
                       {formatTimeMs(ev.wallClockEpochMs)}
                       {ev.durationMicros !== null ? ` • ${ev.durationMicros}µs` : ''}
                     </span>
@@ -1070,7 +1070,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
           </div>
 
           {/* Normalized Event Inspector */}
-          <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 lg:sticky lg:top-20 flex flex-col gap-2">
+          <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-3.5 lg:sticky lg:top-20 flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2 border-b border-outline-variant/60 pb-2">
               <span className="font-display text-sm font-semibold text-ink-primary">Event Inspector</span>
               {selectedEvent && (

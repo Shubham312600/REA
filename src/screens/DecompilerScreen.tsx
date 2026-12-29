@@ -31,6 +31,7 @@ import {
   StatusChip,
   SubScreenTopBar,
 } from '../components/WorkstationUI';
+import { SegmentedControl } from '../ui/primitives';
 
 type DecompilerTab = 'STATUS' | 'CODE' | 'RESOURCES' | 'MAPPINGS';
 
@@ -226,7 +227,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
         onBack={goBack}
       />
 
-      <div className="w-full max-w-[1160px] mx-auto px-4 py-3 flex flex-col gap-3 pb-10">
+      <div className="rea-enter w-full max-w-[1160px] mx-auto px-4 py-3 flex flex-col gap-3 pb-10">
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           <FilterChip selected={tab === 'STATUS'} onClick={() => setTab('STATUS')} label="Status" />
           <FilterChip selected={tab === 'CODE'} onClick={() => setTab('CODE')} label={`Code Viewer (${data?.classes.length ?? 0})`} />
@@ -241,8 +242,8 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
             body="Extract this APK on the Project Detail screen before running the decompiler engine."
           />
         ) : tab === 'STATUS' ? (
-          <div className="flex flex-col gap-3">
-            <div className="rounded-xl border border-caution/45 bg-caution-container/40 p-3 flex items-start gap-2.5">
+          <div className="rea-enter flex flex-col gap-3">
+            <div className="rea-surface-card rounded-xl border border-caution/45 bg-caution-container/40 p-3 flex items-start gap-2.5">
               <AlertTriangle className="h-4.5 w-4.5 text-caution shrink-0 mt-0.5" />
               <div className="text-xs">
                 <div className="font-semibold text-ink-primary">
@@ -254,7 +255,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
               </div>
             </div>
 
-            <div className="rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+            <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="font-display text-base font-semibold text-ink-primary">
                   Built-In Pure TypeScript DEX Provider v1.0.0
@@ -275,10 +276,10 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                 <div className="flex flex-col gap-2">
                   <div className="flex justify-between text-xs">
                     <span className="text-ink-primary">{progress.detail}</span>
-                    <span className="font-mono-code text-primary">{progress.percent}%</span>
+                    <span className="font-mono-code text-primary tabular-nums">{progress.percent}%</span>
                   </div>
                   <div className="h-2 rounded-full bg-surface-container overflow-hidden">
-                    <div className="h-full bg-primary transition-all" style={{ width: `${progress.percent}%` }} />
+                    <div className="h-full bg-primary transition-all duration-200" style={{ width: `${progress.percent}%` }} />
                   </div>
                 </div>
               ) : (
@@ -286,7 +287,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                   <button
                     type="button"
                     onClick={() => handleRun(false)}
-                    className="h-11 px-5 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center gap-2 hover:opacity-90"
+                    className="rea-btn rea-btn-primary h-11 px-5 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center gap-2 cursor-pointer"
                   >
                     <Play className="h-4 w-4" /> Run Decompiler
                   </button>
@@ -294,7 +295,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                     <button
                       type="button"
                       onClick={() => handleRun(true)}
-                      className="h-11 px-5 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center gap-2 hover:opacity-90"
+                      className="rea-btn h-11 px-5 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold flex items-center gap-2 border border-primary/20 cursor-pointer"
                     >
                       <RefreshCw className="h-4 w-4" /> Re-run Decompiler
                     </button>
@@ -303,7 +304,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
               )}
 
               {data && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
+                <div className="rea-stagger grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
                   <StatBox label="DEX Units" value={data.job.totalDexCount} />
                   <StatBox label="Classes" value={data.job.decompiledClassCount} />
                   <StatBox label="Methods" value={data.job.totalMethodCount} />
@@ -313,12 +314,12 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
             </div>
 
             {data && data.dexVersions.length > 0 && (
-              <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
+              <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-2">
                 <h3 className="text-sm font-semibold text-ink-primary">DEX Units</h3>
                 {data.dexVersions.map((dv) => (
                   <div
                     key={dv.dexFileName}
-                    className="rounded-lg bg-surface-container p-2.5 flex flex-col gap-1 text-xs font-mono-code"
+                    className="rounded-xl border border-outline-variant/60 bg-surface-container p-2.5 flex flex-col gap-1 text-xs font-mono-code tabular-nums"
                   >
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="text-ink-primary">{dv.dexFileName} (DEX v{dv.version})</span>
@@ -337,7 +338,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
             )}
 
             {data && data.job.warnings.length > 0 && (
-              <div className="rounded-xl border border-caution/40 bg-caution-container/25 p-4 flex flex-col gap-2">
+              <div className="rea-surface-card rounded-2xl border border-caution/40 bg-caution-container/25 p-4 flex flex-col gap-2">
                 <div className="flex items-center gap-1.5 text-sm font-semibold text-caution">
                   <AlertTriangle className="h-4 w-4 shrink-0" />
                   Parser &amp; Opcode Diagnostics ({data.job.warnings.length})
@@ -365,8 +366,8 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
               body="Run the decompiler from the Status tab to inspect reconstructed Java-like source and Smali."
             />
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-3">
-              <div className="rounded-xl border border-outline-variant bg-surface-low p-2.5 flex flex-col gap-2 max-h-[680px]">
+            <div className="rea-enter grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-3">
+              <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-2.5 flex flex-col gap-2 max-h-[680px]">
                 <SearchBar value={classSearch} onChange={setClassSearch} placeholder="Filter classes…" />
                 <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-1 pr-1">
                   {filteredClasses.slice(0, visibleClassCount).map((cls) => (
@@ -374,9 +375,9 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                       key={cls.classId}
                       type="button"
                       onClick={() => setSelectedClassId(cls.classId)}
-                      className={`w-full shrink-0 text-left rounded-lg px-2.5 py-2 text-xs font-mono-code transition-colors ${
+                      className={`w-full shrink-0 text-left rounded-lg rea-press px-2.5 py-2 text-xs font-mono-code cursor-pointer transition-colors ${
                         cls.classId === selectedClassId
-                          ? 'bg-primary-container text-on-primary-container'
+                          ? 'bg-primary-container text-on-primary-container border border-primary/25'
                           : 'text-ink-secondary hover:bg-surface-container hover:text-ink-primary'
                       }`}
                     >
@@ -388,7 +389,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                     <button
                       type="button"
                       onClick={() => setVisibleClassCount((prev) => prev + 200)}
-                      className="w-full shrink-0 rounded-lg border border-outline-variant bg-surface-container px-2.5 py-2 text-[11px] font-semibold text-primary hover:opacity-90"
+                      className="rea-press w-full shrink-0 rounded-lg border border-outline-variant bg-surface-container px-2.5 py-2 text-[11px] font-semibold text-primary hover:bg-surface-high cursor-pointer"
                     >
                       Show more ({filteredClasses.length - visibleClassCount} remaining)
                     </button>
@@ -396,19 +397,24 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                 </div>
               </div>
 
-              <div className="rounded-xl border border-outline-variant bg-surface-low flex flex-col overflow-hidden min-h-[480px] max-h-[680px]">
+              <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low flex flex-col overflow-hidden min-h-[480px] max-h-[680px]">
                 <div className="p-2.5 border-b border-outline-variant flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-1.5">
-                    <FilterChip selected={codeFormat === 'JAVA'} onClick={() => setCodeFormat('JAVA')} label="Java-like" />
-                    <FilterChip selected={codeFormat === 'SMALI'} onClick={() => setCodeFormat('SMALI')} label="Smali" />
-                  </div>
+                  <SegmentedControl
+                    ariaLabel="Decompiled output format"
+                    value={codeFormat}
+                    onChange={setCodeFormat}
+                    options={[
+                      { value: 'JAVA', label: 'Java-like' },
+                      { value: 'SMALI', label: 'Smali' },
+                    ]}
+                  />
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
                       value={inClassFind}
                       onChange={(e) => setInClassFind(e.target.value)}
                       placeholder="Find in class…"
-                      className="h-8 rounded-lg border border-outline-variant bg-surface px-2.5 text-xs text-ink-primary focus:outline-none focus:border-primary"
+                      className="h-9 rounded-lg border border-outline-variant bg-surface px-2.5 text-xs text-ink-primary focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all"
                     />
                     <button
                       type="button"
@@ -416,7 +422,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                         await navigator.clipboard.writeText(activeCode);
                         showSnackbar('Copied decompiled code to clipboard.');
                       }}
-                      className="h-8 px-2.5 rounded-lg bg-surface-container text-xs text-ink-primary flex items-center gap-1 hover:bg-surface-high"
+                      className="rea-press h-9 px-3 rounded-lg border border-outline-variant bg-surface-container text-xs font-medium text-ink-primary flex items-center gap-1.5 hover:bg-surface-high cursor-pointer"
                     >
                       <Copy className="h-3.5 w-3.5" /> Copy
                     </button>
@@ -460,8 +466,8 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
             </div>
           )
         ) : tab === 'RESOURCES' ? (
-          <div className="flex flex-col gap-3">
-            <div className="rounded-xl border border-outline-variant bg-surface-container p-3 text-xs text-ink-secondary">
+          <div className="rea-enter flex flex-col gap-3">
+            <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-container p-3 text-xs text-ink-secondary">
               Decoded strictly from resources.arsc and res/**/*.xml. Arbitrary assets/ files remain separate and are never misclassified as Android resources.
             </div>
             <SearchBar value={resSearch} onChange={setResSearch} placeholder="Filter by @type, name, hex ID, or value…" />
@@ -481,7 +487,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                 {filteredResources.slice(0, 200).map((r, i) => (
                   <div
                     key={`${r.resourceIdHex}-${i}`}
-                    className="rounded-lg border border-outline-variant bg-surface-low px-3 py-2 flex items-center justify-between gap-3 text-xs font-mono-code"
+                    className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low px-3 py-2 flex items-center justify-between gap-3 text-xs font-mono-code"
                   >
                     <div className="min-w-0 flex-1">
                       <span className="text-primary">@{r.type}/{r.name}</span>
@@ -494,25 +500,25 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
             )}
           </div>
         ) : (
-          <div className="flex flex-col gap-3">
-            <div className="rounded-xl border border-outline-variant bg-surface-container p-3 text-xs text-ink-secondary">
+          <div className="rea-enter flex flex-col gap-3">
+            <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-container p-3 text-xs text-ink-secondary">
               Mapping files are stored per project and applied ONLY when explicitly enabled. Changing active mapping creates a separate cache key without altering extracted DEX files.
             </div>
             <button
               type="button"
               onClick={() => mappingInputRef.current?.click()}
-              className="h-11 px-4 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-2 self-start"
+              className="rea-btn rea-btn-primary h-11 px-4 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center justify-center gap-2 self-start cursor-pointer"
             >
               <FileUp className="h-4 w-4" /> Import R8 / ProGuard Mapping
             </button>
             {mappings.map((m) => (
               <div
                 key={m.id}
-                className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex items-center justify-between gap-3"
+                className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-3.5 flex items-center justify-between gap-3"
               >
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-ink-primary truncate">{m.fileName}</div>
-                  <div className="text-xs font-mono-code text-ink-secondary">
+                  <div className="text-xs font-mono-code text-ink-secondary tabular-nums">
                     {m.classMappingsCount} classes • {m.memberMappingsCount} members • {m.sha256Hex.slice(0, 12)}…
                   </div>
                 </div>
@@ -520,10 +526,10 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                   <button
                     type="button"
                     onClick={() => toggleMappingActive(m.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 ${
+                    className={`rea-press px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer border ${
                       m.isActive
-                        ? 'bg-ready-container text-ready'
-                        : 'bg-surface-container text-ink-secondary'
+                        ? 'bg-ready-container text-ready border-ready/30'
+                        : 'bg-surface-container text-ink-secondary border-outline-variant hover:text-ink-primary'
                     }`}
                   >
                     {m.isActive && <CheckCircle2 className="h-3.5 w-3.5" />}
@@ -532,7 +538,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                   <button
                     type="button"
                     onClick={() => deleteMapping(m.id)}
-                    className="p-2 rounded-lg text-error hover:bg-error-container/40"
+                    className="rea-press p-2 rounded-lg text-error hover:bg-error-container/40 cursor-pointer"
                     aria-label="Delete mapping"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -549,7 +555,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
 
 function StatBox({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded-lg bg-surface-container p-2.5">
+    <div className="rea-surface-card rounded-xl border border-outline-variant/60 bg-surface-container p-3">
       <div className="font-mono-code text-lg font-bold text-ink-primary tabular-nums">{value}</div>
       <div className="text-[11px] text-ink-secondary">{label}</div>
     </div>

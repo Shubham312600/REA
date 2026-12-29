@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
-  ChevronUp,
   ExternalLink,
   GitPullRequest,
-  Loader2,
   RefreshCw,
 } from 'lucide-react';
 import {
@@ -138,10 +136,12 @@ export const SafeGitChangesetsPanel: React.FC<SafeGitChangesetsPanelProps> = ({
   };
 
   return (
-    <section className="shrink-0 rounded-xl border border-outline-variant bg-surface p-3 flex flex-col gap-2.5">
+    <section className="rea-surface-card shrink-0 rounded-2xl border border-outline-variant bg-surface p-3.5 flex flex-col gap-2.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <GitPullRequest className="h-4 w-4 text-primary shrink-0" />
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="h-8 w-8 rounded-xl bg-primary-container text-primary flex items-center justify-center shrink-0">
+            <GitPullRequest className="h-4 w-4" />
+          </div>
           <div className="min-w-0">
             <h3 className="text-xs font-semibold text-ink-primary truncate">
               Safe Git Changesets
@@ -156,19 +156,19 @@ export const SafeGitChangesetsPanel: React.FC<SafeGitChangesetsPanelProps> = ({
           onClick={() => void loadChangesets()}
           disabled={loading}
           aria-label="Refresh changesets"
-          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-outline-variant bg-surface-low text-ink-secondary hover:text-ink-primary hover:bg-surface-container disabled:opacity-50 shrink-0"
+          className="rea-press min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl border border-outline-variant bg-surface-low text-ink-secondary hover:text-ink-primary hover:border-primary/45 hover:bg-surface-container cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
       {errorText && (
-        <div className="rounded-lg border border-error/40 bg-error-container/50 px-3 py-2 text-[11px] text-ink-primary flex items-center justify-between gap-2">
+        <div className="rea-enter rounded-xl border border-error/40 bg-error-container/50 px-3 py-2 text-[11px] text-ink-primary flex items-center justify-between gap-2">
           <span className="min-w-0 break-words">{errorText}</span>
           <button
             type="button"
             onClick={() => void loadChangesets()}
-            className="text-[11px] font-semibold text-primary shrink-0 whitespace-nowrap"
+            className="rea-press text-[11px] font-semibold text-primary shrink-0 whitespace-nowrap cursor-pointer"
           >
             Retry
           </button>
@@ -176,8 +176,9 @@ export const SafeGitChangesetsPanel: React.FC<SafeGitChangesetsPanelProps> = ({
       )}
 
       {loading && changesets.length === 0 ? (
-        <div className="text-[11px] text-ink-secondary flex items-center gap-1.5 py-2">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading durable changesets…
+        <div className="flex flex-col gap-2 py-2" aria-label="Loading durable changesets">
+          <div className="rea-shimmer h-3.5 w-1/2 rounded-md" />
+          <div className="rea-shimmer h-10 w-full rounded-xl" />
         </div>
       ) : changesets.length === 0 ? (
         <div className="text-[11px] text-ink-secondary py-1">
@@ -197,7 +198,7 @@ export const SafeGitChangesetsPanel: React.FC<SafeGitChangesetsPanelProps> = ({
                   type="button"
                   onClick={() => setExpandedId(expanded ? null : cs.id)}
                   aria-expanded={expanded}
-                  className="w-full text-left flex items-start justify-between gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+                  className="rea-press w-full text-left flex items-start justify-between gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-lg"
                 >
                   <div className="min-w-0 flex flex-col gap-0.5">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
@@ -216,21 +217,21 @@ export const SafeGitChangesetsPanel: React.FC<SafeGitChangesetsPanelProps> = ({
                         {GIT_WORKFLOW_LABELS[cs.status]}
                       </span>
                     </div>
-                    <div className="text-[11px] font-mono-code text-ink-secondary break-all">
+                    <div className="text-[11px] font-mono-code text-ink-secondary tabular-nums break-all">
                       {cs.provider} · {cs.repository} · {cs.baseBranch}
                       {cs.baseCommitSha ? ` (${cs.baseCommitSha.slice(0, 7)})` : ''}
                       {cs.filesChanged.length > 0 ? ` · ${cs.filesChanged.length} file(s)` : ''}
                     </div>
                   </div>
-                  {expanded ? (
-                    <ChevronUp className="h-4 w-4 text-ink-secondary shrink-0 mt-0.5" />
-                  ) : (
-                    <ChevronDown className="h-4 w-4 text-ink-secondary shrink-0 mt-0.5" />
-                  )}
+                  <ChevronDown
+                    className={`h-4 w-4 text-ink-secondary shrink-0 mt-0.5 transition-transform duration-200 ${
+                      expanded ? 'rotate-180' : ''
+                    }`}
+                  />
                 </button>
 
                 {expanded && (
-                  <div className="flex flex-col gap-2 pt-1 text-[11px]">
+                  <div className="rea-enter flex flex-col gap-2 pt-1 text-[11px]">
                     <div className="flex flex-wrap gap-x-3 gap-y-1 text-ink-secondary">
                       <span>
                         Review: <strong className="text-ink-primary">{cs.reviewerDecision}</strong>
@@ -300,12 +301,12 @@ export const SafeGitChangesetsPanel: React.FC<SafeGitChangesetsPanelProps> = ({
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => void handleTransition(cs, next)}
-                                className={`min-h-[34px] px-3 py-1 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap disabled:opacity-45 ${
+                                className={`rea-btn min-h-[34px] px-3 py-1 rounded-xl text-[11px] font-semibold border whitespace-nowrap cursor-pointer disabled:opacity-45 ${
                                   isDestructive
                                     ? 'border-error/40 text-error bg-surface-low hover:bg-error-container/40'
                                     : next === 'ready_to_push' || next === 'pushed'
-                                      ? 'border-primary bg-primary text-on-primary hover:opacity-90'
-                                      : 'border-outline-variant bg-surface-low text-ink-primary hover:bg-surface-container'
+                                      ? 'rea-btn-primary border-primary bg-primary text-on-primary hover:opacity-95'
+                                      : 'border-outline-variant bg-surface-low text-ink-primary hover:border-primary/45 hover:bg-surface-container'
                                 }`}
                               >
                                 {busyId === `${cs.id}:${next}` ? 'Updating…' : TRANSITION_BUTTON_LABELS[next]}

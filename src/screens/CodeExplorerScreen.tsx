@@ -43,6 +43,7 @@ import {
   StatusChip,
   SubScreenTopBar,
 } from '../components/WorkstationUI';
+import { SegmentedControl } from '../ui/primitives';
 
 const ALL_SCOPES: SearchScope[] = [
   'CLASS_PACKAGE',
@@ -343,7 +344,7 @@ export function CodeExplorerScreen({
               <button
                 type="button"
                 onClick={() => navigate({ name: 'decompiler', projectId })}
-                className="w-full h-11 rounded-xl bg-primary text-on-primary text-xs font-semibold"
+                className="rea-btn rea-btn-primary w-full h-11 rounded-xl bg-primary text-on-primary text-xs font-semibold cursor-pointer"
               >
                 Open Decompiler
               </button>
@@ -365,7 +366,7 @@ export function CodeExplorerScreen({
             <button
               type="button"
               onClick={() => navigate({ name: 'preview', projectId, documentId: activeDocId.slice(4) })}
-              className="h-9 px-3 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold flex items-center gap-1.5"
+              className="rea-press h-9 px-3 rounded-lg bg-primary-container text-on-primary-container border border-primary/20 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Layers className="h-3.5 w-3.5" /> Preview Layout
             </button>
@@ -374,29 +375,17 @@ export function CodeExplorerScreen({
       />
 
       {/* Mobile Pane Switcher */}
-      <div className="flex lg:hidden items-center gap-2 px-3 py-2 border-b border-outline-variant bg-surface-low shrink-0">
-        <button
-          type="button"
-          onClick={() => setMobilePane('BROWSE')}
-          className={`flex-1 h-8 rounded-lg text-xs font-semibold transition-colors ${
-            mobilePane === 'BROWSE'
-              ? 'bg-primary-container text-on-primary-container'
-              : 'bg-surface text-ink-secondary hover:bg-surface-container'
-          }`}
-        >
-          Browse Files
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobilePane('VIEW')}
-          className={`flex-1 h-8 rounded-lg text-xs font-semibold transition-colors truncate px-2 ${
-            mobilePane === 'VIEW'
-              ? 'bg-primary-container text-on-primary-container'
-              : 'bg-surface text-ink-secondary hover:bg-surface-container'
-          }`}
-        >
-          {activeDoc ? `Code: ${activeDoc.title.split('/').pop()}` : 'Code Viewer'}
-        </button>
+      <div className="flex lg:hidden px-3 py-2 border-b border-outline-variant bg-surface-low shrink-0">
+        <SegmentedControl
+          ariaLabel="Code Explorer mobile pane"
+          value={mobilePane}
+          onChange={setMobilePane}
+          className="w-full grid grid-cols-2"
+          options={[
+            { value: 'BROWSE', label: 'Browse Files' },
+            { value: 'VIEW', label: activeDoc ? `Code: ${activeDoc.title.split('/').pop()}` : 'Code Viewer' },
+          ]}
+        />
       </div>
 
       <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[310px_1fr] overflow-hidden">
@@ -412,10 +401,10 @@ export function CodeExplorerScreen({
                 key={t}
                 type="button"
                 onClick={() => setLeftTab(t)}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                className={`rea-press px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   leftTab === t
-                    ? 'bg-primary-container text-on-primary-container'
-                    : 'text-ink-secondary hover:bg-surface-container'
+                    ? 'bg-primary-container text-on-primary-container border border-primary/20'
+                    : 'text-ink-secondary hover:bg-surface-container hover:text-ink-primary'
                 }`}
               >
                 {t === 'TREE' ? 'Packages' : t === 'FILES' ? 'Resources' : t === 'SEARCH' ? 'Search' : t === 'BOOKMARKS' ? 'Bookmarks' : 'Recents'}
@@ -494,15 +483,15 @@ export function CodeExplorerScreen({
           )}
 
           {leftTab === 'SEARCH' && (
-            <div className="flex-1 min-h-0 flex flex-col p-2 gap-2 overflow-hidden">
+            <div className="rea-enter flex-1 min-h-0 flex flex-col p-2 gap-2 overflow-hidden">
               <div className="relative">
-                <Search className="h-3.5 w-3.5 text-ink-secondary absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <Search className="h-3.5 w-3.5 text-ink-secondary absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Search symbols, strings, code…"
-                  className="w-full h-9 rounded-lg border border-outline-variant bg-surface pl-8 pr-2 text-xs text-ink-primary focus:outline-none focus:border-primary"
+                  className="w-full h-9 rounded-lg border border-outline-variant bg-surface pl-8 pr-2 text-xs text-ink-primary focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all"
                 />
               </div>
               <div className="flex items-center gap-1 flex-wrap">
@@ -511,8 +500,10 @@ export function CodeExplorerScreen({
                     key={m}
                     type="button"
                     onClick={() => setMatchMode(m)}
-                    className={`px-2 py-1 rounded text-[10px] font-mono-code ${
-                      matchMode === m ? 'bg-primary-container text-on-primary-container' : 'bg-surface-container text-ink-secondary'
+                    className={`rea-press px-2 py-1 rounded text-[10px] font-mono-code cursor-pointer transition-colors ${
+                      matchMode === m
+                        ? 'bg-primary-container text-on-primary-container border border-primary/25'
+                        : 'bg-surface-container text-ink-secondary hover:text-ink-primary'
                     }`}
                   >
                     {m}
@@ -523,8 +514,10 @@ export function CodeExplorerScreen({
                   aria-label="Toggle case sensitivity"
                   aria-pressed={caseSensitive}
                   onClick={() => setCaseSensitive((v) => !v)}
-                  className={`px-2 py-1 rounded text-[10px] font-mono-code ${
-                    caseSensitive ? 'bg-primary-container text-on-primary-container' : 'bg-surface-container text-ink-secondary'
+                  className={`rea-press px-2 py-1 rounded text-[10px] font-mono-code cursor-pointer transition-colors ${
+                    caseSensitive
+                      ? 'bg-primary-container text-on-primary-container border border-primary/25'
+                      : 'bg-surface-container text-ink-secondary hover:text-ink-primary'
                   }`}
                 >
                   Aa
@@ -543,18 +536,18 @@ export function CodeExplorerScreen({
                         return next;
                       })
                     }
-                    className={`px-2 py-0.5 rounded text-[10px] whitespace-nowrap ${
+                    className={`rea-press px-2 py-0.5 rounded text-[10px] whitespace-nowrap cursor-pointer transition-colors ${
                       activeScopes.has(s)
                         ? 'bg-primary text-on-primary'
-                        : 'bg-surface-container text-ink-secondary'
+                        : 'bg-surface-container text-ink-secondary hover:text-ink-primary'
                     }`}
                   >
                     {s.replace(/_/g, ' ')}
                   </button>
                 ))}
               </div>
-              <div className="flex items-center justify-between gap-1.5 rounded-lg bg-surface-container px-2 py-1.5">
-                <div className="text-[10px] font-mono-code text-ink-secondary truncate flex items-center gap-1">
+              <div className="flex items-center justify-between gap-1.5 rounded-lg border border-outline-variant/60 bg-surface-container px-2 py-1.5">
+                <div className="text-[10px] font-mono-code text-ink-secondary truncate flex items-center gap-1 tabular-nums">
                   {indexReport ? (
                     indexReport.healthy ? (
                       <CheckCircle2 className="h-3 w-3 text-ready shrink-0" />
@@ -574,7 +567,7 @@ export function CodeExplorerScreen({
                   <button
                     type="button"
                     onClick={handleCheckIndex}
-                    className="px-1.5 py-0.5 rounded bg-surface-low text-[10px] font-medium text-ink-primary hover:bg-surface-high"
+                    className="rea-press px-1.5 py-0.5 rounded bg-surface-low text-[10px] font-medium text-ink-primary hover:bg-surface-high cursor-pointer"
                   >
                     Check
                   </button>
@@ -582,7 +575,7 @@ export function CodeExplorerScreen({
                     type="button"
                     onClick={handleRebuildIndex}
                     aria-label="Rebuild search index"
-                    className="px-1.5 py-0.5 rounded bg-surface-low text-[10px] font-medium text-primary hover:bg-surface-high flex items-center gap-0.5"
+                    className="rea-press px-1.5 py-0.5 rounded bg-surface-low text-[10px] font-medium text-primary hover:bg-surface-high flex items-center gap-0.5 cursor-pointer"
                   >
                     <RefreshCw className="h-2.5 w-2.5" /> Rebuild
                   </button>
@@ -685,18 +678,15 @@ export function CodeExplorerScreen({
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
                   {activeDocId?.startsWith('class:') && (
-                    <>
-                      <FilterChip
-                        selected={format === 'JAVA_LIKE_RECONSTRUCTED'}
-                        onClick={() => setFormat('JAVA_LIKE_RECONSTRUCTED')}
-                        label="Java-like"
-                      />
-                      <FilterChip
-                        selected={format === 'SMALI'}
-                        onClick={() => setFormat('SMALI')}
-                        label="Smali"
-                      />
-                    </>
+                    <SegmentedControl
+                      ariaLabel="Code format"
+                      value={format === 'SMALI' ? 'SMALI' : 'JAVA_LIKE_RECONSTRUCTED'}
+                      onChange={setFormat}
+                      options={[
+                        { value: 'JAVA_LIKE_RECONSTRUCTED', label: 'Java-like' },
+                        { value: 'SMALI', label: 'Smali' },
+                      ]}
+                    />
                   )}
                   {!activeDoc.hasLines && <StatusChip label="Decompiled (no debug lines)" tone="secondary" />}
                   <input
@@ -704,14 +694,14 @@ export function CodeExplorerScreen({
                     value={inDocFind}
                     onChange={(e) => setInDocFind(e.target.value)}
                     placeholder="Find…"
-                    className="h-8 w-28 rounded-lg border border-outline-variant bg-surface px-2 text-xs text-ink-primary focus:outline-none focus:border-primary"
+                    className="h-8 w-28 rounded-lg border border-outline-variant bg-surface px-2 text-xs text-ink-primary focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all"
                   />
                   <button
                     type="button"
                     onClick={() => updatePrefs({ wordWrap: !prefs.wordWrap })}
                     aria-label="Toggle word wrap"
                     title="Toggle word wrap"
-                    className={`h-8 w-8 rounded-lg flex items-center justify-center ${
+                    className={`rea-press h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
                       prefs.wordWrap ? 'bg-primary-container text-on-primary-container' : 'hover:bg-surface-container text-ink-secondary'
                     }`}
                   >
@@ -723,7 +713,7 @@ export function CodeExplorerScreen({
                     aria-label={isBookmarked ? 'Remove bookmark' : 'Add bookmark'}
                     aria-pressed={isBookmarked}
                     title="Toggle bookmark"
-                    className={`h-8 w-8 rounded-lg flex items-center justify-center ${
+                    className={`rea-press h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
                       isBookmarked ? 'bg-primary-container text-primary' : 'hover:bg-surface-container text-ink-secondary'
                     }`}
                   >
@@ -740,7 +730,7 @@ export function CodeExplorerScreen({
                       })
                     }
                     title="Open Call Graph & Timeline"
-                    className="h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-container text-primary"
+                    className="rea-press h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-container text-primary cursor-pointer"
                   >
                     <GitBranch className="h-4 w-4" />
                   </button>
@@ -759,7 +749,7 @@ export function CodeExplorerScreen({
                       navigate({ name: 'editor', projectId, initialArtifactId });
                     }}
                     title="Open in Code Editor"
-                    className="h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-container text-ready"
+                    className="rea-press h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-container text-ready cursor-pointer"
                   >
                     <FileEdit className="h-4 w-4" />
                   </button>
@@ -770,7 +760,7 @@ export function CodeExplorerScreen({
                       showSnackbar('Copied to clipboard.');
                     }}
                     title="Copy document"
-                    className="h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-container text-ink-secondary"
+                    className="rea-press h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-container text-ink-secondary cursor-pointer"
                   >
                     <Copy className="h-4 w-4" />
                   </button>
@@ -794,18 +784,18 @@ export function CodeExplorerScreen({
                       type="button"
                       disabled={activeDoc.arscMeta.page <= 0}
                       onClick={() => setArscPage((p) => Math.max(0, p - 1))}
-                      className="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary disabled:opacity-40"
+                      className="rea-press h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary disabled:opacity-40 cursor-pointer"
                     >
                       Prev
                     </button>
-                    <span className="text-[11px] font-mono-code text-ink-secondary px-1">
+                    <span className="text-[11px] font-mono-code text-ink-secondary px-1 tabular-nums">
                       {activeDoc.arscMeta.page + 1}/{activeDoc.arscMeta.totalPages}
                     </span>
                     <button
                       type="button"
                       disabled={activeDoc.arscMeta.page + 1 >= activeDoc.arscMeta.totalPages}
                       onClick={() => setArscPage((p) => p + 1)}
-                      className="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary disabled:opacity-40"
+                      className="rea-press h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary disabled:opacity-40 cursor-pointer"
                     >
                       Next
                     </button>
@@ -835,7 +825,7 @@ export function CodeExplorerScreen({
                     >
                       {prefs.showGutter && (
                         <span
-                          className={`w-9 pr-2.5 text-right select-none shrink-0 ${
+                          className={`w-9 pr-2.5 text-right select-none shrink-0 tabular-nums ${
                             activeDoc.hasLines ? 'text-ink-secondary/60' : 'text-ink-secondary/40 italic'
                           }`}
                         >

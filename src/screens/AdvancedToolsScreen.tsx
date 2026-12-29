@@ -322,7 +322,7 @@ export function AdvancedToolsScreen({
               type="button"
               onClick={runAnalysis}
               disabled={running || !extraction}
-              className="h-9 px-3 rounded-lg bg-primary text-on-primary text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45 hover:opacity-90"
+              className="rea-btn rea-btn-primary h-9 px-3 rounded-lg bg-primary text-on-primary text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45 hover:opacity-90 cursor-pointer"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${running ? 'animate-spin' : ''}`} />
               <span>{snapshot ? 'Re-Run' : 'Run Analysis'}</span>
@@ -332,7 +332,7 @@ export function AdvancedToolsScreen({
               onClick={exportReport}
               disabled={!snapshot}
               aria-label="Export redacted JSON report"
-              className="h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1 disabled:opacity-40 hover:bg-surface-container"
+              className="rea-press h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-low text-xs text-ink-primary flex items-center gap-1 disabled:opacity-40 hover:bg-surface-container cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Export</span>
@@ -341,7 +341,7 @@ export function AdvancedToolsScreen({
               type="button"
               onClick={() => setConfirmDeleteOpen(true)}
               aria-label="Delete project advanced inspection data"
-              className="h-9 px-2.5 rounded-lg border border-error/40 bg-surface-low text-xs text-error flex items-center gap-1 hover:bg-error-container/30"
+              className="rea-press h-9 px-2.5 rounded-lg border border-error/40 bg-surface-low text-xs text-error flex items-center gap-1 hover:bg-error-container/30 cursor-pointer"
             >
               <Trash2 className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Clear</span>
@@ -350,9 +350,9 @@ export function AdvancedToolsScreen({
         }
       />
 
-      <div className="w-full max-w-[1160px] mx-auto px-4 py-3 flex flex-col gap-3 pb-10">
+      <div className="rea-enter w-full max-w-[1160px] mx-auto px-4 py-3 flex flex-col gap-3 pb-10">
         {/* Privacy & Data Governance Bar */}
-        <div className="rounded-xl border border-info/40 bg-info-container/45 px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
+        <div className="rea-surface-card rounded-xl border border-info/40 bg-info-container/45 px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
           <div className="flex items-center gap-2 text-xs text-ink-primary min-w-0 flex-1">
             <Shield className="h-4 w-4 text-info shrink-0" />
             <span className="leading-snug">
@@ -363,7 +363,7 @@ export function AdvancedToolsScreen({
             <button
               type="button"
               onClick={toggleRuntimePause}
-              className="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-[11px] font-medium text-ink-primary flex items-center gap-1.5 hover:bg-surface-container"
+              className="rea-press h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-[11px] font-medium text-ink-primary flex items-center gap-1.5 hover:bg-surface-container cursor-pointer"
             >
               {privacy.runtimeCollectionPaused ? (
                 <>
@@ -376,7 +376,7 @@ export function AdvancedToolsScreen({
               )}
             </button>
             {snapshot && (
-              <span className="text-[11px] font-mono-code text-ink-secondary">
+              <span className="text-[11px] font-mono-code tabular-nums text-ink-secondary">
                 {formatTimestamp(snapshot.generatedAtEpochMs)}
               </span>
             )}
@@ -384,7 +384,7 @@ export function AdvancedToolsScreen({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-1">
           {TABS.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;
@@ -393,7 +393,7 @@ export function AdvancedToolsScreen({
                 key={t.id}
                 type="button"
                 onClick={() => setActiveTab(t.id)}
-                className={`h-9 px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border flex items-center gap-1.5 transition-colors ${
+                className={`rea-press h-9 px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border flex items-center gap-1.5 transition-colors cursor-pointer ${
                   active
                     ? 'bg-primary-container border-primary/40 text-on-primary-container'
                     : 'bg-surface-low border-outline-variant text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
@@ -416,28 +416,28 @@ export function AdvancedToolsScreen({
 
         {/* 1. DASHBOARD / CAPABILITIES */}
         {activeTab === 'DASHBOARD' && (
-          <div className="flex flex-col gap-3">
+          <div key="DASHBOARD" className="rea-enter flex flex-col gap-3">
             {snapshot && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div className="rounded-xl border border-outline-variant bg-surface-low p-3">
+              <div className="rea-stagger grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low p-3">
                   <div className="text-[11px] text-ink-secondary">Native Libraries</div>
-                  <div className="font-mono-code text-lg font-bold text-ink-primary">{snapshot.nativeReport.libraries.length}</div>
+                  <div className="font-mono-code tabular-nums text-lg font-bold text-ink-primary">{snapshot.nativeReport.libraries.length}</div>
                   <div className="text-[10px] text-ink-secondary">{snapshot.nativeReport.abisDetected.join(', ') || 'None'}</div>
                 </div>
-                <div className="rounded-xl border border-outline-variant bg-surface-low p-3">
+                <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low p-3">
                   <div className="text-[11px] text-ink-secondary">Static Net Indicators</div>
-                  <div className="font-mono-code text-lg font-bold text-ink-primary">{snapshot.networkReport.staticIndicators.length}</div>
-                  <div className="text-[10px] text-ink-secondary">{snapshot.networkReport.runtimeObservations.length} runtime observed</div>
+                  <div className="font-mono-code tabular-nums text-lg font-bold text-ink-primary">{snapshot.networkReport.staticIndicators.length}</div>
+                  <div className="text-[10px] text-ink-secondary tabular-nums">{snapshot.networkReport.runtimeObservations.length} runtime observed</div>
                 </div>
-                <div className="rounded-xl border border-outline-variant bg-surface-low p-3">
+                <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low p-3">
                   <div className="text-[11px] text-ink-secondary">Packaged DB Files</div>
-                  <div className="font-mono-code text-lg font-bold text-ink-primary">{snapshot.databaseReport.databaseFiles.length}</div>
-                  <div className="text-[10px] text-ink-secondary">{snapshot.databaseReport.redactedFieldCount} sensitive cols flagged</div>
+                  <div className="font-mono-code tabular-nums text-lg font-bold text-ink-primary">{snapshot.databaseReport.databaseFiles.length}</div>
+                  <div className="text-[10px] text-ink-secondary tabular-nums">{snapshot.databaseReport.redactedFieldCount} sensitive cols flagged</div>
                 </div>
-                <div className="rounded-xl border border-outline-variant bg-surface-low p-3">
+                <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low p-3">
                   <div className="text-[11px] text-ink-secondary">Diagnostics</div>
-                  <div className="font-mono-code text-lg font-bold text-ink-primary">{snapshot.diagnostics.length}</div>
-                  <div className="text-[10px] text-ink-secondary">{snapshot.manifestReport.exportedComponentCount} exported comps</div>
+                  <div className="font-mono-code tabular-nums text-lg font-bold text-ink-primary">{snapshot.diagnostics.length}</div>
+                  <div className="text-[10px] text-ink-secondary tabular-nums">{snapshot.manifestReport.exportedComponentCount} exported comps</div>
                 </div>
               </div>
             )}
@@ -449,7 +449,7 @@ export function AdvancedToolsScreen({
                 return (
                   <div
                     key={cap.id}
-                    className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2"
+                    className="rea-surface-card rea-card-hover rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -471,7 +471,7 @@ export function AdvancedToolsScreen({
                         <button
                           type="button"
                           onClick={() => toggleToolEnabled(cap.id)}
-                          className="h-7 px-2.5 rounded-md border border-outline-variant text-[11px] font-medium text-ink-primary hover:bg-surface-container shrink-0"
+                          className="rea-press h-7 px-2.5 rounded-md border border-outline-variant text-[11px] font-medium text-ink-primary hover:bg-surface-container shrink-0 cursor-pointer"
                         >
                           {isDisabled ? 'Enable' : 'Disable'}
                         </button>
@@ -504,32 +504,32 @@ export function AdvancedToolsScreen({
               body="This APK does not contain any lib/<abi>/*.so files inside the extracted artifact registry."
             />
           ) : (
-            <div className="flex flex-col gap-3">
-              <div className="rounded-xl border border-outline-variant bg-surface-low px-3.5 py-2.5 text-xs text-ink-secondary flex items-center justify-between gap-2 flex-wrap">
+            <div key="NATIVE_ELF" className="rea-enter flex flex-col gap-3">
+              <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low px-3.5 py-2.5 text-xs text-ink-secondary flex items-center justify-between gap-2 flex-wrap">
                 <span>
                   <strong className="text-ink-primary">Executed any library:</strong> No (static binary parser only) • ABIs: {snapshot.nativeReport.abisDetected.join(', ') || 'None'}
                 </span>
-                <span className="font-mono-code text-[11px]">
+                <span className="font-mono-code tabular-nums text-[11px]">
                   Limits: {formatByteSize(snapshot.nativeReport.parserLimits.maxFileBytes)}/file • {snapshot.nativeReport.parserLimits.maxSymbols} syms
                 </span>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-3">
-                <div className="rounded-xl border border-outline-variant bg-surface-low p-2.5 flex flex-col gap-1.5 max-h-[560px] overflow-y-auto">
-                  <div className="text-xs font-semibold text-ink-primary px-1">Libraries ({snapshot.nativeReport.libraries.length})</div>
+                <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low p-2.5 flex flex-col gap-1.5 max-h-[560px] overflow-y-auto">
+                  <div className="text-xs font-semibold text-ink-primary px-1 tabular-nums">Libraries ({snapshot.nativeReport.libraries.length})</div>
                   {snapshot.nativeReport.elfResults.map((res) => (
                     <button
                       key={res.archivePath}
                       type="button"
                       onClick={() => setSelectedElfPath(res.archivePath)}
-                      className={`text-left rounded-lg p-2 flex flex-col gap-0.5 transition-colors ${
+                      className={`rea-press text-left rounded-lg p-2 flex flex-col gap-0.5 transition-colors cursor-pointer ${
                         selectedElf?.archivePath === res.archivePath
                           ? 'bg-primary-container text-on-primary-container'
                           : 'hover:bg-surface-container text-ink-primary'
                       }`}
                     >
                       <span className="text-xs font-mono-code truncate">{res.archivePath.split('/').pop()}</span>
-                      <div className="flex items-center justify-between gap-1 text-[10px] opacity-80">
+                      <div className="flex items-center justify-between gap-1 text-[10px] opacity-80 tabular-nums">
                         <span>{res.abi} • {formatByteSize(res.byteSize)}</span>
                         <span>{res.parseStatus}</span>
                       </div>
@@ -538,7 +538,7 @@ export function AdvancedToolsScreen({
                 </div>
 
                 {selectedElf && (
-                  <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+                  <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="font-mono-code text-sm font-semibold text-ink-primary break-all">{selectedElf.archivePath}</div>
                       <StatusChip
@@ -612,7 +612,7 @@ export function AdvancedToolsScreen({
                     {selectedElf.sections.length > 0 && (
                       <div>
                         <div className="text-xs font-semibold text-ink-primary mb-1">Sections ({selectedElf.sectionCount})</div>
-                        <div className="overflow-x-auto rounded-lg border border-outline-variant">
+                        <div className="shrink-0 overflow-x-auto rounded-lg border border-outline-variant">
                           <table className="w-full text-[11px] font-mono-code text-left">
                             <thead className="bg-surface-container text-ink-secondary">
                               <tr><th className="px-2 py-1.5">Name</th><th className="px-2 py-1.5">Type</th><th className="px-2 py-1.5">Flags</th><th className="px-2 py-1.5">Offset</th><th className="px-2 py-1.5">Size</th></tr>
@@ -684,13 +684,13 @@ export function AdvancedToolsScreen({
               body="Analyzes declared network permissions, cleartext config, network_security_config.xml, and static URL references without intercepting traffic."
             />
           ) : (
-            <div className="flex flex-col gap-3">
+            <div key="NETWORK" className="rea-enter flex flex-col gap-3">
               <div className="rounded-xl border border-caution/40 bg-caution-container/40 px-3.5 py-2.5 text-xs text-caution">
                 <strong>Evidence Boundary:</strong> {snapshot.networkReport.falsePositiveNotice}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2">
+                <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-ink-primary">Static Network Indicators ({snapshot.networkReport.staticIndicators.length})</span>
                     <StatusChip label="STATIC ONLY" tone="info" />
@@ -893,7 +893,7 @@ export function AdvancedToolsScreen({
                               const res = runReadOnlySqliteInspectQuery(db, queryText, 50, rawBytes ?? undefined);
                               setDbQueryResultMap((prev) => ({ ...prev, [db.archivePath]: res }));
                             }}
-                            className="h-8 px-3 rounded-md bg-primary text-on-primary text-[11px] font-semibold shrink-0 hover:opacity-90"
+                            className="rea-btn rea-btn-primary h-8 px-3 rounded-md bg-primary text-on-primary text-[11px] font-semibold shrink-0 hover:opacity-90 cursor-pointer"
                           >
                             Run Read-Only
                           </button>
@@ -905,7 +905,7 @@ export function AdvancedToolsScreen({
                             ) : (
                               <>
                                 <div className="text-[10px] text-ink-secondary">{queryResult.note}</div>
-                                <div className="overflow-x-auto rounded border border-outline-variant">
+                                <div className="shrink-0 overflow-x-auto rounded border border-outline-variant">
                                   <table className="w-full text-[10px] font-mono-code text-left">
                                     <thead className="bg-surface-container text-ink-secondary">
                                       <tr>
@@ -1054,8 +1054,8 @@ export function AdvancedToolsScreen({
 
         {/* 5b. SECURITY POSTURE & SARIF 2.1.0 EXPORT */}
         {activeTab === 'SECURITY' && extraction && (
-          <div className="flex flex-col gap-3">
-            <div className="rounded-xl border border-info/40 bg-info-container/40 px-3.5 py-2.5 text-xs text-ink-primary flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div key="SECURITY" className="rea-enter flex flex-col gap-3">
+            <div className="rea-surface-card rounded-xl border border-info/40 bg-info-container/40 px-3.5 py-2.5 text-xs text-ink-primary flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <span className="leading-snug">
                 <strong>Static Posture Only:</strong> {combinedSecurity.caveat}
               </span>
@@ -1063,7 +1063,7 @@ export function AdvancedToolsScreen({
                 <button
                   type="button"
                   onClick={() => exportSecurityFormat('sarif')}
-                  className="h-8 px-2.5 rounded-lg bg-primary text-on-primary text-[11px] font-semibold flex items-center gap-1 hover:opacity-90"
+                  className="rea-btn rea-btn-primary h-8 px-2.5 rounded-lg bg-primary text-on-primary text-[11px] font-semibold flex items-center gap-1 hover:opacity-90 cursor-pointer"
                 >
                   <Download className="h-3 w-3" />
                   SARIF 2.1.0
@@ -1071,40 +1071,40 @@ export function AdvancedToolsScreen({
                 <button
                   type="button"
                   onClick={() => exportSecurityFormat('json')}
-                  className="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-[11px] font-medium text-ink-primary hover:bg-surface-container"
+                  className="rea-press h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-[11px] font-medium text-ink-primary hover:bg-surface-container cursor-pointer"
                 >
                   JSON
                 </button>
                 <button
                   type="button"
                   onClick={() => exportSecurityFormat('markdown')}
-                  className="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-[11px] font-medium text-ink-primary hover:bg-surface-container"
+                  className="rea-press h-8 px-2.5 rounded-lg border border-outline-variant bg-surface text-[11px] font-medium text-ink-primary hover:bg-surface-container cursor-pointer"
                 >
                   Markdown
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-              <div className="rounded-lg border border-outline-variant bg-surface-low p-2.5">
+            <div className="rea-stagger grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+              <div className="rea-surface-card rounded-lg border border-outline-variant bg-surface-low p-2.5">
                 <div className="text-ink-secondary">Active Findings</div>
-                <div className="font-mono-code text-base font-bold text-ink-primary">{securitySummary.totalActive}</div>
+                <div className="font-mono-code tabular-nums text-base font-bold text-ink-primary">{securitySummary.totalActive}</div>
               </div>
-              <div className="rounded-lg border border-outline-variant bg-surface-low p-2.5">
+              <div className="rea-surface-card rounded-lg border border-outline-variant bg-surface-low p-2.5">
                 <div className="text-ink-secondary">High</div>
-                <div className="font-mono-code text-base font-bold text-error">{securitySummary.bySeverity.HIGH}</div>
+                <div className="font-mono-code tabular-nums text-base font-bold text-error">{securitySummary.bySeverity.HIGH}</div>
               </div>
-              <div className="rounded-lg border border-outline-variant bg-surface-low p-2.5">
+              <div className="rea-surface-card rounded-lg border border-outline-variant bg-surface-low p-2.5">
                 <div className="text-ink-secondary">Medium</div>
-                <div className="font-mono-code text-base font-bold text-caution">{securitySummary.bySeverity.MEDIUM}</div>
+                <div className="font-mono-code tabular-nums text-base font-bold text-caution">{securitySummary.bySeverity.MEDIUM}</div>
               </div>
-              <div className="rounded-lg border border-outline-variant bg-surface-low p-2.5">
+              <div className="rea-surface-card rounded-lg border border-outline-variant bg-surface-low p-2.5">
                 <div className="text-ink-secondary">Low / Info</div>
-                <div className="font-mono-code text-base font-bold text-ink-primary">{securitySummary.bySeverity.LOW + securitySummary.bySeverity.INFO}</div>
+                <div className="font-mono-code tabular-nums text-base font-bold text-ink-primary">{securitySummary.bySeverity.LOW + securitySummary.bySeverity.INFO}</div>
               </div>
-              <div className="rounded-lg border border-outline-variant bg-surface-low p-2.5">
+              <div className="rea-surface-card rounded-lg border border-outline-variant bg-surface-low p-2.5">
                 <div className="text-ink-secondary">Evidence Gaps</div>
-                <div className="font-mono-code text-base font-bold text-ink-primary">{securitySummary.missingEvidenceCount}</div>
+                <div className="font-mono-code tabular-nums text-base font-bold text-ink-primary">{securitySummary.missingEvidenceCount}</div>
               </div>
             </div>
 
@@ -1209,7 +1209,7 @@ export function AdvancedToolsScreen({
 
         {/* 7. OPTIONAL ROOT ADAPTER (fail closed, disabled by default) */}
         {activeTab === 'ROOT_ADAPTER' && (
-          <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+          <div key="ROOT_ADAPTER" className="rea-surface-card rea-enter rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
                 <AlertTriangle className="h-4.5 w-4.5 text-caution" />
@@ -1229,7 +1229,7 @@ export function AdvancedToolsScreen({
               <button
                 type="button"
                 onClick={() => setConfirmRootOpen(true)}
-                className="h-10 px-4 rounded-xl border border-outline-variant text-xs font-medium text-ink-primary hover:bg-surface-container"
+                className="rea-press h-10 px-4 rounded-xl border border-outline-variant text-xs font-medium text-ink-primary hover:bg-surface-container cursor-pointer"
               >
                 Request Session Check (Fails Closed)
               </button>

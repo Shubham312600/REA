@@ -24,24 +24,24 @@
 
 :root {
   color-scheme: light;
-  /* Crisp Technical Light Palette (Color.kt) */
-  --canvas: #f4f6fb;
+  /* Refined Pearl Workstation Light Palette */
+  --canvas: #f5f7fc;
   --surface: #ffffff;
-  --surface-low: #f8fafe;
-  --surface-container: #edf1fa;
-  --surface-high: #e3e9f6;
-  --surface-variant: #dce3f2;
-  --outline: #94a3b8;
-  --outline-variant: #d5ddea;
+  --surface-low: #f9fafd;
+  --surface-container: #edf1f9;
+  --surface-high: #e3e9f5;
+  --surface-variant: #d9e1f0;
+  --outline: #8f9fb8;
+  --outline-variant: #d4dceb;
 
-  --primary: #5b3fd9;
+  --primary: #5538d4;
   --on-primary: #ffffff;
-  --primary-container: #e9e2ff;
-  --on-primary-container: #1f0f5c;
+  --primary-container: #ece6ff;
+  --on-primary-container: #1f0e5c;
 
   --secondary: #475569;
   --on-secondary: #ffffff;
-  --secondary-container: #e2e8f0;
+  --secondary-container: #e3e8f2;
   --on-secondary-container: #1e293b;
 
   --tertiary: #0e7490;
@@ -49,7 +49,7 @@
   --tertiary-container: #cffafe;
   --on-tertiary-container: #083344;
 
-  --ink-primary: #0f172a;
+  --ink-primary: #0d1526;
   --ink-secondary: #475569;
 
   --error: #dc2626;
@@ -64,8 +64,22 @@
   --info: #2563eb;
   --info-container: #dbeafe;
 
-  --hero-glow-start: #e9e2ff;
-  --hero-glow-end: #f8fafe;
+  --hero-glow-start: #eae3ff;
+  --hero-glow-end: #f9fafd;
+
+  /* Elevation & Ring Tokens */
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 14px -6px rgba(15, 23, 42, 0.08);
+  --shadow-elevated: 0 8px 24px -10px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --shadow-overlay: 0 20px 50px -16px rgba(15, 23, 42, 0.25);
+  --ring-primary-soft: 0 0 0 3px rgba(85, 56, 212, 0.18);
+
+  /* Motion Tokens (GPU-composited curves) */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-snap: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-fast: 140ms;
+  --dur-med: 240ms;
+  --dur-slow: 360ms;
 
   --syntax-keyword: #7c3aed;
   --syntax-type: #0369a1;
@@ -80,48 +94,54 @@
 
 .dark {
   color-scheme: dark;
-  /* Dark Navy / Charcoal Workstation Palette (Default, Color.kt) */
-  --canvas: #0b1020;
-  --surface: #101729;
-  --surface-low: #131c31;
-  --surface-container: #18223b;
-  --surface-high: #202d4c;
-  --surface-variant: #253354;
-  --outline: #33436b;
-  --outline-variant: #222f4f;
+  /* Refined Graphite-Navy Workstation Dark Palette */
+  --canvas: #090e1a;
+  --surface: #0f1626;
+  --surface-low: #121a2d;
+  --surface-container: #172138;
+  --surface-high: #1e2a46;
+  --surface-variant: #243252;
+  --outline: #35466d;
+  --outline-variant: #212e4b;
 
   --primary: #9d7bff;
-  --on-primary: #190c3d;
-  --primary-container: #2d2159;
-  --on-primary-container: #e6ddff;
+  --on-primary: #170a3b;
+  --primary-container: #2a1e57;
+  --on-primary-container: #e8e0ff;
 
   --secondary: #a6b4d0;
-  --on-secondary: #162033;
-  --secondary-container: #22304c;
-  --on-secondary-container: #dce6fa;
+  --on-secondary: #151e30;
+  --secondary-container: #202d48;
+  --on-secondary-container: #dde6fa;
 
   --tertiary: #67e8f9;
   --on-tertiary: #072930;
-  --tertiary-container: #113945;
+  --tertiary-container: #103845;
   --on-tertiary-container: #cffafe;
 
-  --ink-primary: #edf2fc;
-  --ink-secondary: #a4b0c8;
+  --ink-primary: #eef3fd;
+  --ink-secondary: #9faec9;
 
   --error: #f87171;
   --on-error: #450a0a;
-  --error-container: #4c151b;
+  --error-container: #4a141b;
   --on-error-container: #fee2e2;
 
   --ready: #34d399;
-  --ready-container: #10332b;
+  --ready-container: #0f332a;
   --caution: #fbbf24;
-  --caution-container: #3a2b10;
+  --caution-container: #392a10;
   --info: #60a5fa;
-  --info-container: #142b4f;
+  --info-container: #132a4d;
 
-  --hero-glow-start: #2d2159;
-  --hero-glow-end: #131c31;
+  --hero-glow-start: #2a1e57;
+  --hero-glow-end: #121a2d;
+
+  /* Elevation & Ring Tokens */
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 22px -12px rgba(0, 0, 0, 0.55);
+  --shadow-elevated: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 14px 32px -12px rgba(0, 0, 0, 0.65);
+  --shadow-overlay: 0 24px 60px -14px rgba(0, 0, 0, 0.78);
+  --ring-primary-soft: 0 0 0 3px rgba(157, 123, 255, 0.24);
 
   --syntax-keyword: #c084fc;
   --syntax-type: #38bdf8;
@@ -189,10 +209,12 @@ body,
   color: var(--ink-primary);
   font-family: "Inter", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .font-display {
   font-family: "Space Grotesk", system-ui, sans-serif;
+  letter-spacing: -0.015em;
 }
 
 .font-mono-code {
@@ -202,6 +224,362 @@ body,
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* ---- Workstation Motion Engine (GPU-composited) ---- */
+@keyframes reaFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes reaFadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes reaPopIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes reaSheetUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 28px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes reaToastIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes reaPulseDot {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.45);
+    opacity: 0.55;
+  }
+}
+
+@keyframes reaShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes reaCaretBlink {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  55%,
+  100% {
+    opacity: 0.15;
+  }
+}
+
+/* Tactile Spring Button & Control Interactions */
+.rea-btn {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform var(--dur-fast) var(--ease-bounce),
+    background-color var(--dur-fast) var(--ease-snap),
+    border-color var(--dur-fast) var(--ease-snap),
+    color var(--dur-fast) var(--ease-snap),
+    box-shadow var(--dur-fast) var(--ease-snap),
+    opacity var(--dur-fast) var(--ease-snap);
+  will-change: transform;
+}
+
+.rea-btn:not(:disabled):hover {
+  transform: translate3d(0, -1px, 0);
+}
+
+.rea-btn:not(:disabled):active {
+  transform: translate3d(0, 0, 0) scale(0.955);
+  transition-timing-function: var(--ease-snap);
+}
+
+.rea-btn-primary {
+  box-shadow: 0 2px 10px -3px color-mix(in srgb, var(--primary) 55%, transparent);
+}
+
+.rea-btn-primary::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.22) 50%,
+    transparent 80%
+  );
+  transform: translateX(-130%);
+  transition: transform 520ms var(--ease-spring);
+  pointer-events: none;
+}
+
+.rea-btn-primary:not(:disabled):hover::after {
+  transform: translateX(130%);
+}
+
+.rea-btn-primary:not(:disabled):hover {
+  box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--primary) 65%, transparent);
+}
+
+.rea-press {
+  transition:
+    transform var(--dur-fast) var(--ease-bounce),
+    background-color var(--dur-fast) var(--ease-snap),
+    border-color var(--dur-fast) var(--ease-snap),
+    color var(--dur-fast) var(--ease-snap),
+    box-shadow var(--dur-fast) var(--ease-snap);
+}
+
+.rea-press:not(:disabled):active {
+  transform: scale(0.955);
+  transition-timing-function: var(--ease-snap);
+}
+
+.rea-surface-card {
+  box-shadow: var(--shadow-card);
+}
+
+.rea-surface-elevated {
+  box-shadow: var(--shadow-elevated);
+}
+
+.rea-surface-overlay {
+  box-shadow: var(--shadow-overlay);
+}
+
+.rea-card-hover {
+  box-shadow: var(--shadow-card);
+  transition:
+    transform var(--dur-med) var(--ease-spring),
+    border-color var(--dur-fast) var(--ease-snap),
+    background-color var(--dur-fast) var(--ease-snap),
+    box-shadow var(--dur-med) var(--ease-spring);
+}
+
+.rea-card-hover:hover {
+  transform: translate3d(0, -1.5px, 0);
+  box-shadow: var(--shadow-elevated);
+}
+
+.rea-card-hover:active {
+  transform: translate3d(0, 0, 0) scale(0.988);
+}
+
+.rea-enter {
+  animation: reaFadeSlideUp var(--dur-med) var(--ease-spring) both;
+}
+
+.rea-pop {
+  animation: reaPopIn 200ms var(--ease-bounce) both;
+}
+
+.rea-sheet-enter {
+  animation: reaSheetUp 280ms var(--ease-spring) both;
+}
+
+.rea-backdrop {
+  animation: reaFadeIn 180ms var(--ease-snap) both;
+}
+
+.rea-toast-enter {
+  animation: reaToastIn 260ms var(--ease-bounce) both;
+}
+
+@keyframes reaDrawerIn {
+  from {
+    opacity: 0;
+    transform: translate3d(28px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes reaBubbleIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.rea-drawer-enter {
+  animation: reaDrawerIn 240ms var(--ease-spring) both;
+}
+
+.rea-bubble-enter {
+  animation: reaBubbleIn 220ms var(--ease-spring) both;
+}
+
+@keyframes reaRouteEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes reaNavIndicatorY {
+  from {
+    opacity: 0;
+    transform: scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes reaNavIndicatorX {
+  from {
+    opacity: 0;
+    transform: scaleX(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+.rea-route-enter {
+  animation: reaRouteEnter 190ms var(--ease-spring) both;
+}
+
+.rea-nav-indicator-y {
+  transform-origin: center;
+  animation: reaNavIndicatorY 200ms var(--ease-bounce) both;
+}
+
+.rea-nav-indicator-x {
+  transform-origin: center;
+  animation: reaNavIndicatorX 200ms var(--ease-bounce) both;
+}
+
+.rea-rail-btn {
+  position: relative;
+  transition:
+    transform var(--dur-fast) var(--ease-bounce),
+    background-color var(--dur-fast) var(--ease-snap),
+    color var(--dur-fast) var(--ease-snap),
+    box-shadow var(--dur-fast) var(--ease-snap);
+}
+
+.rea-rail-btn:hover .rea-nav-icon {
+  transform: scale(1.08);
+}
+
+.rea-rail-btn:active {
+  transform: scale(0.96);
+  transition-timing-function: var(--ease-snap);
+}
+
+.rea-nav-icon {
+  transition: transform 180ms var(--ease-bounce);
+}
+
+.rea-stagger > * {
+  animation: reaFadeSlideUp 280ms var(--ease-spring) both;
+}
+
+.rea-stagger > *:nth-child(1) { animation-delay: 20ms; }
+.rea-stagger > *:nth-child(2) { animation-delay: 55ms; }
+.rea-stagger > *:nth-child(3) { animation-delay: 90ms; }
+.rea-stagger > *:nth-child(4) { animation-delay: 125ms; }
+.rea-stagger > *:nth-child(5) { animation-delay: 160ms; }
+.rea-stagger > *:nth-child(6) { animation-delay: 195ms; }
+.rea-stagger > *:nth-child(7) { animation-delay: 225ms; }
+.rea-stagger > *:nth-child(8) { animation-delay: 255ms; }
+
+.rea-pulse-dot {
+  animation: reaPulseDot 1.6s var(--ease-snap) infinite;
+}
+
+.rea-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--surface-container) 25%,
+    var(--surface-high) 50%,
+    var(--surface-container) 75%
+  );
+  background-size: 200% 100%;
+  animation: reaShimmer 1.4s linear infinite;
+}
+
+.rea-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  border-radius: 1px;
+  background-color: var(--primary);
+  animation: reaCaretBlink 900ms steps(2, start) infinite;
+}
+
+.rea-hero-surface {
+  background: radial-gradient(
+      120% 90% at 0% 0%,
+      color-mix(in srgb, var(--hero-glow-start) 65%, transparent) 0%,
+      transparent 60%
+    ),
+    var(--surface-low);
+}
+
+/* Safe-area utility helpers for Android edge-to-edge */
+.pb-safe {
+  padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
 }
 
 /* Subtle custom scrollbars for code panes */
@@ -234,6 +612,21 @@ body,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .rea-btn:not(:disabled):hover,
+  .rea-btn:not(:disabled):active,
+  .rea-card-hover:hover,
+  .rea-card-hover:active,
+  .rea-press:not(:disabled):active,
+  .rea-rail-btn:hover .rea-nav-icon,
+  .rea-rail-btn:active {
+    transform: none !important;
+  }
+
+  .rea-btn-primary::after {
+    display: none !important;
   }
 }

@@ -142,7 +142,7 @@ export function InvestigationToolkitCard({
   return (
     <section
       aria-label="Investigation toolkit"
-      className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-4"
+      className="rea-surface-card rea-enter rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
@@ -150,7 +150,7 @@ export function InvestigationToolkitCard({
             <Layers className="h-4 w-4 text-primary" />
             Project Intelligence, Search & Templates
           </h3>
-          <p className="text-xs text-ink-secondary">
+          <p className="text-xs text-ink-secondary tabular-nums">
             Graph: {graphSummary.nodes} nodes · {graphSummary.extractedEdges} extracted · {graphSummary.inferredEdges} inferred edges
           </p>
         </div>
@@ -163,7 +163,7 @@ export function InvestigationToolkitCard({
               'application/json',
             )
           }
-          className="h-8 px-3 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5"
+          className="rea-press h-9 px-3 rounded-xl border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5 cursor-pointer"
         >
           <Download className="h-3.5 w-3.5" />
           Export Bundle ({bundlePreview.includedSections.length} sections)
@@ -208,7 +208,7 @@ export function InvestigationToolkitCard({
         </div>
 
         {query.trim() && (
-          <div className="rounded-lg border border-outline-variant/70 bg-surface p-2.5 text-xs flex flex-col gap-1.5 max-h-40 overflow-y-auto">
+          <div className="rea-enter rounded-xl border border-outline-variant/70 bg-surface p-2.5 text-xs flex flex-col gap-1.5 max-h-40 overflow-y-auto">
             {searchResults.length === 0 ? (
               <span className="text-ink-secondary">No matches in indexed project artifacts.</span>
             ) : (

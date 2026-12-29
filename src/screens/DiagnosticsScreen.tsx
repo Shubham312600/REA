@@ -286,7 +286,7 @@ export function DiagnosticsScreen({
         onBack={goBack}
       />
 
-      <div className="flex-1 min-h-0 overflow-y-auto p-4 pb-24 max-w-4xl w-full mx-auto flex flex-col gap-3.5">
+      <div className="rea-enter flex-1 min-h-0 overflow-y-auto p-4 pb-24 max-w-4xl w-full mx-auto flex flex-col gap-3.5">
         {/* Tabs */}
         <div
           role="tablist"
@@ -323,9 +323,9 @@ export function DiagnosticsScreen({
                 aria-controls={`diag-panel-${id}`}
                 tabIndex={selected ? 0 : -1}
                 onClick={() => setActiveTab(id)}
-                className={`h-9 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                className={`rea-press h-9 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   selected
-                    ? 'bg-primary-container text-on-primary-container'
+                    ? 'bg-primary-container text-on-primary-container rea-surface-card'
                     : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-container'
                 }`}
               >
@@ -339,10 +339,11 @@ export function DiagnosticsScreen({
         {/* LOGS & CRASH TAB */}
         {activeTab === 'LOGS' && (
           <div
+            key="LOGS"
             role="tabpanel"
             id="diag-panel-LOGS"
             aria-labelledby="diag-tab-LOGS"
-            className="flex flex-col gap-3.5"
+            className="rea-enter flex flex-col gap-3.5"
           >
             {!settings.loggingEnabled && (
               <div className="rounded-xl border border-caution/40 bg-caution-container/30 px-3.5 py-2.5 flex items-center gap-2 text-xs text-caution">
@@ -394,14 +395,14 @@ export function DiagnosticsScreen({
               <button
                 type="button"
                 onClick={handleSelfCheck}
-                className="h-9 px-3.5 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 flex items-center gap-1.5"
+                className="rea-btn rea-btn-primary h-9 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-95 flex items-center gap-1.5 cursor-pointer"
               >
                 <ShieldCheck className="h-3.5 w-3.5" /> Run Self-Check
               </button>
               <button
                 type="button"
                 onClick={handleExportBundle}
-                className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5"
+                className="rea-btn h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" /> Export Bundle (JSON)
               </button>
@@ -409,7 +410,7 @@ export function DiagnosticsScreen({
                 type="button"
                 disabled={filteredLogs.length === 0}
                 onClick={handleExportLogs}
-                className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-40 flex items-center gap-1.5"
+                className="rea-btn h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-40 flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" /> Export Logs
               </button>
@@ -417,13 +418,13 @@ export function DiagnosticsScreen({
                 type="button"
                 disabled={logs.length === 0}
                 onClick={() => setClearLogsOpen(true)}
-                className="h-9 px-3.5 rounded-lg border border-outline-variant text-xs font-medium text-ink-secondary hover:text-error hover:bg-error-container/30 disabled:opacity-40 flex items-center gap-1.5"
+                className="rea-btn h-9 px-3.5 rounded-lg border border-outline-variant text-xs font-medium text-ink-secondary hover:text-error hover:bg-error-container/30 disabled:opacity-40 flex items-center gap-1.5 cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" /> Clear
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-1">
               {LEVEL_FILTERS.map((lvl) => (
                 <FilterChip
                   key={lvl}
@@ -479,10 +480,11 @@ export function DiagnosticsScreen({
         {/* NATIVE PLUGINS TAB */}
         {activeTab === 'NATIVE_PLUGINS' && (
           <div
+            key="NATIVE_PLUGINS"
             role="tabpanel"
             id="diag-panel-NATIVE_PLUGINS"
             aria-labelledby="diag-tab-NATIVE_PLUGINS"
-            className="flex flex-col gap-3.5"
+            className="rea-enter flex flex-col gap-3.5"
           >
             <div className="rounded-xl border border-caution/40 bg-caution-container/25 p-3.5 flex items-start gap-2.5 text-xs text-caution">
               <Info className="h-4 w-4 shrink-0 mt-0.5" />
@@ -507,7 +509,7 @@ export function DiagnosticsScreen({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono-code text-ink-secondary">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono-code text-ink-secondary tabular-nums">
                 <span>READY: {pluginSummary.ready}</span>
                 <span>DEGRADED: {pluginSummary.degraded}</span>
                 <span>PERM: {pluginSummary.permissionRequired}</span>
@@ -518,14 +520,14 @@ export function DiagnosticsScreen({
                 type="button"
                 disabled={pluginHealthChecking}
                 onClick={() => void refreshPluginHealth({ force: true })}
-                className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-50 flex items-center gap-1.5"
+                className="rea-btn h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${pluginHealthChecking ? 'animate-spin' : ''}`} />
                 {pluginHealthChecking ? 'Checking…' : 'Refresh All'}
               </button>
             </div>
 
-            <div className="rounded-xl border border-outline-variant bg-surface-low px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] font-mono-code text-ink-secondary">
+            <div className="rea-surface-card rounded-xl border border-outline-variant bg-surface-low px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] font-mono-code text-ink-secondary tabular-nums">
               <span>app={sanitizedPluginDiagnostics.appVersion}</span>
               <span>
                 api={sanitizedPluginDiagnostics.androidApiLevel ?? 'n/a'}
@@ -536,7 +538,7 @@ export function DiagnosticsScreen({
               <span>deviceIds=excluded</span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div className="rea-stagger grid grid-cols-1 md:grid-cols-2 gap-2.5">
               {REA_NATIVE_PLUGIN_IDS.map((pluginId) => {
                 const health = pluginHealth?.plugins[pluginId];
                 const state: CapabilityState = health?.state ?? 'CHECKING';
@@ -544,7 +546,7 @@ export function DiagnosticsScreen({
                 return (
                   <div
                     key={pluginId}
-                    className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2"
+                    className="rea-surface-card rea-card-hover rounded-2xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-2"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -619,10 +621,11 @@ export function DiagnosticsScreen({
         {/* TESTING LAB TAB */}
         {activeTab === 'TESTING_LAB' && (
           <div
+            key="TESTING_LAB"
             role="tabpanel"
             id="diag-panel-TESTING_LAB"
             aria-labelledby="diag-tab-TESTING_LAB"
-            className="flex flex-col gap-3.5"
+            className="rea-enter flex flex-col gap-3.5"
           >
             <div className="shrink-0 rounded-xl border border-caution/45 bg-caution-container/25 p-3.5 flex items-start gap-2.5 text-xs text-caution">
               <Info className="h-4 w-4 shrink-0 mt-0.5" />
@@ -640,7 +643,7 @@ export function DiagnosticsScreen({
                 type="button"
                 disabled={labRunning}
                 onClick={handleRunLab}
-                className="h-9 px-3.5 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90 disabled:opacity-50 flex items-center gap-1.5"
+                className="rea-btn rea-btn-primary h-9 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-95 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
               >
                 <Play className="h-3.5 w-3.5" />
                 {labRunning ? 'Running Suite…' : 'Run All Tests'}
@@ -649,7 +652,7 @@ export function DiagnosticsScreen({
                 type="button"
                 disabled={!labReport}
                 onClick={handleExportLabReport}
-                className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-40 flex items-center gap-1.5"
+                className="rea-btn h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-40 flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" /> Export Report (JSON)
               </button>
@@ -657,32 +660,32 @@ export function DiagnosticsScreen({
 
             {labReport ? (
               <>
-                <div className="shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  <div className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-0.5">
+                <div className="rea-stagger shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-0.5">
                     <span className="text-[10px] font-mono-code text-ink-secondary">PASSED</span>
-                    <span className="text-lg font-mono-code font-bold text-ready">
+                    <span className="text-lg font-mono-code font-bold text-ready tabular-nums">
                       {labReport.passedCount}
                     </span>
                   </div>
-                  <div className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-0.5">
+                  <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-0.5">
                     <span className="text-[10px] font-mono-code text-ink-secondary">FAILED</span>
                     <span
-                      className={`text-lg font-mono-code font-bold ${
+                      className={`text-lg font-mono-code font-bold tabular-nums ${
                         labReport.failedCount > 0 ? 'text-error' : 'text-ink-primary'
                       }`}
                     >
                       {labReport.failedCount}
                     </span>
                   </div>
-                  <div className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-0.5">
+                  <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-0.5">
                     <span className="text-[10px] font-mono-code text-ink-secondary">SKIPPED</span>
-                    <span className="text-lg font-mono-code font-bold text-ink-primary">
+                    <span className="text-lg font-mono-code font-bold text-ink-primary tabular-nums">
                       {labReport.skippedCount}
                     </span>
                   </div>
-                  <div className="rounded-xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-0.5">
+                  <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-3 flex flex-col gap-0.5">
                     <span className="text-[10px] font-mono-code text-ink-secondary">DURATION</span>
-                    <span className="text-lg font-mono-code font-bold text-ink-primary">
+                    <span className="text-lg font-mono-code font-bold text-ink-primary tabular-nums">
                       {labReport.totalDurationMs} ms
                     </span>
                   </div>
@@ -791,10 +794,11 @@ export function DiagnosticsScreen({
         {/* STORAGE & CACHE TAB */}
         {activeTab === 'STORAGE' && (
           <div
+            key="STORAGE"
             role="tabpanel"
             id="diag-panel-STORAGE"
             aria-labelledby="diag-tab-STORAGE"
-            className="flex flex-col gap-3.5"
+            className="rea-enter flex flex-col gap-3.5"
           >
             <div className="rounded-xl border border-caution/40 bg-caution-container/25 p-3.5 flex items-start gap-2.5 text-xs text-caution">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
@@ -804,45 +808,45 @@ export function DiagnosticsScreen({
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-              <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-0.5">
+            <div className="rea-stagger grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-0.5">
                 <span className="text-[10px] font-mono-code text-ink-secondary">
                   ORIGINAL APK BLOBS
                 </span>
-                <span className="text-base font-mono-code font-bold text-ink-primary">
+                <span className="text-base font-mono-code font-bold text-ink-primary tabular-nums">
                   {formatByteSize(detailedStorageStats?.sourceBlobsBytes ?? 0)}
                 </span>
-                <span className="text-[11px] text-ink-secondary">
+                <span className="text-[11px] text-ink-secondary tabular-nums">
                   {detailedStorageStats?.sourceBlobsCount ?? 0} archived source(s)
                 </span>
               </div>
-              <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-0.5">
+              <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-0.5">
                 <span className="text-[10px] font-mono-code text-ink-secondary">
                   DERIVED CACHES
                 </span>
-                <span className="text-base font-mono-code font-bold text-ink-primary">
+                <span className="text-base font-mono-code font-bold text-ink-primary tabular-nums">
                   {formatByteSize(detailedStorageStats?.derivedCacheBytes ?? 0)}
                 </span>
-                <span className="text-[11px] text-ink-secondary">
+                <span className="text-[11px] text-ink-secondary tabular-nums">
                   {detailedStorageStats?.derivedCacheEntries ?? 0} cached item(s)
                 </span>
               </div>
-              <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-0.5">
+              <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-0.5">
                 <span className="text-[10px] font-mono-code text-ink-secondary">
                   DIAGNOSTIC LOGS
                 </span>
-                <span className="text-base font-mono-code font-bold text-ink-primary">
+                <span className="text-base font-mono-code font-bold text-ink-primary tabular-nums">
                   {formatByteSize(detailedStorageStats?.usedDiagnosticsBytes ?? 0)}
                 </span>
-                <span className="text-[11px] text-ink-secondary">
+                <span className="text-[11px] text-ink-secondary tabular-nums">
                   {logs.length} stored log(s)
                 </span>
               </div>
-              <div className="rounded-xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-0.5">
+              <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-3.5 flex flex-col gap-0.5">
                 <span className="text-[10px] font-mono-code text-ink-secondary">
                   EST. AVAILABLE QUOTA
                 </span>
-                <span className="text-base font-mono-code font-bold text-ready">
+                <span className="text-base font-mono-code font-bold text-ready tabular-nums">
                   {formatByteSize(detailedStorageStats?.availableBytes ?? 0)}
                 </span>
                 <span className="text-[11px] text-ink-secondary">
@@ -851,7 +855,7 @@ export function DiagnosticsScreen({
               </div>
             </div>
 
-            <div className="rounded-xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
+            <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col gap-3">
               <div className="flex flex-col gap-1">
                 <div className="text-sm font-semibold text-ink-primary">Derived Cache Controls</div>
                 <p className="text-xs text-ink-secondary">
@@ -863,7 +867,7 @@ export function DiagnosticsScreen({
                   type="button"
                   disabled={refreshingStats}
                   onClick={handleRefreshStats}
-                  className="h-9 px-3.5 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-50 flex items-center gap-1.5"
+                  className="rea-btn h-9 px-3.5 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${refreshingStats ? 'animate-spin' : ''}`} />
                   Refresh Stats
@@ -871,7 +875,7 @@ export function DiagnosticsScreen({
                 <button
                   type="button"
                   onClick={() => setClearCacheOpen(true)}
-                  className="h-9 px-3.5 rounded-lg border border-caution/50 bg-caution-container/30 text-xs font-semibold text-caution hover:opacity-90 flex items-center gap-1.5"
+                  className="rea-btn h-9 px-3.5 rounded-lg border border-caution/50 bg-caution-container/30 text-xs font-semibold text-caution hover:opacity-90 flex items-center gap-1.5 cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" /> Clear Derived Cache
                 </button>
