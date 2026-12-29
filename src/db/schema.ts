@@ -929,5 +929,76 @@ export const editTransactions = pgTable(
   ],
 );
 
+export const warRoomAlerts = pgTable(
+  'war_room_alerts',
+  {
+    alertId: text('alert_id').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    projectId: text('project_id').notNull(),
+    dedupKey: text('dedup_key').notNull(),
+    category: text('category').notNull(),
+    severity: text('severity').notNull().default('warning'),
+    title: text('title').notNull(),
+    message: text('message').notNull(),
+    sourceType: text('source_type'),
+    sourceId: text('source_id'),
+    occurrenceCount: integer('occurrence_count').notNull().default(1),
+    status: text('status').notNull().default('open'),
+    acknowledgedBy: text('acknowledged_by'),
+    acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
+    resolvedBy: text('resolved_by'),
+    resolutionNote: text('resolution_note'),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).defaultNow().notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).defaultNow().notNull(),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
+  },
+  (table) => [
+    index('idx_war_room_alerts_owner_project_status').on(table.ownerId, table.projectId, table.status),
+    index('idx_war_room_alerts_dedup').on(table.ownerId, table.projectId, table.dedupKey, table.status),
+  ],
+);
+
+export const warRoomAlertRules = pgTable(
+  'war_room_alert_rules',
+  {
+    ruleId: text('rule_id').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    projectId: text('project_id').notNull(),
+    category: text('category').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    severity: text('severity').notNull().default('warning'),
+    threshold: integer('threshold').notNull().default(1),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_war_room_alert_rules_owner_project').on(table.ownerId, table.projectId),
+  ],
+);
+
+export const warRoomPresenceHeartbeats = pgTable(
+  'war_room_presence_heartbeats',
+  {
+    heartbeatId: text('heartbeat_id').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    projectId: text('project_id').notNull(),
+    workerId: text('worker_id').notNull(),
+    nodeType: text('node_type').notNull().default('worker'),
+    presenceState: text('presence_state').notNull().default('idle'),
+    staleAfterMs: integer('stale_after_ms').notNull().default(60000),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
+  },
+  (table) => [
+    index('idx_war_room_heartbeats_owner_project_worker').on(
+      table.ownerId,
+      table.projectId,
+      table.workerId,
+      table.recordedAt,
+    ),
+  ],
+);
+
+
 
 

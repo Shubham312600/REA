@@ -234,4 +234,91 @@ export class AgentMessageBus {
       .slice(-Math.max(1, Math.min(200, limit)))
       .map((m) => ({ ...m, payload: { ...m.payload } }));
   }
+
+  listAnyToAnyMessages(input: {
+    ownerId: string;
+    projectId?: string;
+    runId?: string;
+    correlationId?: string;
+    limit?: number;
+  }) {
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(input.limit ?? 100)));
+    return this.anyToAnyMessages
+      .filter((m) => {
+        if (m.ownerId !== input.ownerId) return false;
+        if (input.projectId && m.projectId !== input.projectId) return false;
+        if (input.runId && m.runId !== input.runId) return false;
+        if (input.correlationId && m.correlationId !== input.correlationId) return false;
+        return true;
+      })
+      .slice(-safeLimit)
+      .map((m) => ({ ...m, payload: { ...m.payload } }));
+  }
+
+  listConversations(input: { ownerId: string; projectId: string; limit?: number }) {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
+    const byConv = new Map<
+      string,
+      {
+        conversationId: string;
+        projectId: string;
+        participants: Set<string>;
+        messageCount: number;
+        lastMessageAt: string;
+        lastSender: string;
+        lastMessageType: string;
+      }
+    >();
+
+    for (const m of this.anyToAnyMessages) {
+      if (m.ownerId !== input.ownerId || m.projectId !== input.projectId) continue;
+      const convId = m.correlationId || `${m.fromIdentity}::${m.toIdentity}`;
+      let entry = byConv.get(convId);
+      if (!entry) {
+        entry = {
+          conversationId: convId,
+          projectId: input.projectId,
+          participants: new Set<string>(),
+          messageCount: 0,
+          lastMessageAt: m.createdAt,
+          lastSender: m.fromIdentity,
+          lastMessageType: m.messageType,
+        };
+        byConv.set(convId, entry);
+      }
+      entry.participants.add(m.fromIdentity);
+      entry.participants.add(m.toIdentity);
+      entry.messageCount += 1;
+      if (m.createdAt >= entry.lastMessageAt) {
+        entry.lastMessageAt = m.createdAt;
+        entry.lastSender = m.fromIdentity;
+        entry.lastMessageType = m.messageType;
+      }
+    }
+
+    return Array.from(byConv.values())
+      .map((c) => ({
+        conversationId: c.conversationId,
+        projectId: c.projectId,
+        participants: Array.from(c.participants).sort(),
+        messageCount: c.messageCount,
+        lastMessageAt: c.lastMessageAt,
+        lastSender: c.lastSender,
+        lastMessageType: c.lastMessageType,
+      }))
+      .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt))
+      .slice(0, safeLimit);
+  }
+
+  getConversationMessages(ownerId: string, conversationId: string, limit = 100) {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    return this.anyToAnyMessages
+      .filter((m) => {
+        if (m.ownerId !== ownerId) return false;
+        const convId = m.correlationId || `${m.fromIdentity}::${m.toIdentity}`;
+        return convId === conversationId;
+      })
+      .slice(-safeLimit)
+      .map((m) => ({ ...m, payload: { ...m.payload } }));
+  }
 }

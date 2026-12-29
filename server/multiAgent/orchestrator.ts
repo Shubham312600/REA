@@ -48,6 +48,10 @@ import { LayeredMemoryManager } from './memoryManager.ts';
 import { WorkspaceManager } from './workspaceManager.ts';
 import { LeaseManager } from './leaseManager.ts';
 import { EditTransactionManager } from './editTransactionManager.ts';
+import { BuildFailureInvestigator } from './buildFailureInvestigator.ts';
+import { MissionController } from './missionController.ts';
+import { AlertAggregator } from './alertAggregator.ts';
+import { WarRoomService } from './warRoomService.ts';
 import { RepositoryIndexService } from './repoIntelligence/index.ts';
 import {
   invokeAgentTurn,
@@ -213,6 +217,10 @@ export class MultiAgentOrchestrator {
   readonly workspaces: WorkspaceManager;
   readonly leases: LeaseManager;
   readonly editTransactions: EditTransactionManager;
+  readonly buildInvestigator: BuildFailureInvestigator;
+  readonly missions: MissionController;
+  readonly alerts: AlertAggregator;
+  readonly warRoom: WarRoomService;
   readonly repoIndex: RepositoryIndexService;
 
   private readonly agentInvoker: AgentTurnInvoker;
@@ -245,6 +253,26 @@ export class MultiAgentOrchestrator {
     this.workspaces = new WorkspaceManager();
     this.leases = new LeaseManager();
     this.editTransactions = new EditTransactionManager(this.store, this.workspaces, this.leases);
+    this.buildInvestigator = new BuildFailureInvestigator();
+    this.missions = new MissionController(this.liveStream);
+    this.alerts = new AlertAggregator();
+    this.warRoom = new WarRoomService({
+      store: this.store,
+      messageBus: this.messageBus,
+      allocator: this.allocator,
+      swarms: this.swarms,
+      blackboard: this.blackboard,
+      outbox: this.outbox,
+      liveStream: this.liveStream,
+      awareness: this.awareness,
+      workspaces: this.workspaces,
+      leases: this.leases,
+      editTransactions: this.editTransactions,
+      buildInvestigator: this.buildInvestigator,
+      missions: this.missions,
+      providerHealth: this.providerHealth,
+      alerts: this.alerts,
+    });
     this.repoIndex = new RepositoryIndexService();
     this.agentInvoker = opts.agentInvoker ?? invokeAgentTurn;
     this.modelName = opts.modelName ?? REA_AI_MODEL;

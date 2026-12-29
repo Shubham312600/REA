@@ -1,6 +1,6 @@
 # Local Execution Security Specification — REA / APK Inspector Studio
 
-**Version Reference:** `2.0.84` (`versionCode: 186`)  
+**Version Reference:** `2.0.88` (`versionCode: 190`)  
 **Enforcement Files:** `src/features/localExecution/providers/operationRegistry.ts`, `accessibilityPolicy.ts`, `screenCapturePolicy.ts`, `executionRedaction.ts`, `executionCoordinator.ts`, `splitArchiveHardening.ts`, `native/android/plugins/*`, `native/android/services/*`
 
 ## 1. Core Security Invariants
@@ -58,7 +58,7 @@ Every invocation emits a redacted `OperationAuditRecord` containing `operationId
 - **Single-session OS consent:** No cached/persisted projection tokens; fresh prompt required per session.
 - **Foreground service transparency:** Persistent system notification while `ReaScreenCaptureService` runs.
 - **Hard caps:**
-  - `MAX_CAPTURE_DURATION_MS = 186_000` (3 minutes)
+  - `MAX_CAPTURE_DURATION_MS = 187_000` (3 minutes)
   - `MAX_SINGLE_SCREENSHOT_BYTES = 12 MB`
   - `MAX_SESSION_CAPTURE_BYTES = 50 MB`
   - `MAX_CAPTURE_FPS = 10`

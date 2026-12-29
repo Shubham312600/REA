@@ -25,6 +25,7 @@ import { SafeMarkdownView } from '../SafeMarkdownView';
 import { AgentLiveInspectorDrawer } from './AgentLiveInspectorDrawer';
 import { ProviderHealthPanel } from './ProviderHealthPanel';
 import { TeamLeadReportChat } from './TeamLeadReportChat';
+import { WarRoomPanelsPart1 } from './WarRoomPanelsPart1';
 import {
   AGENT_MODE_OPTIONS,
   AUTONOMY_OPTIONS,
@@ -172,6 +173,7 @@ export function MultiAgentControlRoom({
   const [autonomyLevel, setAutonomyLevel] = useState<AutonomyLevel>(2);
   const [goalInput, setGoalInput] = useState('');
   const [activeTab, setActiveTab] = useState<DetailTab>('tasks');
+  const [workspaceView, setWorkspaceView] = useState<'runs' | 'war_room'>('runs');
   const [inspectingAgentId, setInspectingAgentId] = useState<AgentId | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [memoryItems, setMemoryItems] = useState<TaskMemoryRecord[]>([]);
@@ -614,7 +616,55 @@ export function MultiAgentControlRoom({
   };
 
   return (
-    <div className="rea-enter flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-3.5 flex flex-col gap-3.5 max-w-[1040px] w-full mx-auto">
+    <div
+      className={`rea-enter flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-3.5 flex flex-col gap-3.5 w-full mx-auto ${
+        workspaceView === 'war_room' ? 'max-w-[1280px]' : 'max-w-[1040px]'
+      }`}
+    >
+      {/* Unified Control Room Workspace Switch */}
+      <div className="flex items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="Control Room workspace view"
+          className="inline-flex items-center gap-1 p-1 rounded-lg bg-surface-container"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceView === 'runs'}
+            onClick={() => setWorkspaceView('runs')}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              workspaceView === 'runs'
+                ? 'bg-surface text-ink-primary shadow-sm'
+                : 'text-ink-secondary hover:text-ink-primary'
+            }`}
+          >
+            Team Runs
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceView === 'war_room'}
+            onClick={() => setWorkspaceView('war_room')}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              workspaceView === 'war_room'
+                ? 'bg-surface text-ink-primary shadow-sm'
+                : 'text-ink-secondary hover:text-ink-primary'
+            }`}
+          >
+            AI War Room
+          </button>
+        </div>
+      </div>
+
+      {workspaceView === 'war_room' ? (
+        <WarRoomPanelsPart1
+          projectId={selectedProjectId}
+          projectName={selectedProjectName}
+          onShowSnackbar={onShowSnackbar}
+        />
+      ) : (
+        <>
       {/* Status Banner */}
       {(healthError || (health && !health.anyAvailable)) && (
         <div className="rounded-xl border border-caution/50 bg-caution-container px-3 py-2 flex items-start gap-2 text-xs text-ink-primary">
@@ -1452,6 +1502,8 @@ export function MultiAgentControlRoom({
           onRetryTask={(taskId) => void handleRetryTask(taskId)}
           onClose={() => setInspectingAgentId(null)}
         />
+      )}
+        </>
       )}
     </div>
   );

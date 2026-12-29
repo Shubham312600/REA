@@ -1,6 +1,6 @@
 # Local Android Execution Guide — REA / APK Inspector Studio
 
-> **Current Verification Status (`v2.0.84`, `versionCode: 186`):** All TypeScript contracts, policies, UI screens, injector patches, and Kotlin plugin/service sources are staged and unit-tested. **Gradle/Kotlin compilation in GitHub Actions CI and physical Android 12–16 device acceptance tests remain pending** (`BLOCKED` / `NOT TESTED` in the browser-only build container).
+> **Current Verification Status (`v2.0.88`, `versionCode: 190`):** All TypeScript contracts, policies, UI screens, injector patches, and Kotlin plugin/service sources are staged and unit-tested. **Gradle/Kotlin compilation in GitHub Actions CI and physical Android 12–16 device acceptance tests remain pending** (`BLOCKED` / `NOT TESTED` in the browser-only build container).
 
 ## 1. Overview
 REA's primary execution target is the **physical Android phone on which REA is installed**. Target APKs run as **separate Android applications** inside Android's own OS sandbox—never inside REA's JavaScript/WebView process, and never inside a required cloud emulator.
@@ -55,6 +55,6 @@ Under **Settings → Advanced Android Access** (`src/components/localExecution/A
 
 ## 8. Resource Limits & Troubleshooting
 - **Storage low / memory pressure:** REA reserves staging headroom before install and reduces/pauses frame capture or nonessential workers when under memory or thermal pressure (`src/features/localExecution/resourcePolicy.ts`).
-- **Screen capture stopped automatically:** Capture is capped at `3 minutes` (`186,000 ms`), `12 MB` per frame, `50 MB` per session, and `10 fps`. Fresh OS consent is required for every new capture session.
+- **Screen capture stopped automatically:** Capture is capped at `3 minutes` (`187,000 ms`), `12 MB` per frame, `50 MB` per session, and `10 fps`. Fresh OS consent is required for every new capture session.
 - **No Shizuku installed or stopped:** Standard mode continues to work normally. See `docs/SHIZUKU_INTEGRATION.md` for onboarding and reboot behavior.
 - **Destructive / privileged operations unavailable:** `PACKAGE_CLEAR_DATA_SELECTED` is disabled by default; unknown operations and arbitrary shell strings are rejected by design.

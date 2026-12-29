@@ -1,3 +1,45 @@
+# REA v2.0.88 (`versionCode: 190`, tag `v2.0.88`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 16 (Control Room & War Room UI Part 1 — Panels 1–4):**
+  - Added typed client `src/features/ai/multiAgent/warRoomClient.ts` (exported via `index.ts`) connecting to the Batch 15 `/api/ai/projects/:projectId/war-room/*` and `/api/ai/conversations/*` endpoints, plus pure filtering and relative-age formatting helpers.
+  - Added `src/components/ai/WarRoomPanelsPart1.tsx` implementing Panels 1–4 with flat dual-theme surfaces, zero-pill metadata, tabular numerals, explicit loading/empty/error states, and zero synthetic data: Live Activity Feed (search, type filter, cursor replay, history-gap disclosure, feed-only pause), Conversations (thread list, message viewer, non-privileged human message composer), Workforce Map (core/worker/service groups, honest `live`/`stale`/`offline` freshness, real communication edges table, node detail inspector), and Task Board (status filter, search, dependencies).
+  - Integrated a clean `Team Runs` / `AI War Room` workspace switch inside the existing `src/components/ai/MultiAgentControlRoom.tsx` so legacy 5-agent Team Runs stay unchanged.
+  - Added `src/engines/workforceBatch16WarRoomUi.test.ts` and bumped version parity to `2.0.88` / `190`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.88` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.87 (`versionCode: 189`, tag `v2.0.87`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 15 (War Room Backend Read-Models, Presence, Alerts & API Surface):**
+  - Added additive, idempotent migration `server/multiAgent/store/migrations/016_war_room_alerts_and_read_models.sql` (with manual rollback guidance) and mirrored `war_room_alerts`, `war_room_alert_rules`, and `war_room_presence_heartbeats` in `src/db/schema.ts` without modifying migrations `001`–`015`.
+  - Added `server/multiAgent/alertAggregator.ts` implementing deduplicated alerts grouped by `(ownerId, projectId, dedupKey)`, configurable rules/severities (`info | warning | error | critical`), secret redaction, and explicit `acknowledge != resolve` semantics (Spec 29.9).
+  - Added read-only `server/multiAgent/warRoomService.ts` reusing existing orchestrator services (zero duplicate store/orchestrator) to compute real worker/core/service presence freshness (`live | stale | offline`), communication edges strictly from real messages, cursor-replayable events with gap detection, metrics, honest empty-project notices, and secret-redacted exports (Spec 29.5, 29.10, 29.12).
+  - Extended `AgentMessageBus` with additive read/conversation helpers (`listAnyToAnyMessages`, `listConversations`, `getConversationMessages`) and exposed the Spec 29.11 API surface on `server/multiAgent/router.ts` (`/projects/:projectId/war-room/{snapshot,events,metrics,export,alerts,alert-rules}`, `/projects/:projectId/agents/presence`, `/projects/:projectId/conversations`, `/conversations/:conversationId/messages`), with human messages explicitly marked non-privileged (`canApproveOrExecuteTools: false`) and mutations CSRF-protected.
+  - Added `src/engines/workforceBatch15WarRoom.test.ts` and bumped version parity to `2.0.87` / `189`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.87` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.86 (`versionCode: 188`, tag `v2.0.86`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 14 (Project Mission Mode 10-Stage Lifecycle):**
+  - Added `server/multiAgent/missionTypes.ts` defining the canonical 10-stage lifecycle (`intake`, `discovery`, `audit`, `planning`, `approval`, `execution`, `coordination`, `verification`, `replanning`, `delivery`), deterministic transition graph (`MISSION_STAGE_TRANSITIONS`), budget, gate status, and honest completion report contracts (Spec 28.11).
+  - Added `server/multiAgent/missionController.ts` enforcing mandatory human approval before `execution`, verification evidence IDs before `delivery`, safe checkpoint pause/resume, replanning that preserves completed milestones and forces reapproval on scope/budget increases, owner isolation, secret redaction, live-event broadcasting via `LiveEventStream`, and honest completion reporting via `evaluateReleaseReadiness`.
+  - Exported from `server/multiAgent/index.ts`, attached `orchestrator.missions` in `server/multiAgent/orchestrator.ts`, and added owner-scoped `/workforce/missions` lifecycle routes (`GET`, `GET /:missionId`, `POST`, `POST /:missionId/{approve,advance,pause,resume,replan,complete,cancel}`), with all mutations CSRF-protected and gated on `workforce_v2_enabled`.
+  - Added `src/engines/workforceBatch14Missions.test.ts` and bumped version parity to `2.0.86` / `188`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.86` from the owner workstation and deploy updated Firestore rules manually.
+
+# REA v2.0.85 (`versionCode: 187`, tag `v2.0.85`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Workforce V2 — Batch 13 (Independent Review, Verification Gates & Regression Intelligence):**
+  - Added `server/multiAgent/verificationGate.ts` reusing existing `evaluateIndependentReviewerGate` (zero duplicate review gate) to enforce combined review + required check gates blocking `NOT_RUN`/missing evidence and self-review, plus conservative regression test selection (`selectRegressionTests`, Spec 28.6.1) that widens to the full suite on high-risk or unmapped changes.
+  - Added `server/multiAgent/buildFailureInvestigator.ts` (Spec 28.6.2 & 28.6.8) redacting logs, locating the earliest causal error, classifying failure categories, keeping `verified: false` until rerun succeeds, and surfacing owner-scoped regression memory strictly as hypotheses.
+  - Added `server/multiAgent/releaseReadinessEvaluator.ts` (Spec 28.6.7) returning `GO | CONDITIONAL | NO-GO` with strict missing-evidence-cannot-pass rules across all 9 release check domains.
+  - Exported from `server/multiAgent/index.ts`, attached `orchestrator.buildInvestigator` in `server/multiAgent/orchestrator.ts`, and added owner-scoped `/workforce/verification/gate`, `/workforce/verification/regression-plan`, `/workforce/build/investigate`, `/workforce/build/regressions`, and `/workforce/release/evaluate` routes.
+  - Added `src/engines/workforceBatch13Verification.test.ts` and bumped version parity to `2.0.85` / `187`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.85` from the owner workstation and deploy updated Firestore rules manually.
+
 # REA v2.0.84 (`versionCode: 186`, tag `v2.0.84`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

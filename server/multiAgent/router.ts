@@ -34,6 +34,25 @@ import type { WorkspaceIsolationMode, WorkspaceStatus } from './workspaceManager
 import type { LeaseResourceType, LeaseStatus } from './leaseManager.ts';
 import type { EditTransactionStatus } from './editTransactionManager.ts';
 import { threeWayMergeText } from './patchMerger.ts';
+import {
+  evaluateCombinedVerificationGate,
+  selectRegressionTests,
+  type RegressionTestCandidate,
+  type VerificationCheckEvidence,
+} from './verificationGate.ts';
+import {
+  evaluateReleaseReadiness,
+  type ReleaseReadinessCheck,
+} from './releaseReadinessEvaluator.ts';
+import type { ReviewerGateInput } from '../../src/features/ai/multiAgent/challengeProtocol.ts';
+import { MISSION_STAGES, type MissionStage } from './missionTypes.ts';
+import {
+  WAR_ROOM_ALERT_CATEGORIES,
+  WAR_ROOM_ALERT_SEVERITIES,
+  type WarRoomAlertCategory,
+  type WarRoomAlertSeverity,
+  type WarRoomAlertStatus,
+} from './alertAggregator.ts';
 import type {
   AgentJobRecord,
   AuditAction,
@@ -3079,6 +3098,833 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       theirs: body.theirs,
     });
     res.json({ ok: true, ...merged });
+  });
+
+  // POST /workforce/verification/gate — combined independent review + required check gate
+  router.post('/workforce/verification/gate', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const body = (req.body ?? {}) as { review?: unknown; checks?: unknown };
+    if (!body.review || typeof body.review !== 'object' || !Array.isArray(body.checks)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_VERIFICATION_GATE_REQUEST',
+        message: 'review object and checks[] are required.',
+      });
+      return;
+    }
+    const result = evaluateCombinedVerificationGate({
+      review: body.review as ReviewerGateInput,
+      checks: body.checks as VerificationCheckEvidence[],
+    });
+    res.json({ ok: true, ...result });
+  });
+
+  // POST /workforce/verification/regression-plan — conservative changed-file to test selector
+  router.post('/workforce/verification/regression-plan', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const body = (req.body ?? {}) as { changedPaths?: unknown; availableTests?: unknown };
+    const changedPaths = Array.isArray(body.changedPaths)
+      ? body.changedPaths.filter((p): p is string => typeof p === 'string').slice(0, 200)
+      : [];
+    const availableTests = Array.isArray(body.availableTests)
+      ? (body.availableTests as RegressionTestCandidate[]).slice(0, 500)
+      : [];
+    const plan = selectRegressionTests({ changedPaths, availableTests });
+    res.json({ ok: true, plan });
+  });
+
+  // POST /workforce/build/investigate — redacted causal build failure analysis (Spec 28.6.2)
+  router.post('/workforce/build/investigate', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const body = (req.body ?? {}) as { command?: unknown; environment?: unknown; rawLog?: unknown };
+    if (typeof body.command !== 'string' || typeof body.rawLog !== 'string') {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_INVESTIGATE_REQUEST',
+        message: 'command and rawLog strings are required.',
+      });
+      return;
+    }
+    const report = orchestrator.buildInvestigator.investigate({
+      ownerId: caller.ownerId,
+      command: body.command,
+      environment: typeof body.environment === 'string' ? body.environment : undefined,
+      rawLog: body.rawLog,
+    });
+    res.json({ ok: true, report });
+  });
+
+  // GET /workforce/build/regressions — owner-scoped verified regression memory entries
+  router.get('/workforce/build/regressions', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const limit = parseLimit(req.query['limit'], 50, 200);
+    res.json({
+      ok: true,
+      regressions: orchestrator.buildInvestigator.listRegressions(caller.ownerId, limit),
+    });
+  });
+
+  // POST /workforce/release/evaluate — honest GO / CONDITIONAL / NO-GO evaluator (Spec 28.6.7)
+  router.post('/workforce/release/evaluate', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const body = (req.body ?? {}) as { checks?: unknown; unresolvedBlockers?: unknown };
+    if (!Array.isArray(body.checks)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_RELEASE_EVAL_REQUEST',
+        message: 'checks[] is required.',
+      });
+      return;
+    }
+    const unresolvedBlockers = Array.isArray(body.unresolvedBlockers)
+      ? body.unresolvedBlockers.filter((b): b is string => typeof b === 'string').slice(0, 50)
+      : undefined;
+    const report = evaluateReleaseReadiness({
+      checks: body.checks as ReleaseReadinessCheck[],
+      unresolvedBlockers,
+    });
+    res.json({ ok: true, report });
+  });
+
+  // GET /workforce/missions — list caller-owned missions (optionally filtered by projectId)
+  router.get('/workforce/missions', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId =
+      typeof req.query['projectId'] === 'string' && req.query['projectId'].trim()
+        ? req.query['projectId'].trim()
+        : undefined;
+    const missions = orchestrator.missions.listMissions(caller.ownerId, projectId);
+    res.json({ ok: true, stages: MISSION_STAGES, missions });
+  });
+
+  // GET /workforce/missions/:missionId — fetch single caller-owned mission
+  router.get('/workforce/missions/:missionId', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const missionId = paramStr(req, 'missionId');
+    if (!isSafeId(missionId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_MISSION_ID', message: 'Invalid missionId.' });
+      return;
+    }
+    const mission = orchestrator.missions.getMission(caller.ownerId, missionId);
+    if (!mission) {
+      res.status(404).json({ ok: false, code: 'NOT_FOUND', message: `Mission "${missionId}" not found.` });
+      return;
+    }
+    res.json({ ok: true, mission });
+  });
+
+  // POST /workforce/missions — create a new Project Mission Mode record
+  router.post('/workforce/missions', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to create missions.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      projectId?: unknown;
+      runId?: unknown;
+      goal?: unknown;
+      successCriteria?: unknown;
+      nonGoals?: unknown;
+      targetRevision?: unknown;
+      stopConditions?: unknown;
+      autonomyLevel?: unknown;
+      budget?: unknown;
+    };
+    if (typeof body.projectId !== 'string' || typeof body.goal !== 'string') {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_MISSION_INPUT',
+        message: 'projectId and goal strings are required.',
+      });
+      return;
+    }
+    const toStrArr = (v: unknown) =>
+      Array.isArray(v) ? v.filter((item): item is string => typeof item === 'string') : undefined;
+    const budget =
+      body.budget && typeof body.budget === 'object'
+        ? (body.budget as {
+            maxConcurrentWorkers?: number;
+            maxTasks?: number;
+            maxDurationMs?: number | null;
+          })
+        : undefined;
+    const result = await orchestrator.missions.createMission({
+      ownerId: caller.ownerId,
+      projectId: body.projectId,
+      runId: typeof body.runId === 'string' ? body.runId : undefined,
+      goal: body.goal,
+      successCriteria: toStrArr(body.successCriteria),
+      nonGoals: toStrArr(body.nonGoals),
+      targetRevision: typeof body.targetRevision === 'string' ? body.targetRevision : undefined,
+      stopConditions: toStrArr(body.stopConditions),
+      autonomyLevel: typeof body.autonomyLevel === 'number' ? body.autonomyLevel : undefined,
+      budget,
+    });
+    if (!result.ok) {
+      const status = result.code === 'MISSION_LIMIT_EXCEEDED' ? 429 : 400;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.status(201).json({ ok: true, mission: result.mission });
+  });
+
+  // POST /workforce/missions/:missionId/approve — explicit human approval gate
+  router.post('/workforce/missions/:missionId/approve', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to approve missions.',
+      });
+      return;
+    }
+    const missionId = paramStr(req, 'missionId');
+    if (!isSafeId(missionId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_MISSION_ID', message: 'Invalid missionId.' });
+      return;
+    }
+    const result = await orchestrator.missions.approveMission({
+      ownerId: caller.ownerId,
+      missionId,
+      approverId: caller.userId || caller.ownerId,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, mission: result.mission });
+  });
+
+  // POST /workforce/missions/:missionId/advance — advance across 10-stage mission graph
+  router.post('/workforce/missions/:missionId/advance', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to advance mission stages.',
+      });
+      return;
+    }
+    const missionId = paramStr(req, 'missionId');
+    if (!isSafeId(missionId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_MISSION_ID', message: 'Invalid missionId.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      targetStage?: unknown;
+      reason?: unknown;
+      verificationEvidenceIds?: unknown;
+    };
+    if (
+      typeof body.targetStage !== 'string' ||
+      !(MISSION_STAGES as readonly string[]).includes(body.targetStage)
+    ) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_MISSION_STAGE',
+        message: `targetStage must be one of: ${MISSION_STAGES.join(', ')}.`,
+      });
+      return;
+    }
+    const verificationEvidenceIds = Array.isArray(body.verificationEvidenceIds)
+      ? body.verificationEvidenceIds.filter((id): id is string => typeof id === 'string')
+      : undefined;
+    const result = await orchestrator.missions.advanceStage({
+      ownerId: caller.ownerId,
+      missionId,
+      targetStage: body.targetStage as MissionStage,
+      actorId: caller.userId || caller.ownerId,
+      reason: typeof body.reason === 'string' ? body.reason : undefined,
+      verificationEvidenceIds,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, mission: result.mission });
+  });
+
+  // POST /workforce/missions/:missionId/pause — pause mission at safe checkpoint
+  router.post('/workforce/missions/:missionId/pause', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to pause missions.',
+      });
+      return;
+    }
+    const missionId = paramStr(req, 'missionId');
+    if (!isSafeId(missionId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_MISSION_ID', message: 'Invalid missionId.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { reason?: unknown; checkpointId?: unknown };
+    const result = await orchestrator.missions.pauseMission({
+      ownerId: caller.ownerId,
+      missionId,
+      reason: typeof body.reason === 'string' ? body.reason : undefined,
+      checkpointId: typeof body.checkpointId === 'string' ? body.checkpointId : undefined,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, mission: result.mission });
+  });
+
+  // POST /workforce/missions/:missionId/resume — resume paused mission from checkpoint
+  router.post('/workforce/missions/:missionId/resume', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to resume missions.',
+      });
+      return;
+    }
+    const missionId = paramStr(req, 'missionId');
+    if (!isSafeId(missionId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_MISSION_ID', message: 'Invalid missionId.' });
+      return;
+    }
+    const result = await orchestrator.missions.resumeMission({
+      ownerId: caller.ownerId,
+      missionId,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, mission: result.mission });
+  });
+
+  // POST /workforce/missions/:missionId/replan — replan preserving completed milestones
+  router.post('/workforce/missions/:missionId/replan', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to replan missions.',
+      });
+      return;
+    }
+    const missionId = paramStr(req, 'missionId');
+    if (!isSafeId(missionId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_MISSION_ID', message: 'Invalid missionId.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      reason?: unknown;
+      preserveMilestones?: unknown;
+      scopeOrBudgetIncreased?: unknown;
+    };
+    if (typeof body.reason !== 'string' || !body.reason.trim()) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_REPLAN_REQUEST',
+        message: 'reason string is required.',
+      });
+      return;
+    }
+    const preserveMilestones = Array.isArray(body.preserveMilestones)
+      ? body.preserveMilestones.filter((m): m is string => typeof m === 'string')
+      : undefined;
+    const result = await orchestrator.missions.replanMission({
+      ownerId: caller.ownerId,
+      missionId,
+      actorId: caller.userId || caller.ownerId,
+      reason: body.reason,
+      preserveMilestones,
+      scopeOrBudgetIncreased: Boolean(body.scopeOrBudgetIncreased),
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, mission: result.mission });
+  });
+
+  // POST /workforce/missions/:missionId/complete — generate honest completion report (Spec 28.11.6)
+  router.post('/workforce/missions/:missionId/complete', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to complete missions.',
+      });
+      return;
+    }
+    const missionId = paramStr(req, 'missionId');
+    if (!isSafeId(missionId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_MISSION_ID', message: 'Invalid missionId.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      completedMilestones?: unknown;
+      incompleteMilestones?: unknown;
+      limitations?: unknown;
+      unresolvedRisks?: unknown;
+      releaseChecks?: unknown;
+    };
+    const toStrArr = (v: unknown) =>
+      Array.isArray(v) ? v.filter((item): item is string => typeof item === 'string') : undefined;
+    const result = await orchestrator.missions.completeMission({
+      ownerId: caller.ownerId,
+      missionId,
+      completedMilestones: toStrArr(body.completedMilestones),
+      incompleteMilestones: toStrArr(body.incompleteMilestones),
+      limitations: toStrArr(body.limitations),
+      unresolvedRisks: toStrArr(body.unresolvedRisks),
+      releaseChecks: Array.isArray(body.releaseChecks)
+        ? (body.releaseChecks as ReleaseReadinessCheck[])
+        : undefined,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, mission: result.mission, report: result.report });
+  });
+
+  // POST /workforce/missions/:missionId/cancel — cancel mission cleanly
+  router.post('/workforce/missions/:missionId/cancel', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to cancel missions.',
+      });
+      return;
+    }
+    const missionId = paramStr(req, 'missionId');
+    if (!isSafeId(missionId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_MISSION_ID', message: 'Invalid missionId.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { reason?: unknown };
+    const result = await orchestrator.missions.cancelMission({
+      ownerId: caller.ownerId,
+      missionId,
+      reason: typeof body.reason === 'string' ? body.reason : undefined,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, mission: result.mission });
+  });
+
+  // GET /projects/:projectId/war-room/snapshot — read-only aggregated War Room snapshot (Spec 29.11)
+  router.get('/projects/:projectId/war-room/snapshot', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = paramStr(req, 'projectId');
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Invalid projectId.' });
+      return;
+    }
+    const eventLimit = parseLimit(req.query['eventLimit'], 50, 200);
+    const snapshot = await orchestrator.warRoom.getProjectSnapshot({
+      ownerId: caller.ownerId,
+      projectId,
+      eventLimit,
+    });
+    res.json({ ok: true, snapshot });
+  });
+
+  // GET /projects/:projectId/war-room/events — cursor-replayable War Room events with gap detection
+  router.get('/projects/:projectId/war-room/events', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = paramStr(req, 'projectId');
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Invalid projectId.' });
+      return;
+    }
+    const afterCursor =
+      typeof req.query['after'] === 'string' && req.query['after'].trim()
+        ? req.query['after'].trim()
+        : null;
+    const limit = parseLimit(req.query['limit'], 50, 200);
+    const page = orchestrator.warRoom.getProjectEvents({
+      ownerId: caller.ownerId,
+      projectId,
+      afterCursor,
+      limit,
+    });
+    res.json({ ok: true, ...page });
+  });
+
+  // GET /projects/:projectId/war-room/metrics — live computed War Room analytics metrics
+  router.get('/projects/:projectId/war-room/metrics', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = paramStr(req, 'projectId');
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Invalid projectId.' });
+      return;
+    }
+    const metrics = await orchestrator.warRoom.getProjectMetrics({
+      ownerId: caller.ownerId,
+      projectId,
+    });
+    res.json({ ok: true, metrics });
+  });
+
+  // GET /projects/:projectId/war-room/export — authorized, secret-redacted War Room snapshot export
+  router.get('/projects/:projectId/war-room/export', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = paramStr(req, 'projectId');
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Invalid projectId.' });
+      return;
+    }
+    const exported = await orchestrator.warRoom.buildRedactedExport({
+      ownerId: caller.ownerId,
+      projectId,
+    });
+    res.json({ ok: true, ...exported });
+  });
+
+  // GET /projects/:projectId/agents/presence — real presence nodes with freshness indicator
+  router.get('/projects/:projectId/agents/presence', async (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = paramStr(req, 'projectId');
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Invalid projectId.' });
+      return;
+    }
+    const nodes = await orchestrator.warRoom.getProjectPresence({
+      ownerId: caller.ownerId,
+      projectId,
+    });
+    const communicationEdges = orchestrator.warRoom.getCommunicationEdges(caller.ownerId, projectId);
+    res.json({ ok: true, nodes, communicationEdges });
+  });
+
+  // GET /projects/:projectId/conversations — real message-bus conversation threads
+  router.get('/projects/:projectId/conversations', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = paramStr(req, 'projectId');
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Invalid projectId.' });
+      return;
+    }
+    const limit = parseLimit(req.query['limit'], 50, 200);
+    const conversations = orchestrator.messageBus.listConversations({
+      ownerId: caller.ownerId,
+      projectId,
+      limit,
+    });
+    res.json({ ok: true, conversations });
+  });
+
+  // GET /conversations/:conversationId/messages — fetch messages in an owner-scoped conversation
+  router.get('/conversations/:conversationId/messages', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const conversationId = paramStr(req, 'conversationId');
+    if (!conversationId || conversationId.length > 200 || /[\s\0]/.test(conversationId)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_CONVERSATION_ID',
+        message: 'Invalid conversationId.',
+      });
+      return;
+    }
+    const limit = parseLimit(req.query['limit'], 100, 200);
+    const messages = orchestrator.messageBus.getConversationMessages(
+      caller.ownerId,
+      conversationId,
+      limit,
+    );
+    res.json({ ok: true, conversationId, messages });
+  });
+
+  // POST /conversations/:conversationId/messages — send human message over the same durable bus
+  // Cannot approve privileged actions or execute tools (Spec 29.4 & 29.13 test 15).
+  router.post('/conversations/:conversationId/messages', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to send War Room conversation messages.',
+      });
+      return;
+    }
+    const conversationId = paramStr(req, 'conversationId');
+    if (!conversationId || conversationId.length > 200 || /[\s\0]/.test(conversationId)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_CONVERSATION_ID',
+        message: 'Invalid conversationId.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      projectId?: unknown;
+      runId?: unknown;
+      taskId?: unknown;
+      toIdentity?: unknown;
+      messageType?: unknown;
+      text?: unknown;
+      idempotencyKey?: unknown;
+    };
+    if (
+      typeof body.projectId !== 'string' ||
+      typeof body.toIdentity !== 'string' ||
+      typeof body.text !== 'string' ||
+      !body.text.trim()
+    ) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_MESSAGE',
+        message: 'projectId, toIdentity, and non-empty text are required.',
+      });
+      return;
+    }
+    const result = orchestrator.messageBus.publishAnyToAny({
+      ownerId: caller.ownerId,
+      projectId: body.projectId,
+      runId: typeof body.runId === 'string' ? body.runId : null,
+      taskId: typeof body.taskId === 'string' ? body.taskId : null,
+      fromIdentity: `human:${caller.userId || caller.ownerId}`,
+      toIdentity: body.toIdentity,
+      messageType: typeof body.messageType === 'string' ? body.messageType : 'human_message',
+      correlationId: conversationId,
+      idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : null,
+      payload: {
+        text: body.text.trim().slice(0, 2000),
+        isHumanMessage: true,
+        canApproveOrExecuteTools: false,
+      },
+    });
+    if (!result.ok) {
+      res.status(400).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.status(result.deduplicated ? 200 : 201).json({
+      ok: true,
+      deduplicated: result.deduplicated,
+      message: result.message,
+    });
+  });
+
+  // GET /projects/:projectId/war-room/alerts — list deduplicated project alerts & summary
+  router.get('/projects/:projectId/war-room/alerts', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = paramStr(req, 'projectId');
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Invalid projectId.' });
+      return;
+    }
+    const statusParam = typeof req.query['status'] === 'string' ? req.query['status'] : undefined;
+    const severityParam =
+      typeof req.query['severity'] === 'string' ? req.query['severity'] : undefined;
+    const status =
+      statusParam === 'open' || statusParam === 'acknowledged' || statusParam === 'resolved'
+        ? (statusParam as WarRoomAlertStatus)
+        : undefined;
+    const severity = (WAR_ROOM_ALERT_SEVERITIES as readonly string[]).includes(severityParam ?? '')
+      ? (severityParam as WarRoomAlertSeverity)
+      : undefined;
+    const limit = parseLimit(req.query['limit'], 100, 200);
+    const alerts = orchestrator.alerts.listAlerts({
+      ownerId: caller.ownerId,
+      projectId,
+      status,
+      severity,
+      limit,
+    });
+    const summary = orchestrator.alerts.getSummary(caller.ownerId, projectId);
+    res.json({ ok: true, alerts, summary });
+  });
+
+  // POST /projects/:projectId/war-room/alerts/:alertId/acknowledge — ack without resolving cause
+  router.post('/projects/:projectId/war-room/alerts/:alertId/acknowledge', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const alertId = paramStr(req, 'alertId');
+    if (!isSafeId(alertId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_ALERT_ID', message: 'Invalid alertId.' });
+      return;
+    }
+    const result = orchestrator.alerts.acknowledgeAlert({
+      ownerId: caller.ownerId,
+      alertId,
+      actorId: caller.userId || caller.ownerId,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, alert: result.alert });
+  });
+
+  // POST /projects/:projectId/war-room/alerts/:alertId/resolve — mark alert resolved with note
+  router.post('/projects/:projectId/war-room/alerts/:alertId/resolve', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const alertId = paramStr(req, 'alertId');
+    if (!isSafeId(alertId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_ALERT_ID', message: 'Invalid alertId.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { resolutionNote?: unknown };
+    const result = orchestrator.alerts.resolveAlert({
+      ownerId: caller.ownerId,
+      alertId,
+      actorId: caller.userId || caller.ownerId,
+      resolutionNote: typeof body.resolutionNote === 'string' ? body.resolutionNote : undefined,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND' ? 404 : result.code === 'OWNER_MISMATCH' ? 403 : 409;
+      res.status(status).json({ ok: false, code: result.code, message: result.reason });
+      return;
+    }
+    res.json({ ok: true, alert: result.alert });
+  });
+
+  // GET /projects/:projectId/war-room/alert-rules — list configurable alert rules
+  router.get('/projects/:projectId/war-room/alert-rules', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = paramStr(req, 'projectId');
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Invalid projectId.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      categories: WAR_ROOM_ALERT_CATEGORIES,
+      severities: WAR_ROOM_ALERT_SEVERITIES,
+      rules: orchestrator.alerts.listRules(caller.ownerId, projectId),
+    });
+  });
+
+  // POST /projects/:projectId/war-room/alert-rules — configure deduplicated alert rule
+  router.post('/projects/:projectId/war-room/alert-rules', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const flags = readWorkforceFeatureFlagsFromEnv(options.env);
+    if (!flags.effective.workforce_v2_enabled) {
+      res.status(403).json({
+        ok: false,
+        code: 'FEATURE_DISABLED',
+        message: 'workforce_v2_enabled must be enabled to configure alert rules.',
+      });
+      return;
+    }
+    const projectId = paramStr(req, 'projectId');
+    if (!isSafeId(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Invalid projectId.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      category?: unknown;
+      enabled?: unknown;
+      severity?: unknown;
+      threshold?: unknown;
+    };
+    if (
+      typeof body.category !== 'string' ||
+      !(WAR_ROOM_ALERT_CATEGORIES as readonly string[]).includes(body.category) ||
+      typeof body.severity !== 'string' ||
+      !(WAR_ROOM_ALERT_SEVERITIES as readonly string[]).includes(body.severity) ||
+      typeof body.enabled !== 'boolean'
+    ) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_ALERT_RULE',
+        message: 'Valid category, severity, and boolean enabled are required.',
+      });
+      return;
+    }
+    const rule = orchestrator.alerts.configureRule({
+      ownerId: caller.ownerId,
+      projectId,
+      category: body.category as WarRoomAlertCategory,
+      enabled: body.enabled,
+      severity: body.severity as WarRoomAlertSeverity,
+      threshold: typeof body.threshold === 'number' ? body.threshold : undefined,
+    });
+    res.json({ ok: true, rule });
   });
 
   // POST /repository/index — feature-flag-gated incremental repository scan

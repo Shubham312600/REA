@@ -18,3 +18,4 @@ export * from './featureFlags.ts';
 export * from './workforceContracts.ts';
 export * from './specialistRegistry.ts';
 export * from './hierarchicalTaskGraph.ts';
+export * from './warRoomClient.ts';
