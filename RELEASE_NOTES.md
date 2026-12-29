@@ -1,3 +1,12 @@
+# REA v2.0.100 (`versionCode: 202`, tag `v2.0.100`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **CI Fix — GitHub Release Body Length Limit (`HTTP 422: body is too long`):**
+  - Added `scripts/extract-release-notes.mjs` to extract only the current tag section from cumulative `RELEASE_NOTES.md` (with a hard `120,000`-character cap safely below GitHub's `125,000` limit and a link back to the full changelog).
+  - Updated the **Refuse overwrite and create GitHub Release** step in `.github/workflows/android-apk.yml` to pass the extracted temp notes file (`--notes-file "$NOTES_FILE"` with `trap` cleanup) instead of the full 140k+ char `RELEASE_NOTES.md`, fixing the `HTTP 422: Validation Failed — body is too long` failure seen on `v2.0.99`.
+  - Added `src/engines/releaseNotesExtractor.test.ts`, synced `docs/RELEASE_CHECKLIST.md`, and bumped version parity to `2.0.100` / `202`.
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.100` from the owner workstation and deploy updated Firestore rules manually.
+
 # REA v2.0.99 (`versionCode: 201`, tag `v2.0.99`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

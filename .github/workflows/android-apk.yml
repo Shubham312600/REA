@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag matching v<package.json version> (e.g., v2.0.99)'
+        description: 'Release tag matching v<package.json version> (e.g., v2.0.100)'
         type: string
         required: true
       confirm_public_release:
@@ -454,14 +454,20 @@ jobs:
           if [[ "$PRERELEASE" == "true" ]]; then
             EXTRA_FLAGS+=(--prerelease)
           fi
-          if [[ -f RELEASE_NOTES.md ]]; then
+          if [[ -f RELEASE_NOTES.md && -f scripts/extract-release-notes.mjs ]]; then
+            NOTES_FILE="$(mktemp)"
+            trap 'rm -f "$NOTES_FILE"' EXIT
+            node scripts/extract-release-notes.mjs \
+              --tag "$TAG" \
+              --input RELEASE_NOTES.md \
+              --output "$NOTES_FILE"
             gh release create "$TAG" \
               release-assets/app-release.apk \
               release-assets/app-release.apk.sha256 \
               release-assets/release-manifest.json \
               --target "$TARGET_SHA" \
               --title "REA $TAG" \
-              --notes-file RELEASE_NOTES.md \
+              --notes-file "$NOTES_FILE" \
               "${EXTRA_FLAGS[@]}"
           else
             gh release create "$TAG" \
