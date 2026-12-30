@@ -1,13 +1,13 @@
-# REA Local Android Execution — Delivery Report (`v2.1.3`, `versionCode: 230`)
+# REA Local Android Execution — Delivery Report (`v2.1.4`, `versionCode: 231`)
 
 > **Honesty & Release Decision Notice:** Public production promotion remains **`NO-GO`**. All in-container Local Android Execution code, Kotlin plugin/service sources, injector automation, unit tests, documentation, security spec, Android 12–16 test matrix, hardened CI workflow, and **owner-directed Batch 18 remote emulator retirement** are complete. Remote GitHub Actions Kotlin/Gradle compilation, Shizuku Maven dependency resolution (`13.1.5`), git commit/tag creation, and physical Android 12–16 device acceptance tests remain **`BLOCKED`** or **`NOT TESTED`** outside this browser-only container.
 
 ## 1. Release Identity
 - **Application ID:** `com.aistudio.apkinspector.vkmqtr`
-- **Package / Android `versionName`:** `2.1.3`
-- **Android `versionCode`:** `230`
-- **Testing Lab Version:** `2.1.3`
-- **Git Branch / Commit / Tag:** `BLOCKED` (no `.git` repository inside container; commit/tag `v2.1.3` from owner workstation)
+- **Package / Android `versionName`:** `2.1.4`
+- **Android `versionCode`:** `231`
+- **Testing Lab Version:** `2.1.4`
+- **Git Branch / Commit / Tag:** `BLOCKED` (no `.git` repository inside container; commit/tag `v2.1.4` from owner workstation)
 
 ## 2. Batch 0–17 Delivery Summary
 | Batch | Deliverable | Status |

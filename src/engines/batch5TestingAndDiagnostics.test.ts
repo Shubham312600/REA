@@ -87,13 +87,13 @@ describe('Batch 5: Automated Testing Lab, Typed Errors & Crash Diagnostics', () 
     };
     assert.equal(exported.localOnly, true);
     assert.equal(exported.evidenceType, 'TEST_FIXTURE');
-    assert.equal(exported.exportedByAppVersion, '2.1.3');
+    assert.equal(exported.exportedByAppVersion, '2.1.4');
   });
 
   it('includes schemaVersion, context, cache stats, and redacted crash stack in diagnostic bundle', () => {
     const bundle = buildLocalDiagnosticBundle({
-      versionName: '2.1.3',
-      versionCode: 230,
+      versionName: '2.1.4',
+      versionCode: 231,
       buildMode: 'production',
       storageSummary: {
         workspacePathLabel: 'IndexedDB / Local Browser Sandbox',

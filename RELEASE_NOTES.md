@@ -1,3 +1,16 @@
+# REA v2.1.4 (`versionCode: 231`, tag `v2.1.4`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Feature — Optional Signing Profile Support for Codespace Rebuild Worker:**
+  - Passed optional `REA_SIGNING_PROFILES_JSON`, `REA_SIGNING_KS_PASS`, and `REA_RELEASE_KS_PASS` env vars through `server/rebuild/docker-compose.yml` (zero inline secrets; defaults to empty).
+  - Added `server/rebuild/docker-compose.signing.yml` to mount host keystores read-only at `/run/secrets/rea-signing.jks:ro` when enabled.
+  - Updated `scripts/start-codespace-worker.sh` to auto-wire a default signing profile (with strict regex validation on profile ID, key alias, and env var name) when `REA_SIGNING_KEYSTORE_HOST_PATH` and password env var are provided.
+- **Fix — Large-APK Decode & Build Stability on Codespace Worker:**
+  - Switched `apktool` decode (`DECODE_AND_STAGE`) and build (`REBUILD_RESOURCES` / `PACKAGE_APK`) commands in `server/rebuild/stageExecutor.ts` to quiet mode (`-q`) and raised `maxBuffer` to **64 MiB** (and **16 MiB** for `zipalign`) to eliminate `stderr maxBuffer length exceeded` errors on large APKs.
+  - Raised default stage execution and proxy HTTP timeouts in `server/rebuild/stageExecutor.ts` and `server/codespaceWorkerClient.ts` to **5 minutes** (`300_000ms`).
+  - Bumped version from `2.1.3` (`versionCode: 230`) to **`2.1.4` (`versionCode: 231`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.4`) via the GitHub panel to trigger the **Public Android Release** workflow.
+
 # REA v2.1.3 (`versionCode: 230`, tag `v2.1.3`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
