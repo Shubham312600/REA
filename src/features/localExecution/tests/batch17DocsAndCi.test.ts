@@ -34,8 +34,8 @@ describe('Local Execution Batch 17: Documentation, Security Spec, Device Matrix 
     const security = readFileSync('docs/LOCAL_EXECUTION_SECURITY.md', 'utf8');
     const guide = readFileSync('docs/LOCAL_ANDROID_EXECUTION_GUIDE.md', 'utf8');
 
-    assert.match(arch, /2.0.118/);
-    assert.match(arch, /versionCode: 220/);
+    assert.match(arch, /2.0.120/);
+    assert.match(arch, /versionCode: 222/);
     assert.match(arch, /ReaShizukuPlugin\.kt/);
     assert.match(arch, /ReaScreenCapturePlugin\.kt/);
 
@@ -58,7 +58,7 @@ describe('Local Execution Batch 17: Documentation, Security Spec, Device Matrix 
   it('hardens android-apk.yml with injector tests, Shizuku Maven check, debug APK job, and protected release signing', () => {
     const wf = readFileSync('.github/workflows/android-apk.yml', 'utf8');
 
-    assert.match(wf, /e\.g\., v2.0.118/);
+    assert.match(wf, /e\.g\., v2.0.120/);
     assert.match(wf, /verify-debug:/);
     assert.match(wf, /androidInjector\.test\.ts/);
     assert.match(wf, /reaShizukuPlugin\.test\.ts/);

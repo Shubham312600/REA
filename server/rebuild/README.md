@@ -15,7 +15,7 @@
   - `POST /v1/rebuild/uploads`, `PUT /v1/rebuild/uploads/:id/chunks/:idx`, `POST /v1/rebuild/uploads/:id/finalize`
   - `GET /v1/rebuild/artifacts/:id`, `GET /v1/rebuild/artifacts/:id/download` (`Range` supported), `DELETE /v1/rebuild/artifacts/:id`
 - `Dockerfile` — Rootless container recipe pinning OpenJDK 17, Node 22, `tsx@4.23.16`, Android Build Tools 35.0.0, Apktool 2.10.0, and Smali 2.5.2, with writable `/home/rea/workspace` and `/health` `HEALTHCHECK`.
-- `docker-compose.yml` — Hardened rootless Compose recipe (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, loopback-bound `127.0.0.1:4100`, resource caps, and runtime-only secrets).
+- `docker-compose.yml` — Hardened rootless Compose recipe (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, loopback-bound `127.0.0.1:4100`, no container RAM cap, and runtime-only secrets).
 
 ## Security Guarantees Enforced Here
 - Explicit allowlisted operations and stages; zero shell invocation (`execFile` with `shell: false`).
@@ -43,3 +43,13 @@
    ```bash
    curl -i -X POST http://127.0.0.1:4100/v1/rebuild/stage -H 'Content-Type: application/json' -d '{}'
    ```
+
+## GitHub Codespaces Quick Start (Free `x86_64` + 4 GB RAM for 200 MB APKs)
+1. On GitHub, open your repository → **Code → Codespaces → Create codespace on `main`** (`.devcontainer/devcontainer.json` enables Docker-in-Docker and forwards port `4100`).
+2. In the Codespace terminal, run:
+   ```bash
+   bash scripts/start-codespace-worker.sh
+   ```
+   *(To connect from the Capacitor Android APK instead of the hosted web app, pass `REA_REBUILD_ALLOWED_ORIGIN="https://localhost" bash scripts/start-codespace-worker.sh`.)*
+3. Copy the forwarded HTTPS URL for port `4100` from the **Ports** tab and the printed ephemeral **Session Token**, then paste both into **REA Build Studio → Host Worker Session** and click **Probe Toolchain**.
+4. **Stop the Codespace** when you finish so you preserve your free monthly hours. *(If using a `Public` port visibility for mobile browser testing, always keep the worker protected by the ephemeral Bearer token.)*

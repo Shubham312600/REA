@@ -27,8 +27,26 @@ describe('Batch 8 — Docker Host Rebuild Worker Recipe & Runtime Smoke', () => 
     assert.match(compose, /cap_drop:\s*\n\s*-\s*ALL/);
     assert.match(compose, /REA_REBUILD_BEARER_TOKEN:\s*"\$\{REA_REBUILD_BEARER_TOKEN:\?/);
     assert.match(compose, /REA_REBUILD_WORKSPACE_ROOT:\s*"\/home\/rea\/workspace"/);
-    assert.match(compose, /mem_limit:/);
+    assert.doesNotMatch(compose, /mem_limit:/);
     assert.match(compose, /pids_limit:/);
+  });
+
+  it('configures GitHub Codespaces devcontainer and secret-free launcher for 200 MB APKs', () => {
+    const devcontainer = JSON.parse(readFileSync('.devcontainer/devcontainer.json', 'utf8')) as {
+      features?: Record<string, unknown>;
+      hostRequirements?: { cpus?: number; memory?: string; storage?: string };
+      forwardPorts?: number[];
+    };
+    assert.ok(devcontainer.features?.['ghcr.io/devcontainers/features/docker-in-docker:2']);
+    assert.equal(devcontainer.hostRequirements?.memory, '4gb');
+    assert.ok(devcontainer.forwardPorts?.includes(4100));
+
+    const launcher = readFileSync('scripts/start-codespace-worker.sh', 'utf8');
+    assert.match(launcher, /openssl rand -hex 32/);
+    assert.match(launcher, /docker compose -f server\/rebuild\/docker-compose\.yml up -d --build/);
+    assert.doesNotMatch(launcher, /REA_REBUILD_MEM_LIMIT/);
+    assert.match(launcher, /\/health/);
+    assert.doesNotMatch(launcher, /storePassword|keyPassword|PRIVATE KEY/i);
   });
 
   it('boots server/rebuild/hostServer.ts directly via tsx, serves /health, and fails closed on unauthenticated stage calls', async () => {

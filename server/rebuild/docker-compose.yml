@@ -37,7 +37,6 @@ services:
     cap_drop:
       - ALL
     pids_limit: 256
-    mem_limit: 2g
     cpus: 2.0
 
 volumes:

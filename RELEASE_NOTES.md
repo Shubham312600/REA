@@ -1,3 +1,22 @@
+# REA v2.0.120 (`versionCode: 222`, tag `v2.0.120`)
+
+- **Promotion Decision:** `NO-GO` *(Batch 7 CI passed on `v2.0.117`; overall posture stays `NO-GO` until the Batch 8 Docker host worker is verified running in GitHub Codespaces / Linux and Batch 9 physical Android 12–16 device acceptance tests pass).*
+- **Fix — Remove Docker Container RAM Limit (`server/rebuild/` + Codespaces):**
+  - Removed `mem_limit` from `server/rebuild/docker-compose.yml` and `REA_REBUILD_MEM_LIMIT` from `scripts/start-codespace-worker.sh` so the worker can use all memory available on the host / Codespace without hitting a container cap.
+  - Updated `server/rebuild/README.md` and `src/engines/hostRebuildBatch8Docker.test.ts` to assert no container `mem_limit` is enforced.
+  - Bumped app version from `2.0.119` (`versionCode: 221`) to **`2.0.120` (`versionCode: 222`)** across all parity files and synced `package-lock.json` (`2.0.120`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.120` from your workstation or GitHub integration.
+
+# REA v2.0.119 (`versionCode: 221`, tag `v2.0.119`)
+
+- **Promotion Decision:** `NO-GO` *(Batch 7 CI passed on `v2.0.117`; overall posture stays `NO-GO` until the Batch 8 Docker host worker is verified running in GitHub Codespaces / Linux and Batch 9 physical Android 12–16 device acceptance tests pass).*
+- **Feature — GitHub Codespaces Setup for Batch 8 Host Rebuild Worker (200 MB APKs):**
+  - Added `.devcontainer/devcontainer.json` with `docker-in-docker:2`, `4gb` RAM / 2-core / `32gb` storage requirements, and port `4100` forwarding for mobile-browser Codespaces.
+  - Added `scripts/start-codespace-worker.sh` generating a fresh ephemeral Bearer token (`openssl rand -hex 32`), starting Compose with `3g` memory limit headroom for 200 MB APKs, waiting for `/health`, and printing port-4100 connection steps without storing secrets in Git.
+  - Updated `server/rebuild/docker-compose.yml` (`mem_limit: "${REA_REBUILD_MEM_LIMIT:-3g}"`), documented the Codespaces workflow in `server/rebuild/README.md`, and extended `src/engines/hostRebuildBatch8Docker.test.ts`.
+  - Bumped app version from `2.0.118` (`versionCode: 220`) to **`2.0.119` (`versionCode: 221`)** across all parity files and synced `package-lock.json` (`2.0.119`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.119` from your workstation or GitHub integration.
+
 # REA v2.0.118 (`versionCode: 220`, tag `v2.0.118`)
 
 - **Promotion Decision:** `NO-GO` *(Batch 7 CI Kotlin compilation and debug APK build passed on `v2.0.117`; overall posture stays `NO-GO` until optional Batch 8 Docker host worker deployment is verified on a live Linux/Docker host and Batch 9 physical Android 12–16 device acceptance tests pass).*
