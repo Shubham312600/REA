@@ -142,23 +142,23 @@ describe('Batch 10 — Release Readiness, Truthfulness & Spec Compliance (Sectio
     assert.equal(bundle.excludedItemCount, 2);
   });
 
-  it('maintains final v2.0.110 (212) version parity and keeps release decision at NO-GO', () => {
+  it('maintains final v2.0.116 (218) version parity and keeps release decision at NO-GO', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
-    assert.equal(pkg.version, '2.0.110');
-    assert.equal(APP_BUILD_INFO.versionName, '2.0.110');
-    assert.equal(APP_BUILD_INFO.versionCode, 212);
-    assert.equal(TESTING_LAB_VERSION, '2.0.110');
+    assert.equal(pkg.version, '2.0.116');
+    assert.equal(APP_BUILD_INFO.versionName, '2.0.116');
+    assert.equal(APP_BUILD_INFO.versionCode, 218);
+    assert.equal(TESTING_LAB_VERSION, '2.0.116');
 
     const checklist = readFileSync('docs/RELEASE_CHECKLIST.md', 'utf8');
-    assert.match(checklist, /2.0.110/);
-    assert.match(checklist, /versionCode: 212/);
+    assert.match(checklist, /2.0.116/);
+    assert.match(checklist, /versionCode: 218/);
     assert.match(checklist, /NO-GO/);
 
     const notes = readFileSync('RELEASE_NOTES.md', 'utf8');
-    assert.match(notes, /# REA v2.0.110/);
+    assert.match(notes, /# REA v2.0.116/);
     assert.match(notes, /NO-GO/);
 
     const wf = readFileSync('.github/workflows/android-apk.yml', 'utf8');
-    assert.match(wf, /e\.g\., v2.0.110/);
+    assert.match(wf, /e\.g\., v2.0.116/);
   });
 });

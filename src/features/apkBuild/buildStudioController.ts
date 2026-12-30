@@ -34,6 +34,8 @@ import {
   type BuildScheduleDecision,
 } from './buildRecoveryScheduler';
 import type { ReproducibleBuildManifest } from './buildManifestStore';
+import type { UnifiedBuildCapabilityProbe } from './buildExecutionBridge';
+import type { NativeSigningCustodyMode } from './nativeApkBuildBridge';
 
 export const SIGNING_NON_RECOVERABLE_NOTICE =
   "Original app signing private keys can never be recovered from an APK. Rebuilt APKs signed with a different key cannot update the original app in place.";
@@ -472,4 +474,219 @@ export function formatByteCompact(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(2)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+/**
+ * Translates observed native + optional host worker probes from
+ * `BuildExecutionBridge.probeCapabilities()` into truthful `ObservedToolProbe[]`
+ * entries without ever marking unverified tools as verified.
+ */
+export function buildObservedToolProbesFromBridge(
+  caps: UnifiedBuildCapabilityProbe,
+): ObservedToolProbe[] {
+  const probes: ObservedToolProbe[] = [];
+  const native = caps.nativeToolchain;
+  if (native) {
+    const nativeVersion = native.pluginVersion;
+    probes.push(
+      {
+        toolId: 'zip_pack',
+        detected: native.zipPackReady,
+        verified: native.zipPackReady,
+        version: nativeVersion,
+        executionTarget: 'NATIVE_ANDROID_JVM',
+        evidenceType: 'OBSERVED_DEVICE',
+        detail: native.zipPackReady ? 'Observed java.util.zip packager available on device.' : 'ZipOutputStream unavailable on device.',
+      },
+      {
+        toolId: 'zip_align',
+        detected: native.zipAlignReady,
+        verified: native.zipAlignReady,
+        version: nativeVersion,
+        executionTarget: 'NATIVE_ANDROID_JVM',
+        evidenceType: 'OBSERVED_DEVICE',
+        detail: native.zipAlignReady ? 'Pure-JVM 4-byte & 16 KiB zipAlignApk ready on device.' : 'zipAlignApk unavailable on device.',
+      },
+      {
+        toolId: 'smali_assemble',
+        detected: native.smaliReady,
+        verified: native.smaliReady,
+        version: nativeVersion,
+        executionTarget: 'NATIVE_ANDROID_JVM',
+        evidenceType: 'OBSERVED_DEVICE',
+        detail: native.smaliReady ? 'com.android.tools.smali observed on classpath.' : 'Smali assembler dependency missing.',
+      },
+      {
+        toolId: 'dex_verify',
+        detected: native.baksmaliReady,
+        verified: native.baksmaliReady,
+        version: nativeVersion,
+        executionTarget: 'NATIVE_ANDROID_JVM',
+        evidenceType: 'OBSERVED_DEVICE',
+        detail: native.baksmaliReady ? 'baksmali / DEX verifier observed on classpath.' : 'Baksmali DEX parser dependency missing.',
+      },
+      {
+        toolId: 'apk_sign',
+        detected: native.apksigReady,
+        verified: native.apksigReady,
+        version: nativeVersion,
+        executionTarget: 'NATIVE_ANDROID_JVM',
+        evidenceType: 'OBSERVED_DEVICE',
+        detail: native.apksigReady ? 'com.android.apksig ApkSigner & ApkVerifier observed.' : 'apksig dependency missing.',
+      },
+      {
+        toolId: 'resource_compile',
+        detected: native.aapt2Ready,
+        verified: native.aapt2Ready,
+        version: native.aapt2Ready ? nativeVersion : null,
+        executionTarget: 'NATIVE_ANDROID_NDK',
+        evidenceType: 'OBSERVED_DEVICE',
+        detail: native.aapt2Ready
+          ? 'libaapt2.so detected in native library directory.'
+          : 'libaapt2.so is not bundled; resource compilation requires an isolated host worker.',
+      },
+      {
+        toolId: 'manifest_link',
+        detected: native.aapt2Ready,
+        verified: native.aapt2Ready,
+        version: native.aapt2Ready ? nativeVersion : null,
+        executionTarget: 'NATIVE_ANDROID_NDK',
+        evidenceType: 'OBSERVED_DEVICE',
+        detail: native.aapt2Ready
+          ? 'Manifest linking available via bundled libaapt2.so.'
+          : 'Manifest linking requires libaapt2.so or an isolated host worker.',
+      },
+    );
+  }
+
+  if (caps.hostHealth?.reachable) {
+    const supported = new Set(caps.hostHealth.supportedTools.map((t) => t.toLowerCase()));
+    const hostVersion = caps.hostHealth.toolchainVersion ?? 'host-worker';
+    const hostMap: Array<[ToolchainToolId, string[]]> = [
+      ['zip_pack', ['apktool', 'zip', 'java']],
+      ['zip_align', ['zipalign']],
+      ['resource_compile', ['aapt2', 'apktool']],
+      ['manifest_link', ['aapt2', 'apktool']],
+      ['smali_assemble', ['smali', 'apktool']],
+      ['dex_verify', ['baksmali', 'smali']],
+      ['apk_sign', ['apksigner']],
+    ];
+    for (const [toolId, aliases] of hostMap) {
+      const alreadyVerifiedNative = probes.some((p) => p.toolId === toolId && p.verified);
+      if (alreadyVerifiedNative) continue;
+      const present = supported.size === 0 || aliases.some((a) => supported.has(a));
+      probes.push({
+        toolId,
+        detected: present,
+        verified: present,
+        version: present ? hostVersion : null,
+        executionTarget: 'OPTIONAL_HOST_WORKER',
+        evidenceType: 'OBSERVED_HOST',
+        detail: present
+          ? `Observed ready on isolated host rebuild worker (${hostVersion}).`
+          : `Tool ${toolId} not reported by host rebuild worker /health.`,
+      });
+    }
+  }
+
+  return probes;
+}
+
+type ToolchainToolId = (typeof TOOLCHAIN_TOOL_IDS)[number];
+
+export interface EphemeralSigningPromptInput {
+  custodyMode: NativeSigningCustodyMode;
+  keyAlias: string;
+  keystoreRelativePath?: string;
+  /** Ephemeral only; never persisted or logged. */
+  storePassword?: string;
+  /** Ephemeral only; never persisted or logged. */
+  keyPassword?: string;
+}
+
+export type EphemeralSigningPromptValidation =
+  | {
+      ok: true;
+      sanitized: {
+        custodyMode: NativeSigningCustodyMode;
+        keyAlias: string;
+        keystoreRelativePath?: string;
+        storePassword?: string;
+        keyPassword?: string;
+      };
+    }
+  | { ok: false; error: string };
+
+export function validateEphemeralSigningPrompt(
+  input: EphemeralSigningPromptInput,
+): EphemeralSigningPromptValidation {
+  const keyAlias = input.keyAlias.trim();
+  if (!keyAlias) {
+    return { ok: false, error: 'Key alias is required.' };
+  }
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(keyAlias)) {
+    return {
+      ok: false,
+      error: 'Key alias must contain only letters, digits, dots, underscores, or hyphens (max 64 chars).',
+    };
+  }
+
+  if (input.custodyMode === 'ANDROID_KEYSTORE') {
+    return {
+      ok: true,
+      sanitized: {
+        custodyMode: 'ANDROID_KEYSTORE',
+        keyAlias,
+      },
+    };
+  }
+
+  const rawPath = (input.keystoreRelativePath ?? '').trim().replace(/\\/g, '/');
+  if (!rawPath) {
+    return { ok: false, error: 'Workspace-relative keystore path is required for user keystore mode.' };
+  }
+  if (
+    rawPath.startsWith('/') ||
+    rawPath.includes('\u0000') ||
+    /^[A-Za-z]:/.test(rawPath) ||
+    rawPath.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+  ) {
+    return { ok: false, error: 'Keystore path must be a safe forward-slash relative path inside the workspace.' };
+  }
+  if (!/\.(jks|keystore|p12|pfx)$/i.test(rawPath)) {
+    return { ok: false, error: 'Keystore file must end in .jks, .keystore, .p12, or .pfx.' };
+  }
+
+  const storePassword = input.storePassword ?? '';
+  if (storePassword.length === 0) {
+    return { ok: false, error: 'Keystore password is required in ephemeral memory for signing.' };
+  }
+
+  return {
+    ok: true,
+    sanitized: {
+      custodyMode: 'USER_KEYSTORE_FILE',
+      keyAlias,
+      keystoreRelativePath: rawPath,
+      storePassword,
+      ...(input.keyPassword && input.keyPassword.length > 0 ? { keyPassword: input.keyPassword } : {}),
+    },
+  };
+}
+
+/**
+ * Secret-free summary safe to render in UI state, job records, and logs.
+ */
+export function buildSigningPromptSummary(input: {
+  custodyMode: NativeSigningCustodyMode;
+  keyAlias: string;
+  keystoreRelativePath?: string;
+}): string {
+  if (input.custodyMode === 'ANDROID_KEYSTORE') {
+    return `Android Keystore · alias "${input.keyAlias}" (hardware/OS-backed custody)`;
+  }
+  const fileLabel = input.keystoreRelativePath
+    ? input.keystoreRelativePath.split('/').pop() ?? 'keystore'
+    : 'keystore';
+  return `User keystore "${fileLabel}" · alias "${input.keyAlias}" (ephemeral password in memory only)`;
 }

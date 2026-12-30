@@ -94,7 +94,7 @@ function isTrustworthyEvidence(
   platform: DeviceBuildEnvironment['platform'],
   evidenceType: EvidenceType,
 ): boolean {
-  if (platform === 'web') return false;
+  if (platform === 'web') return evidenceType === 'OBSERVED_HOST';
   return (
     evidenceType === 'OBSERVED_DEVICE' ||
     evidenceType === 'OBSERVED_HOST' ||
@@ -114,7 +114,17 @@ export function buildToolchainCapabilityRegistry(
   const tools = {} as Record<ToolchainToolId, ToolchainToolEntry>;
 
   for (const toolId of TOOLCHAIN_TOOL_IDS) {
-    if (env.platform === 'web') {
+    const probe = probeById.get(toolId);
+    if (
+      env.platform === 'web' &&
+      !(
+        probe &&
+        probe.detected &&
+        probe.verified &&
+        probe.executionTarget === 'OPTIONAL_HOST_WORKER' &&
+        probe.evidenceType === 'OBSERVED_HOST'
+      )
+    ) {
       tools[toolId] = {
         toolId,
         status: 'UNSUPPORTED_PLATFORM',
@@ -125,8 +135,6 @@ export function buildToolchainCapabilityRegistry(
       };
       continue;
     }
-
-    const probe = probeById.get(toolId);
     if (!probe || !probe.detected || !isTrustworthyEvidence(env.platform, probe.evidenceType)) {
       tools[toolId] = {
         toolId,
@@ -355,7 +363,9 @@ export function evaluateBuildFeasibility(
     unsupportedCases.push(
       'Web browser sandbox cannot run aapt2, smali, baksmali, apksigner, or PackageInstaller.',
     );
-    blockers.push('Full local APK compilation is unavailable in the browser sandbox.');
+    if (!registry.canExecuteHostWorkerBuild) {
+      blockers.push('Full local APK compilation is unavailable in the browser sandbox.');
+    }
   }
 
   if (

@@ -1,5 +1,13 @@
 package com.aistudio.apkinspector.vkmqtr.plugins
 
+import com.android.apksig.ApkSigner
+import com.android.apksig.ApkVerifier
+import com.android.tools.smali.baksmali.Baksmali
+import com.android.tools.smali.baksmali.BaksmaliOptions
+import com.android.tools.smali.dexlib2.DexFileFactory
+import com.android.tools.smali.dexlib2.Opcodes
+import com.android.tools.smali.smali.Smali
+import com.android.tools.smali.smali.SmaliOptions
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -12,21 +20,30 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
+import java.util.Arrays
 import java.util.concurrent.Executors
 
 /**
  * On-device APK builder plugin providing:
- * - Honest dependency probing (`checkToolchain`) for embedded JVM/NDK tools.
- * - Real pure-JVM 4-byte & 16 KiB zipalign (`zipAlignApk`) strictly scoped under
- *   `rea_workspace/projects/<projectId>/builds/<snapshotId>/`.
- * - Fail-closed entry points for `assembleSmali`, `compileResources`, and `signApk`
- *   when embedded `smali`, `aapt2`, or `apksig` artifacts are not bundled.
+ * - Honest capability probing (`checkToolchain`) for bundled JVM libraries & optional native `libaapt2.so`.
+ * - Pure-JVM 4-byte & 16 KiB zipalign (`zipAlignApk`) using Android TLV extra tag `0xd935`.
+ * - Real pure-JVM Smali assembly (`assembleSmali`) & DEX disassembly (`disassembleDex`) via Google's
+ *   `com.android.tools.smali` (`smali`, `smali-baksmali`, `smali-dexlib2`).
+ * - Real pure-JVM APK signing (`signApk`) & independent verification (`verifyApk`) via Google's
+ *   `com.android.tools.build:apksig` (`ApkSigner` + `ApkVerifier`), supporting `ANDROID_KEYSTORE`
+ *   and ephemeral user-supplied keystore files with immediate `char[]` password zeroing.
+ * - Honest fail-closed rejection (`TOOLCHAIN_DEPENDENCY_MISSING`) for `compileResources` whenever
+ *   an ABI-matched `libaapt2.so` binary is not bundled in `nativeLibraryDir`.
  *
  * Security invariants:
  * - Zero shell/process execution (`ProcessBuilder` and `Runtime.exec` are forbidden).
  * - Zero root privileges required.
- * - Never accepts arbitrary absolute host paths or signing secrets from JavaScript.
+ * - Strict path confinement under `rea_workspace/projects/<projectId>/builds/<snapshotId>/`.
+ * - Never logs, persists, or returns keystore passwords or private keys.
  */
 @CapacitorPlugin(name = "ReaApkBuilder")
 class ReaApkBuilderPlugin : Plugin() {
@@ -34,6 +51,7 @@ class ReaApkBuilderPlugin : Plugin() {
     private val buildExecutor = Executors.newSingleThreadExecutor()
     private val safeIdRegex = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
     private val maxRelativePathLength = 256
+    private val maxSmaliInputs = 512
 
     private fun workspaceRoot(): File {
         val dir = File(context.filesDir, "rea_workspace")
@@ -87,14 +105,37 @@ class ReaApkBuilderPlugin : Plugin() {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    private fun certSha256Hex(cert: X509Certificate): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun hasValidDexHeader(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < 112L) return false
+        return try {
+            FileInputStream(file).use { input ->
+                val magic = ByteArray(4)
+                if (input.read(magic) != 4) return false
+                magic[0] == 'd'.code.toByte() &&
+                    magic[1] == 'e'.code.toByte() &&
+                    magic[2] == 'x'.code.toByte() &&
+                    magic[3] == '\n'.code.toByte()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     @PluginMethod
     fun checkToolchain(call: PluginCall) {
         try {
             val zipOk = hasClass("java.util.zip.ZipOutputStream")
-            val smaliOk = hasClass("org.jf.smali.Smali") || hasClass("com.android.tools.smali.smali.Smali")
+            val smaliOk = hasClass("com.android.tools.smali.smali.Smali")
+            val baksmaliOk = hasClass("com.android.tools.smali.baksmali.Baksmali")
             val aapt2Ok = hasNativeLib("libaapt2.so")
             val apksigOk = hasClass("com.android.apksig.ApkSigner") && hasClass("com.android.apksig.ApkVerifier")
-            val fullLocalBuildReady = zipOk && smaliOk && aapt2Ok && apksigOk
+            val dexAndSignReady = zipOk && smaliOk && baksmaliOk && apksigOk
+            val fullLocalBuildReady = dexAndSignReady && aapt2Ok
 
             call.resolve(
                 JSObject().apply {
@@ -103,8 +144,10 @@ class ReaApkBuilderPlugin : Plugin() {
                     put("zipPackReady", zipOk)
                     put("zipAlignReady", true)
                     put("smaliReady", smaliOk)
+                    put("baksmaliReady", baksmaliOk)
                     put("aapt2Ready", aapt2Ok)
                     put("apksigReady", apksigOk)
+                    put("dexAndSignReady", dexAndSignReady)
                     put("fullLocalBuildReady", fullLocalBuildReady)
                     put("rootRequired", false)
                     put("evidenceType", "OBSERVED_DEVICE")
@@ -287,28 +330,396 @@ class ReaApkBuilderPlugin : Plugin() {
         return -1
     }
 
+    /**
+     * Assembles scoped `.smali` files or directories into a DEX binary using
+     * Google's pure-JVM `com.android.tools.smali.smali.Smali` assembler.
+     */
     @PluginMethod
     fun assembleSmali(call: PluginCall) {
-        call.reject(
-            "Embedded smali/dexlib2 assembler is not bundled in this Android build yet.",
-            "TOOLCHAIN_DEPENDENCY_MISSING",
-        )
+        val projectId = call.getString("projectId")?.trim() ?: ""
+        val snapshotId = call.getString("snapshotId")?.trim() ?: ""
+        val outputDexName = call.getString("outputDexRelativePath")?.trim() ?: "classes.dex"
+        val smaliDirName = call.getString("smaliDirRelativePath")?.trim()
+        val smaliPathsArr = call.getArray("smaliRelativePaths")
+        val apiLevel = (call.getInt("apiLevel") ?: 26).coerceIn(14, 36)
+
+        val outputFile = resolveScopedBuildFile(projectId, snapshotId, outputDexName) ?: run {
+            call.reject("Invalid scoped outputDexRelativePath.", "INVALID_INPUT")
+            return
+        }
+
+        val inputFiles = mutableListOf<String>()
+        if (!smaliDirName.isNullOrBlank()) {
+            val dir = resolveScopedBuildFile(projectId, snapshotId, smaliDirName) ?: run {
+                call.reject("Invalid scoped smaliDirRelativePath.", "INVALID_INPUT")
+                return
+            }
+            if (!dir.exists() || !dir.isDirectory) {
+                call.reject("Smali directory does not exist inside build snapshot.", "INVALID_INPUT")
+                return
+            }
+            inputFiles.add(dir.absolutePath)
+        } else if (smaliPathsArr != null && smaliPathsArr.length() > 0) {
+            if (smaliPathsArr.length() > maxSmaliInputs) {
+                call.reject("Smali input count exceeds limit ($maxSmaliInputs).", "INVALID_INPUT")
+                return
+            }
+            for (i in 0 until smaliPathsArr.length()) {
+                val rel = smaliPathsArr.optString(i, "").trim()
+                if (!rel.endsWith(".smali", ignoreCase = true)) {
+                    call.reject("Non-Smali input rejected at index $i.", "INVALID_INPUT")
+                    return
+                }
+                val resolved = resolveScopedBuildFile(projectId, snapshotId, rel) ?: run {
+                    call.reject("Invalid scoped Smali path at index $i.", "INVALID_INPUT")
+                    return
+                }
+                if (!resolved.exists() || !resolved.isFile) {
+                    call.reject("Smali file missing inside build snapshot at index $i.", "INVALID_INPUT")
+                    return
+                }
+                inputFiles.add(resolved.absolutePath)
+            }
+        } else {
+            call.reject("Provide smaliDirRelativePath or smaliRelativePaths.", "INVALID_INPUT")
+            return
+        }
+
+        buildExecutor.execute {
+            try {
+                outputFile.parentFile?.mkdirs()
+                val tmpDex = File(outputFile.parentFile, ".${outputFile.name}.tmp")
+                if (tmpDex.exists()) tmpDex.delete()
+
+                val options = SmaliOptions()
+                options.apiLevel = apiLevel
+                options.outputDexFile = tmpDex.absolutePath
+                options.jobs = maxOf(1, minOf(Runtime.getRuntime().availableProcessors(), 4))
+
+                val ok = Smali.assemble(options, inputFiles)
+                if (!ok || !hasValidDexHeader(tmpDex)) {
+                    tmpDex.delete()
+                    call.reject("Smali assembly failed or produced an invalid DEX header.", "SMALI_ASSEMBLY_FAILED")
+                    return@execute
+                }
+
+                if (!tmpDex.renameTo(outputFile)) {
+                    tmpDex.copyTo(outputFile, overwrite = true)
+                    tmpDex.delete()
+                }
+
+                call.resolve(
+                    JSObject().apply {
+                        put("assembled", true)
+                        put("apiLevel", apiLevel)
+                        put("outputDexRelativePath", outputDexName)
+                        put("byteSize", outputFile.length())
+                        put("sha256Hex", sha256Hex(outputFile))
+                        put("dexMagicValid", true)
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    }
+                )
+            } catch (err: Exception) {
+                call.reject("SMALI_ASSEMBLY_FAILED: ${err.message?.take(240) ?: err.javaClass.simpleName}", "SMALI_ASSEMBLY_FAILED")
+            }
+        }
     }
 
+    /**
+     * Disassembles a scoped `.dex` file into `.smali` sources using Google's
+     * pure-JVM `com.android.tools.smali.baksmali.Baksmali`.
+     */
+    @PluginMethod
+    fun disassembleDex(call: PluginCall) {
+        val projectId = call.getString("projectId")?.trim() ?: ""
+        val snapshotId = call.getString("snapshotId")?.trim() ?: ""
+        val inputDexName = call.getString("inputDexRelativePath")?.trim() ?: ""
+        val outputDirName = call.getString("outputDirRelativePath")?.trim() ?: "smali"
+        val apiLevel = (call.getInt("apiLevel") ?: 26).coerceIn(14, 36)
+        val classesArr = call.getArray("classes")
+
+        val inputDex = resolveScopedBuildFile(projectId, snapshotId, inputDexName) ?: run {
+            call.reject("Invalid scoped inputDexRelativePath.", "INVALID_INPUT")
+            return
+        }
+        val outputDir = resolveScopedBuildFile(projectId, snapshotId, outputDirName) ?: run {
+            call.reject("Invalid scoped outputDirRelativePath.", "INVALID_INPUT")
+            return
+        }
+        if (!hasValidDexHeader(inputDex)) {
+            call.reject("Input file is missing or not a valid DEX binary.", "INVALID_DEX")
+            return
+        }
+
+        val classFilter: List<String>? = if (classesArr != null && classesArr.length() > 0) {
+            (0 until minOf(classesArr.length(), maxSmaliInputs))
+                .map { classesArr.optString(it, "").trim() }
+                .filter { it.startsWith("L") && it.endsWith(";") }
+                .takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+
+        buildExecutor.execute {
+            try {
+                outputDir.mkdirs()
+                val dexFile = DexFileFactory.loadDexFile(inputDex, Opcodes.forApi(apiLevel))
+                val options = BaksmaliOptions()
+                options.apiLevel = apiLevel
+                val jobs = maxOf(1, minOf(Runtime.getRuntime().availableProcessors(), 4))
+                val ok = Baksmali.disassembleDexFile(dexFile, outputDir, jobs, options, classFilter)
+                if (!ok) {
+                    call.reject("Baksmali disassembly reported errors.", "BAKSMALI_FAILED")
+                    return@execute
+                }
+                var smaliCount = 0
+                outputDir.walkTopDown().forEach { if (it.isFile && it.name.endsWith(".smali")) smaliCount += 1 }
+                call.resolve(
+                    JSObject().apply {
+                        put("disassembled", true)
+                        put("apiLevel", apiLevel)
+                        put("outputDirRelativePath", outputDirName)
+                        put("smaliFileCount", smaliCount)
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    }
+                )
+            } catch (err: Exception) {
+                call.reject("BAKSMALI_FAILED: ${err.message?.take(240) ?: err.javaClass.simpleName}", "BAKSMALI_FAILED")
+            }
+        }
+    }
+
+    /**
+     * Full native AAPT2 resource compilation requires an ABI-matched `libaapt2.so`
+     * binary which is not published on Google Maven. Fails closed honestly unless bundled.
+     */
     @PluginMethod
     fun compileResources(call: PluginCall) {
+        if (!hasNativeLib("libaapt2.so")) {
+            call.reject(
+                "ABI-matched NDK libaapt2.so resource compiler is not bundled in this Android build yet. Use the optional isolated host rebuild service for full resource linking.",
+                "TOOLCHAIN_DEPENDENCY_MISSING",
+            )
+            return
+        }
         call.reject(
-            "ABI-matched NDK aapt2 resource compiler is not bundled in this Android build yet.",
-            "TOOLCHAIN_DEPENDENCY_MISSING",
+            "Bundled libaapt2.so detected, but direct native execution stays disabled until verified under Android 12–16 W^X policy.",
+            "NATIVE_AAPT2_EXECUTION_GATED",
         )
     }
 
+    /**
+     * Signs a scoped APK using Google's official pure-JVM `com.android.apksig.ApkSigner`
+     * and immediately verifies the signed output with `ApkVerifier`.
+     *
+     * Custody modes:
+     * - `ANDROID_KEYSTORE`: loads private key & cert chain directly from OS AndroidKeyStore (no passwords).
+     * - `USER_KEYSTORE_FILE`: loads a PKCS12/JKS file inside the scoped build snapshot using ephemeral
+     *   passwords immediately zeroed in memory inside a `finally` block.
+     */
     @PluginMethod
     fun signApk(call: PluginCall) {
-        call.reject(
-            "Google apksig signer dependency is not bundled in this Android build yet.",
-            "TOOLCHAIN_DEPENDENCY_MISSING",
-        )
+        val projectId = call.getString("projectId")?.trim() ?: ""
+        val snapshotId = call.getString("snapshotId")?.trim() ?: ""
+        val inputName = call.getString("inputRelativePath")?.trim() ?: ""
+        val outputName = call.getString("outputRelativePath")?.trim() ?: ""
+        val custodyMode = call.getString("custodyMode")?.trim()?.uppercase() ?: "ANDROID_KEYSTORE"
+        val keyAlias = call.getString("keyAlias")?.trim() ?: ""
+        val keystoreRel = call.getString("keystoreRelativePath")?.trim()
+        val rawStorePass = call.getString("storePassword")
+        val rawKeyPass = call.getString("keyPassword")
+        val v1Enabled = call.getBoolean("v1SigningEnabled", true) ?: true
+        val v2Enabled = call.getBoolean("v2SigningEnabled", true) ?: true
+        val v3Enabled = call.getBoolean("v3SigningEnabled", true) ?: true
+
+        val inputFile = resolveScopedBuildFile(projectId, snapshotId, inputName) ?: run {
+            call.reject("Invalid scoped inputRelativePath.", "INVALID_INPUT")
+            return
+        }
+        val outputFile = resolveScopedBuildFile(projectId, snapshotId, outputName) ?: run {
+            call.reject("Invalid scoped outputRelativePath.", "INVALID_INPUT")
+            return
+        }
+        if (!inputFile.exists() || !inputFile.isFile) {
+            call.reject("Input APK does not exist inside build snapshot.", "INVALID_INPUT")
+            return
+        }
+        if (keyAlias.isBlank() || keyAlias.length > 128) {
+            call.reject("A valid keyAlias is required for APK signing.", "INVALID_INPUT")
+            return
+        }
+
+        val storePassChars: CharArray? = rawStorePass?.toCharArray()
+        val keyPassChars: CharArray? = rawKeyPass?.toCharArray() ?: storePassChars?.copyOf()
+
+        buildExecutor.execute {
+            try {
+                val keyStore: KeyStore
+                val privateKey: PrivateKey
+                val certChain: List<X509Certificate>
+
+                when (custodyMode) {
+                    "ANDROID_KEYSTORE" -> {
+                        keyStore = KeyStore.getInstance("AndroidKeyStore")
+                        keyStore.load(null)
+                        val entry = keyStore.getKey(keyAlias, null) as? PrivateKey
+                            ?: run {
+                                call.reject("Keystore alias not found or not a private signing key.", "KEYSTORE_ALIAS_MISSING")
+                                return@execute
+                            }
+                        privateKey = entry
+                        certChain = keyStore.getCertificateChain(keyAlias)
+                            ?.filterIsInstance<X509Certificate>()
+                            ?: emptyList()
+                    }
+                    "USER_KEYSTORE_FILE" -> {
+                        if (keystoreRel.isNullOrBlank()) {
+                            call.reject("keystoreRelativePath is required for USER_KEYSTORE_FILE mode.", "INVALID_INPUT")
+                            return@execute
+                        }
+                        val ksFile = resolveScopedBuildFile(projectId, snapshotId, keystoreRel) ?: run {
+                            call.reject("Invalid scoped keystoreRelativePath.", "INVALID_INPUT")
+                            return@execute
+                        }
+                        if (!ksFile.exists() || !ksFile.isFile) {
+                            call.reject("Keystore file not found inside build snapshot.", "KEYSTORE_MISSING")
+                            return@execute
+                        }
+                        if (storePassChars == null || storePassChars.isEmpty()) {
+                            call.reject("Ephemeral storePassword is required to unlock user keystore.", "INVALID_INPUT")
+                            return@execute
+                        }
+                        val ksType = if (ksFile.name.endsWith(".jks", ignoreCase = true)) "JKS" else "PKCS12"
+                        keyStore = KeyStore.getInstance(ksType)
+                        FileInputStream(ksFile).use { fis ->
+                            keyStore.load(fis, storePassChars)
+                        }
+                        val entry = keyStore.getKey(keyAlias, keyPassChars) as? PrivateKey
+                            ?: run {
+                                call.reject("Keystore alias not found or key password invalid.", "KEYSTORE_ALIAS_MISSING")
+                                return@execute
+                            }
+                        privateKey = entry
+                        certChain = keyStore.getCertificateChain(keyAlias)
+                            ?.filterIsInstance<X509Certificate>()
+                            ?: emptyList()
+                    }
+                    else -> {
+                        call.reject("Unsupported signing custodyMode.", "INVALID_INPUT")
+                        return@execute
+                    }
+                }
+
+                if (certChain.isEmpty()) {
+                    call.reject("Selected signing alias has no X.509 certificate chain.", "CERT_CHAIN_MISSING")
+                    return@execute
+                }
+
+                outputFile.parentFile?.mkdirs()
+                val tmpOut = File(outputFile.parentFile, ".${outputFile.name}.tmp")
+                if (tmpOut.exists()) tmpOut.delete()
+
+                val signerConfig = ApkSigner.SignerConfig.Builder(
+                    keyAlias,
+                    privateKey,
+                    certChain,
+                ).build()
+
+                ApkSigner.Builder(listOf(signerConfig))
+                    .setInputApk(inputFile)
+                    .setOutputApk(tmpOut)
+                    .setV1SigningEnabled(v1Enabled)
+                    .setV2SigningEnabled(v2Enabled)
+                    .setV3SigningEnabled(v3Enabled)
+                    .build()
+                    .sign()
+
+                val verifyResult = ApkVerifier.Builder(tmpOut).build().verify()
+                if (!verifyResult.isVerified) {
+                    tmpOut.delete()
+                    call.reject("Signed APK failed independent ApkVerifier check.", "SIGNATURE_VERIFICATION_FAILED")
+                    return@execute
+                }
+
+                if (!tmpOut.renameTo(outputFile)) {
+                    tmpOut.copyTo(outputFile, overwrite = true)
+                    tmpOut.delete()
+                }
+
+                val schemes = JSArray().apply {
+                    if (verifyResult.isVerifiedUsingV1Scheme) put("v1")
+                    if (verifyResult.isVerifiedUsingV2Scheme) put("v2")
+                    if (verifyResult.isVerifiedUsingV3Scheme) put("v3")
+                    if (verifyResult.isVerifiedUsingV31Scheme) put("v3.1")
+                }
+                val firstCert = verifyResult.signerCertificates.firstOrNull()
+                call.resolve(
+                    JSObject().apply {
+                        put("signed", true)
+                        put("verifiedIndependently", true)
+                        put("custodyMode", custodyMode)
+                        put("outputRelativePath", outputName)
+                        put("byteSize", outputFile.length())
+                        put("sha256Hex", sha256Hex(outputFile))
+                        put("signerCertSha256", firstCert?.let { certSha256Hex(it) } ?: "")
+                        put("schemesApplied", schemes)
+                        put("originalPrivateKeyRecoverable", false)
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    }
+                )
+            } catch (err: Exception) {
+                call.reject("SIGN_APK_FAILED: ${err.javaClass.simpleName}", "SIGN_FAILED")
+            } finally {
+                if (storePassChars != null) Arrays.fill(storePassChars, '\u0000')
+                if (keyPassChars != null) Arrays.fill(keyPassChars, '\u0000')
+            }
+        }
+    }
+
+    /**
+     * Independently verifies an APK signature using Google's `ApkVerifier`.
+     */
+    @PluginMethod
+    fun verifyApk(call: PluginCall) {
+        val projectId = call.getString("projectId")?.trim() ?: ""
+        val snapshotId = call.getString("snapshotId")?.trim() ?: ""
+        val targetName = call.getString("targetRelativePath")?.trim() ?: ""
+
+        val targetFile = resolveScopedBuildFile(projectId, snapshotId, targetName) ?: run {
+            call.reject("Invalid scoped targetRelativePath.", "INVALID_INPUT")
+            return
+        }
+        if (!targetFile.exists() || !targetFile.isFile) {
+            call.reject("Target APK does not exist inside build snapshot.", "INVALID_INPUT")
+            return
+        }
+
+        buildExecutor.execute {
+            try {
+                val res = ApkVerifier.Builder(targetFile).build().verify()
+                val schemes = JSArray().apply {
+                    if (res.isVerifiedUsingV1Scheme) put("v1")
+                    if (res.isVerifiedUsingV2Scheme) put("v2")
+                    if (res.isVerifiedUsingV3Scheme) put("v3")
+                    if (res.isVerifiedUsingV31Scheme) put("v3.1")
+                }
+                val certHex = res.signerCertificates.firstOrNull()?.let { certSha256Hex(it) }
+                call.resolve(
+                    JSObject().apply {
+                        put("verified", res.isVerified)
+                        put("signerCertSha256", certHex ?: "")
+                        put("schemesApplied", schemes)
+                        put("errorCount", res.errors.size)
+                        put("warningCount", res.warnings.size)
+                        put("byteSize", targetFile.length())
+                        put("sha256Hex", sha256Hex(targetFile))
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    }
+                )
+            } catch (err: Exception) {
+                call.reject("VERIFY_APK_FAILED: ${err.javaClass.simpleName}", "VERIFY_FAILED")
+            }
+        }
     }
 
     @PluginMethod
@@ -318,17 +729,19 @@ class ReaApkBuilderPlugin : Plugin() {
                 put("checkToolchain")
                 put("zipAlignApk")
                 put("assembleSmali")
+                put("disassembleDex")
                 put("compileResources")
                 put("signApk")
+                put("verifyApk")
                 put("checkHealth")
             }
             call.resolve(
                 JSObject().apply {
                     put("pluginId", "ReaApkBuilder")
                     put("pluginVersion", PLUGIN_VERSION)
-                    put("contractVersion", 1)
+                    put("contractVersion", 2)
                     put("state", "READY")
-                    put("safeMessage", "Native zipalign ready; smali/aapt2/apksig report honest missing-dependency status until bundled.")
+                    put("safeMessage", "Native zipalign, smali/baksmali, and apksig ready; compileResources reports honest missing-dependency status until libaapt2.so is bundled.")
                     put("supportedOperations", supported)
                     put("evidenceType", "OBSERVED_DEVICE")
                 }
@@ -344,6 +757,6 @@ class ReaApkBuilderPlugin : Plugin() {
     }
 
     companion object {
-        private const val PLUGIN_VERSION = "1.0.0"
+        private const val PLUGIN_VERSION = "2.0.0"
     }
 }

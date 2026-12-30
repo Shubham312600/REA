@@ -417,3 +417,18 @@ export function buildWarRoomBuildReadModelSummary(input: {
     externalGatesPending,
   };
 }
+
+export {
+  DEFAULT_REPAIR_LOOP_MAX_ATTEMPTS,
+  HARD_MAX_REPAIR_LOOP_ATTEMPTS,
+  evaluatePatchSafetyPolicy,
+  runAutonomousBuildRepairLoop,
+  type AutonomousBuildRepairLoopDeps,
+  type AutonomousBuildRepairLoopInput,
+  type AutonomousBuildRepairLoopResult,
+  type PatchSafetyDecision,
+  type RepairAttemptRecord,
+  type RepairLoopApplyPatchResult,
+  type RepairLoopRebuildResult,
+  type RepairLoopStatus,
+} from './buildRepairLoop.ts';

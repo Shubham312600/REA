@@ -1,3 +1,68 @@
+# REA v2.0.116 (`versionCode: 218`, tag `v2.0.116`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until external Batches 7–9 complete: remote CI Gradle/Kotlin compilation verifying `apksig:8.7.3` + `com.android.tools.smali:3.0.10`, ABI-matched `libaapt2.so` or optional Docker host worker deployment, external security/dependency audits, and physical Android 12–16 device acceptance tests; note that Shizuku `13.1.5` Maven resolution passed in CI on `v2.0.108`).*
+- **Feature — Batch 6 Docs Sync (`build/` → `apkBuild/`) & Final In-Repo Release Gate:**
+  - Updated `docs/REA_APK_RECONSTRUCTION_IMPLEMENTATION_ROADMAP.md` to replace stale `src/features/build/` and `src/components/build/` paths with `src/features/apkBuild/` and `src/components/apkBuild/` and documented post-audit execution Batches 1–6 (`v2.0.111`–`v2.0.116`).
+  - Updated `docs/REA_APK_RECONSTRUCTION_COMPLETE_AUDIT.md` status rows for the completed host worker (`artifactStore.ts`, `stageExecutor.ts`, `hostServer.ts`), persistent build storage and execution bridges (`buildPersistenceStore.ts`, `nativeApkBuildBridge.ts`, `buildExecutionBridge.ts`), Build Studio UI and portaled signing/host modals, `ReaApkBuilderPlugin.kt` (`v2.0.0`), `ReaCapabilitiesPlugin.kt` (`v1.3.0`), and the autonomous War Room repair loop (`buildRepairLoop.ts`) while keeping overall release posture honestly `NO-GO`.
+  - Fixed the stale `versionCode` in `docs/device-tests/LOCAL_EXECUTION_ANDROID_12_16_MATRIX.md` and added `src/engines/apkBuildBatch6DocsAndReleaseGate.test.ts`.
+  - Confirmed zero remaining `features/build` / `components/build` source imports in `src/` (the `v2.0.109` CI `TS2307` failures shown in the screenshot were already resolved in `v2.0.110` and `npm run typecheck` passes cleanly).
+  - Bumped app version from `2.0.115` (`versionCode: 217`) to **`2.0.116` (`versionCode: 218`)** across all 28 parity files and synced `package-lock.json` (`2.0.116`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.116` from your workstation or GitHub integration.
+
+# REA v2.0.115 (`versionCode: 217`, tag `v2.0.115`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Gradle/Kotlin compilation verifies `apksig:8.7.3` + `com.android.tools.smali:3.0.10`, ABI-matched `libaapt2.so` or optional host worker deployment, external security/dependency audits, and physical Android 12–16 device acceptance tests pass; note that Shizuku `13.1.5` Maven resolution passed in CI on `v2.0.108`).*
+- **Feature — Batch 5 Autonomous War Room Build-Failure Repair Loop (`server/multiAgent/`):**
+  - Added bounded autonomous build-failure repair loop `server/multiAgent/buildRepairLoop.ts` orchestrating failure ingestion, deterministic patch safety policy checks (`evaluatePatchSafetyPolicy`), isolated overlay patch application, rebuild + independent 7-gate verification, and verified regression memory recording strictly after passing verification.
+  - Hardened safety guardrails: preserves the 5 core agents (`CORE_AGENT_IDS`), refuses autonomous patches for signing/custody failures, `META-INF/*.{SF,RSA,DSA,EC,MF}`, keystore/key extensions, original `artifacts/`, and traversal paths, enforces a hard cap of 5 attempts (default 3), halts early on repeated identical failure fingerprints, supports `AbortSignal` cancellation, and redacts secrets before persistence.
+  - Re-exported the repair loop API from `server/multiAgent/warRoomBuildBridge.ts` and added `src/engines/apkBuildBatch5RepairLoop.test.ts`.
+  - Bumped app version from `2.0.114` (`versionCode: 216`) to **`2.0.115` (`versionCode: 217`)** across all parity files and synced `package-lock.json` (`2.0.115`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.115` from your workstation or GitHub integration.
+
+# REA v2.0.114 (`versionCode: 216`, tag `v2.0.114`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Gradle/Kotlin compilation verifies `apksig:8.7.3` + `com.android.tools.smali:3.0.10`, ABI-matched `libaapt2.so` or optional host worker deployment, external security/dependency audits, and physical Android 12–16 device acceptance tests pass; note that Shizuku `13.1.5` Maven resolution passed in CI on `v2.0.108`).*
+- **Feature — Batch 4 Build Studio UI Execution & Signing Prompt Wiring (`src/components/apkBuild/` + `buildStudioController.ts`):**
+  - Added `buildObservedToolProbesFromBridge`, `validateEphemeralSigningPrompt`, and `buildSigningPromptSummary` in `src/features/apkBuild/buildStudioController.ts` to map observed native and optional host worker probes truthfully into the capability registry while validating ephemeral signing inputs without exposing passwords.
+  - Added portaled `src/components/apkBuild/EphemeralSigningPromptModal.tsx` supporting `ANDROID_KEYSTORE` and `USER_KEYSTORE_FILE` modes; clears all password state on submit, cancel, Escape, or unmount and never writes credentials to `localStorage`, `sessionStorage`, or IndexedDB.
+  - Upgraded `src/components/apkBuild/BuildStudioPanel.tsx` to hydrate secret-free build history from `buildPersistenceStore`, run live capability probes on mount and click, accept ephemeral in-memory host worker configuration, execute builds through `BuildExecutionBridge` with real `AbortController` cancellation, export actual persisted build manifests, and gate `Prepare Verified Install` on passing all 7 independent verification gates.
+  - Added `src/engines/apkBuildBatch4BuildStudioWiring.test.ts` verifying native/host probe mapping, signing prompt validation, portal compliance, and zero secret storage hygiene.
+  - Bumped app version from `2.0.113` (`versionCode: 215`) to **`2.0.114` (`versionCode: 216`)** across all parity files and synced `package-lock.json` (`2.0.114`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.114` from your workstation or GitHub integration.
+
+# REA v2.0.113 (`versionCode: 215`, tag `v2.0.113`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Gradle/Kotlin compilation verifies `apksig:8.7.3` + `com.android.tools.smali:3.0.10`, ABI-matched `libaapt2.so` or optional host worker deployment, external security/dependency audits, and physical Android 12–16 device acceptance tests pass; note that Shizuku `13.1.5` Maven resolution passed in CI on `v2.0.108`).*
+- **Feature — Batch 3 Persistent Build Storage & Bridge Layer (`src/features/apkBuild/`):**
+  - Added dedicated secret-free IndexedDB persistence store `src/features/apkBuild/buildPersistenceStore.ts` (`apk_inspector_build_db`, with in-memory fallback for Node tests) storing build job history, incremental cache state, immutable reproducible build manifests, stage checkpoints, and build snapshot metadata across reloads while rejecting forbidden secret keys before touching storage.
+  - Added typed Capacitor native bridge wrappers `src/features/apkBuild/nativeApkBuildBridge.ts` covering `ReaApkBuilder` (`v2.0.0`), `ReaCapabilities.getBuildToolchainProbe` (`v1.3.0`), chunked `ReaWorkspace.writeBuildSnapshotChunk` (`<= 512 KiB` chunks with offset & SHA-256 verification), and `ReaPackageInstaller.prepareVerifiedBuildInstall` (blocking unverified builds before invoking native code and redacting ephemeral passwords from errors).
+  - Added unified `BuildExecutionBridge` (`src/features/apkBuild/buildExecutionBridge.ts`) coordinating capability probing, chunked host uploads (`POST /v1/rebuild/uploads` → `PUT .../chunks/:idx` → `POST .../finalize`), SHA-256-verified artifact downloads, resource-aware scheduling, crash recovery, incremental reuse across reloads (never silently reusing `SIGN_APK`), independent 7-gate verification, and immutable manifest generation.
+  - Added `src/engines/apkBuildBatch3BridgeAndPersistence.test.ts` verifying persistence round-trips, secret rejection, native bridge fallback/chunking/redaction, and real loopback HTTP chunked upload/download + reload-persistent incremental cache reuse against `createHostRebuildServer`.
+  - Bumped app version from `2.0.112` (`versionCode: 214`) to **`2.0.113` (`versionCode: 215`)** across all parity files and synced `package-lock.json` (`2.0.113`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.113` from your workstation or GitHub integration.
+
+# REA v2.0.112 (`versionCode: 214`, tag `v2.0.112`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Gradle/Kotlin compilation verifies `apksig:8.7.3` + `com.android.tools.smali:3.0.10` on `v2.0.112`, ABI-matched `libaapt2.so` or optional host worker deployment, external security/dependency audits, and physical Android 12–16 device acceptance tests pass; note that Shizuku `13.1.5` Maven resolution passed in CI on `v2.0.108`).*
+- **Feature — Batch 2 On-Device Android Compiler Dependencies (`native/android/` + `scripts/inject-android-plugins.mjs`):**
+  - Added `patchAppApkBuildDependencies` injecting verified Google Maven pure-JVM dependencies (`com.android.tools.build:apksig:8.7.3`, `com.android.tools.smali:smali:3.0.10`, `com.android.tools.smali:smali-baksmali:3.0.10`, `com.android.tools.smali:smali-dexlib2:3.0.10`) with strict semver overrides (`REA_APKSIG_VERSION`, `REA_SMALI_VERSION`), opt-out flag (`REA_ENABLE_APK_BUILD_DEPS`), and duplicate `META-INF` packaging excludes.
+  - Upgraded `native/android/plugins/ReaApkBuilderPlugin.kt` (`pluginVersion: "2.0.0"`, `contractVersion: 2`) with real pure-JVM `assembleSmali`, `disassembleDex`, `signApk` (`ANDROID_KEYSTORE` and ephemeral scoped `USER_KEYSTORE_FILE` with `char[]` password zeroing + immediate independent `ApkVerifier`), and `verifyApk` alongside the existing 4-byte & 16 KiB `zipAlignApk`. `compileResources` stays honestly fail-closed (`TOOLCHAIN_DEPENDENCY_MISSING`) until ABI-matched `libaapt2.so` is bundled and verified under Android 12–16 W^X policy.
+  - Upgraded `native/android/plugins/ReaCapabilitiesPlugin.kt` (`pluginVersion: "1.3.0"`) to report truthful `dexAndSignReady` and computed `localCompilerReady`.
+  - Added `src/engines/apkBuildBatch2NativeDeps.test.ts` verifying Gradle injection idempotency, semver validation, direct Google Maven imports, zero shell/exec calls, and secret hygiene.
+  - Bumped app version from `2.0.111` (`versionCode: 213`) to **`2.0.112` (`versionCode: 214`)** across all parity files and synced `package-lock.json` (`2.0.112`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.112` from your workstation or GitHub integration.
+
+# REA v2.0.111 (`versionCode: 213`, tag `v2.0.111`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Kotlin compilation passes on `v2.0.111`, on-device `smali`/`aapt2`/`apksig` bundling or external host worker deployment, external security/dependency audits, and physical Android 12–16 device acceptance tests pass; note that Shizuku `13.1.5` Maven resolution passed in CI on `v2.0.108`).*
+- **Feature — Batch 1 Host Rebuild Worker Completion (`server/rebuild/`):**
+  - Added confined chunked binary artifact store `server/rebuild/artifactStore.ts` with out-of-order chunk uploads, optional per-chunk SHA-256 verification, final whole-file SHA-256 & byte-size enforcement, symlink-safe containment (`realpathSync`), per-owner isolation, TTL expiry cleanup, and byte-range download streaming.
+  - Completed `APPLY_EDITS` (atomic writes/deletes, SHA-256 verification, `META-INF/*.{SF,RSA,DSA,EC,MF}` and key/cert extension blocking), `SIGN_APK` (server-side signing profile custody via `REA_SIGNING_PROFILES_JSON` using `--ks-pass env:<VAR>` + immediate independent `apksigner verify --verbose --print-certs`), 16 KiB native alignment (`zipalign -f -P 16 4` + `-c -v` verify), and enhanced `VERIFY_OUTPUT` certificate/scheme parsing in `server/rebuild/stageExecutor.ts`.
+  - Wired authenticated upload/chunk/finalize/metadata/download (`Range` 206)/delete endpoints and `inputArtifactId` / `registerOutputArtifact` handling in `server/rebuild/hostServer.ts`.
+  - Added `REA_REBUILD_WORKSPACE_ROOT=` and `REA_SIGNING_PROFILES_JSON=` placeholders in `.env.example`, updated `server/rebuild/README.md`, and added `src/engines/hostRebuildBatch1.test.ts`.
+  - Bumped app version from `2.0.110` (`versionCode: 212`) to **`2.0.111` (`versionCode: 213`)** across all parity files and synced `package-lock.json` (`2.0.111`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.111` from your workstation or GitHub integration.
+
 # REA v2.0.110 (`versionCode: 212`, tag `v2.0.110`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation passes on `v2.0.110`, bundling `smali`/`aapt2`/`apksig` or deploying the external host worker, external security/dependency audits, and physical Android 12–16 device acceptance tests pass; note that Shizuku `13.1.5` Maven resolution passed in CI on `v2.0.108`).*

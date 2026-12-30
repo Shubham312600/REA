@@ -1,6 +1,11 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
 import {
+  DEFAULT_MAX_CHUNK_BYTES,
+  createHostArtifactStore,
+  type HostArtifactStore,
+} from './artifactStore';
+import {
   REBUILD_OPERATIONS,
   type RebuildJobState,
   type RebuildOperation,
@@ -11,7 +16,11 @@ import {
   createUnconfiguredToolchainRunner,
   verifyBearerTokenConstantTime,
 } from './jobQueue';
-import { createHostStageExecutor } from './stageExecutor';
+import {
+  createHostStageExecutor,
+  parseSigningProfilesFromEnv,
+  type ServerSigningProfile,
+} from './stageExecutor';
 import { probeHostAndroidToolchain, type HostToolchainProbe } from './toolchainRunner';
 
 export const DEFAULT_MAX_REQUEST_BYTES = 2 * 1024 * 1024; // 2 MiB metadata envelope
@@ -53,10 +62,18 @@ export interface HostRebuildServerConfig {
   tokenOwnerId?: string;
   /** Maximum JSON request body size in bytes. */
   maxRequestBytes?: number;
+  /** Maximum single binary upload chunk size in bytes. */
+  maxChunkBytes?: number;
   /** Optional custom toolchain probe (defaults to probeHostAndroidToolchain). */
   probeToolchain?: () => Promise<HostToolchainProbe>;
-  /** Optional confined workspace directory used to wire default allowlisted `createHostStageExecutor`. */
+  /** Optional confined workspace directory used to wire default `createHostStageExecutor` and `artifactStore`. */
   workspaceRoot?: string;
+  /** Optional server-side signing profiles (zero secrets inline; env var names only). */
+  signingProfiles?: ReadonlyArray<ServerSigningProfile>;
+  /** Optional custom environment map for signing password env lookups. */
+  env?: NodeJS.ProcessEnv;
+  /** Optional pre-created artifact store override (useful in tests). */
+  artifactStore?: HostArtifactStore;
   /** Optional explicit stage executor for a real containerized Android build worker. */
   executeStage?: (params: {
     stage: string;
@@ -91,8 +108,12 @@ function setSecurityHeaders(res: ServerResponse, origin: string | undefined, all
   if (allowedOrigin && origin && origin === allowedOrigin) {
     res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Chunk-Sha256, Range');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader(
+      'Access-Control-Expose-Headers',
+      'X-Artifact-Sha256, Content-Range, Accept-Ranges, Content-Length',
+    );
   }
 }
 
@@ -103,10 +124,10 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
-async function readJsonBody(
+async function readBinaryBody(
   req: IncomingMessage,
   maxBytes: number,
-): Promise<{ ok: true; data: unknown } | { ok: false; status: number; code: string; message: string }> {
+): Promise<{ ok: true; data: Buffer } | { ok: false; status: number; code: string; message: string }> {
   const chunks: Buffer[] = [];
   let total = 0;
 
@@ -118,18 +139,26 @@ async function readJsonBody(
         ok: false,
         status: 413,
         code: 'PAYLOAD_TOO_LARGE',
-        message: `Request body exceeds ${maxBytes} bytes.`,
+        message: `Binary chunk exceeds ${maxBytes} bytes.`,
       };
     }
     chunks.push(buf);
   }
 
-  if (total === 0) {
+  return { ok: true, data: Buffer.concat(chunks) };
+}
+
+async function readJsonBody(
+  req: IncomingMessage,
+  maxBytes: number,
+): Promise<{ ok: true; data: unknown } | { ok: false; status: number; code: string; message: string }> {
+  const raw = await readBinaryBody(req, maxBytes);
+  if (!raw.ok) return raw;
+  if (raw.data.byteLength === 0) {
     return { ok: true, data: {} };
   }
-
   try {
-    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const parsed: unknown = JSON.parse(raw.data.toString('utf8'));
     return { ok: true, data: parsed };
   } catch {
     return {
@@ -139,6 +168,34 @@ async function readJsonBody(
       message: 'Request body must be valid JSON.',
     };
   }
+}
+
+function parseSingleByteRange(
+  rangeHeader: string | undefined,
+  totalBytes: number,
+): { ok: true; range?: { start: number; end: number } } | { ok: false } {
+  if (!rangeHeader || !rangeHeader.trim()) return { ok: true };
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match) return { ok: false };
+  const startRaw = match[1];
+  const endRaw = match[2];
+  if (!startRaw && !endRaw) return { ok: false };
+
+  let start: number;
+  let end: number;
+  if (!startRaw && endRaw) {
+    const suffix = Number(endRaw);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return { ok: false };
+    start = Math.max(0, totalBytes - suffix);
+    end = totalBytes - 1;
+  } else {
+    start = Number(startRaw);
+    end = endRaw ? Number(endRaw) : totalBytes - 1;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return { ok: false };
+    end = Math.min(end, totalBytes - 1);
+  }
+  if (start < 0 || start > end || start >= totalBytes) return { ok: false };
+  return { ok: true, range: { start, end } };
 }
 
 function deriveOwnerId(config: HostRebuildServerConfig): string {
@@ -151,30 +208,50 @@ function deriveOwnerId(config: HostRebuildServerConfig): string {
 
 /**
  * Standalone HTTP server implementing REA's isolated host rebuild contract:
- *   GET  /health
- *   POST /v1/rebuild/stage
- *   POST /v1/rebuild/jobs
- *   GET  /v1/rebuild/jobs/:jobId
- *   POST /v1/rebuild/jobs/:jobId/cancel
+ *   GET    /health
+ *   POST   /v1/rebuild/stage
+ *   POST   /v1/rebuild/jobs
+ *   GET    /v1/rebuild/jobs/:jobId
+ *   POST   /v1/rebuild/jobs/:jobId/cancel
+ *   POST   /v1/rebuild/uploads
+ *   PUT    /v1/rebuild/uploads/:uploadId/chunks/:chunkIndex
+ *   POST   /v1/rebuild/uploads/:uploadId/finalize
+ *   GET    /v1/rebuild/artifacts/:artifactId
+ *   GET    /v1/rebuild/artifacts/:artifactId/download
+ *   DELETE /v1/rebuild/artifacts/:artifactId
  *
  * Fail-closed security posture:
  * - Requires server-side bearer token (timingSafeEqual) on all /v1/* endpoints.
- * - Never echoes auth tokens, stack traces, or private paths.
+ * - Never echoes auth tokens, keystore paths, env var secrets, stack traces, or private paths.
  * - Returns 503 TOOLCHAIN_NOT_DEPLOYED when pinned Android build tools are absent.
  */
 export function createHostRebuildServer(config: HostRebuildServerConfig) {
   const maxRequestBytes = config.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES;
+  const maxChunkBytes = config.maxChunkBytes ?? DEFAULT_MAX_CHUNK_BYTES;
   const probeToolchain = config.probeToolchain ?? (() => probeHostAndroidToolchain());
   const queue = createRebuildJobQueue();
   const unconfigured = createUnconfiguredToolchainRunner();
   const allowedOrigin = config.allowedOrigin?.trim() || undefined;
   const resolvedWorkspaceRoot = config.workspaceRoot?.trim() || undefined;
+  const signingProfiles = config.signingProfiles ?? [];
+
+  const artifactStore =
+    config.artifactStore ??
+    (resolvedWorkspaceRoot
+      ? createHostArtifactStore({
+          workspaceRoot: resolvedWorkspaceRoot,
+          maxChunkBytes,
+        })
+      : undefined);
+
   const stageExecutor =
     config.executeStage ??
     (resolvedWorkspaceRoot
       ? createHostStageExecutor({
           workspaceRoot: resolvedWorkspaceRoot,
           probeToolchain,
+          signingProfiles,
+          env: config.env,
         })
       : undefined);
 
@@ -192,7 +269,7 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
       const rawUrl = req.url ?? '/';
       const pathname = new URL(rawUrl, 'http://localhost').pathname.replace(/\/+$/, '') || '/';
 
-      // Public liveness + toolchain readiness probe (zero secrets returned).
+      // Public liveness + toolchain readiness probe (zero secrets or keystore paths returned).
       if (req.method === 'GET' && pathname === '/health') {
         const probe = await probeToolchain();
         sendJson(res, 200, {
@@ -201,6 +278,8 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           toolchainVersion: probe.toolchain.aapt2Version ?? probe.toolchain.jdkVersion ?? 'unconfigured',
           tools: probe.availableToolNames,
           operations: [...REBUILD_OPERATIONS],
+          artifactTransferEnabled: Boolean(artifactStore),
+          signingProfilesConfigured: signingProfiles.length > 0,
         });
         return;
       }
@@ -225,6 +304,191 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
       }
 
       const ownerId = deriveOwnerId(config);
+
+      // POST /v1/rebuild/uploads — initialize chunked binary upload
+      if (req.method === 'POST' && pathname === '/v1/rebuild/uploads') {
+        if (!artifactStore) {
+          sendJson(res, 503, {
+            ok: false,
+            code: 'WORKSPACE_NOT_CONFIGURED',
+            message: 'Host rebuild workspaceRoot is not configured for binary uploads.',
+          });
+          return;
+        }
+        const parsed = await readJsonBody(req, maxRequestBytes);
+        if (!parsed.ok) {
+          sendJson(res, parsed.status, { ok: false, code: parsed.code, message: parsed.message });
+          return;
+        }
+        if (!parsed.data || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) {
+          sendJson(res, 400, { ok: false, code: 'INVALID_BODY', message: 'Expected JSON object.' });
+          return;
+        }
+        const body = parsed.data as Record<string, unknown>;
+        const initRes = artifactStore.initUpload({
+          ownerId,
+          projectId: body.projectId,
+          fileName: body.fileName,
+          totalBytes: body.totalBytes,
+          expectedSha256: body.expectedSha256,
+          chunkSizeBytes: body.chunkSizeBytes,
+          ttlMs: body.ttlMs,
+        });
+        if (!initRes.ok) {
+          sendJson(res, initRes.status, { ok: false, code: initRes.code, message: initRes.message });
+          return;
+        }
+        sendJson(res, 201, { ok: true, upload: initRes.data });
+        return;
+      }
+
+      // PUT /v1/rebuild/uploads/:uploadId/chunks/:chunkIndex — write raw binary chunk
+      const chunkMatch = /^\/v1\/rebuild\/uploads\/([A-Za-z0-9_-]{4,80})\/chunks\/(\d{1,6})$/.exec(pathname);
+      if (req.method === 'PUT' && chunkMatch) {
+        if (!artifactStore) {
+          sendJson(res, 503, {
+            ok: false,
+            code: 'WORKSPACE_NOT_CONFIGURED',
+            message: 'Host rebuild workspaceRoot is not configured for binary uploads.',
+          });
+          return;
+        }
+        const rawChunk = await readBinaryBody(req, maxChunkBytes);
+        if (!rawChunk.ok) {
+          sendJson(res, rawChunk.status, { ok: false, code: rawChunk.code, message: rawChunk.message });
+          return;
+        }
+        const headerHash =
+          typeof req.headers['x-chunk-sha256'] === 'string'
+            ? req.headers['x-chunk-sha256']
+            : null;
+        const writeRes = artifactStore.writeUploadChunk({
+          ownerId,
+          uploadId: chunkMatch[1],
+          chunkIndex: Number(chunkMatch[2]),
+          data: rawChunk.data,
+          expectedChunkSha256: headerHash,
+        });
+        if (!writeRes.ok) {
+          sendJson(res, writeRes.status, { ok: false, code: writeRes.code, message: writeRes.message });
+          return;
+        }
+        sendJson(res, 200, { ok: true, upload: writeRes.data });
+        return;
+      }
+
+      // POST /v1/rebuild/uploads/:uploadId/finalize — verify & promote uploaded binary artifact
+      const finalizeMatch = /^\/v1\/rebuild\/uploads\/([A-Za-z0-9_-]{4,80})\/finalize$/.exec(pathname);
+      if (req.method === 'POST' && finalizeMatch) {
+        if (!artifactStore) {
+          sendJson(res, 503, {
+            ok: false,
+            code: 'WORKSPACE_NOT_CONFIGURED',
+            message: 'Host rebuild workspaceRoot is not configured for binary uploads.',
+          });
+          return;
+        }
+        const finRes = await artifactStore.finalizeUpload({
+          ownerId,
+          uploadId: finalizeMatch[1],
+        });
+        if (!finRes.ok) {
+          sendJson(res, finRes.status, { ok: false, code: finRes.code, message: finRes.message });
+          return;
+        }
+        sendJson(res, 201, { ok: true, artifact: finRes.data });
+        return;
+      }
+
+      // GET /v1/rebuild/artifacts/:artifactId/download — streaming binary download with Range support
+      const downloadMatch = /^\/v1\/rebuild\/artifacts\/([A-Za-z0-9_-]{4,80})\/download$/.exec(pathname);
+      if (req.method === 'GET' && downloadMatch) {
+        if (!artifactStore) {
+          sendJson(res, 503, {
+            ok: false,
+            code: 'WORKSPACE_NOT_CONFIGURED',
+            message: 'Host rebuild workspaceRoot is not configured for binary downloads.',
+          });
+          return;
+        }
+        const meta = artifactStore.getArtifact(downloadMatch[1], ownerId);
+        if (!meta.ok) {
+          sendJson(res, meta.status, { ok: false, code: meta.code, message: meta.message });
+          return;
+        }
+        const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+        const parsedRange = parseSingleByteRange(rangeHeader, meta.data.byteSize);
+        if (!parsedRange.ok) {
+          res.statusCode = 416;
+          res.setHeader('Content-Range', `bytes */${meta.data.byteSize}`);
+          res.end();
+          return;
+        }
+        const opened = artifactStore.openArtifactStream(downloadMatch[1], ownerId, parsedRange.range);
+        if (!opened.ok) {
+          sendJson(res, opened.status, { ok: false, code: opened.code, message: opened.message });
+          return;
+        }
+        const { record, stream, start, end } = opened.data;
+        const contentLen = end - start + 1;
+        res.statusCode = parsedRange.range ? 206 : 200;
+        res.setHeader('Content-Type', record.contentType);
+        res.setHeader('Content-Length', String(contentLen));
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('X-Artifact-Sha256', record.sha256Hex);
+        res.setHeader('Content-Disposition', `attachment; filename="${record.fileName}"`);
+        if (parsedRange.range) {
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${record.byteSize}`);
+        }
+        stream.on('error', () => {
+          if (!res.headersSent) {
+            sendJson(res, 500, { ok: false, code: 'STREAM_ERROR', message: 'Failed reading artifact.' });
+          } else {
+            res.destroy();
+          }
+        });
+        stream.pipe(res);
+        return;
+      }
+
+      // GET /v1/rebuild/artifacts/:artifactId — owner-scoped artifact metadata
+      const artifactMetaMatch = /^\/v1\/rebuild\/artifacts\/([A-Za-z0-9_-]{4,80})$/.exec(pathname);
+      if (req.method === 'GET' && artifactMetaMatch) {
+        if (!artifactStore) {
+          sendJson(res, 503, {
+            ok: false,
+            code: 'WORKSPACE_NOT_CONFIGURED',
+            message: 'Host rebuild workspaceRoot is not configured.',
+          });
+          return;
+        }
+        const meta = artifactStore.getArtifact(artifactMetaMatch[1], ownerId);
+        if (!meta.ok) {
+          sendJson(res, meta.status, { ok: false, code: meta.code, message: meta.message });
+          return;
+        }
+        sendJson(res, 200, { ok: true, artifact: meta.data });
+        return;
+      }
+
+      // DELETE /v1/rebuild/artifacts/:artifactId — owner-scoped artifact cleanup
+      if (req.method === 'DELETE' && artifactMetaMatch) {
+        if (!artifactStore) {
+          sendJson(res, 503, {
+            ok: false,
+            code: 'WORKSPACE_NOT_CONFIGURED',
+            message: 'Host rebuild workspaceRoot is not configured.',
+          });
+          return;
+        }
+        const del = artifactStore.deleteArtifact(artifactMetaMatch[1], ownerId);
+        if (!del.ok) {
+          sendJson(res, del.status, { ok: false, code: del.code, message: del.message });
+          return;
+        }
+        sendJson(res, 200, { ok: true, deleted: true, artifactId: del.data.artifactId });
+        return;
+      }
 
       // POST /v1/rebuild/stage (matches hostRebuildClient.ts wire protocol)
       if (req.method === 'POST' && pathname === '/v1/rebuild/stage') {
@@ -269,6 +533,26 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           return;
         }
 
+        // Resolve optional inputArtifactId -> inputApkRelativePath / targetApkRelativePath for owner.
+        const stagePayload: Record<string, unknown> = { ...body };
+        if (typeof body.inputArtifactId === 'string' && body.inputArtifactId.trim() && artifactStore) {
+          const resolvedArt = artifactStore.getArtifact(body.inputArtifactId.trim(), ownerId);
+          if (!resolvedArt.ok) {
+            sendJson(res, resolvedArt.status, {
+              ok: false,
+              code: resolvedArt.code,
+              message: resolvedArt.message,
+            });
+            return;
+          }
+          if (!stagePayload.inputApkRelativePath) {
+            stagePayload.inputApkRelativePath = resolvedArt.data.relativePath;
+          }
+          if (stage === 'VERIFY_OUTPUT' && !stagePayload.targetApkRelativePath) {
+            stagePayload.targetApkRelativePath = resolvedArt.data.relativePath;
+          }
+        }
+
         if (!stageExecutor) {
           const probe = await probeToolchain();
           const fail = unconfigured.execute();
@@ -288,7 +572,7 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           stage,
           projectId,
           sourceApkSha256,
-          payload: body,
+          payload: stagePayload,
         });
         if (!stageResult.ok) {
           sendJson(res, stageResult.status, {
@@ -298,10 +582,40 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           });
           return;
         }
+
+        // Optionally register emitted outputApkRelativePath so clients can stream it via /download.
+        let outputMeta = stageResult.data.output;
+        if (
+          artifactStore &&
+          body.registerOutputArtifact === true &&
+          typeof body.outputApkRelativePath === 'string' &&
+          body.outputApkRelativePath.trim()
+        ) {
+          const outRel = body.outputApkRelativePath.trim();
+          const ownedArtifactPrefix = `artifacts/${ownerId}/`;
+          const targetsOtherOwner =
+            outRel.startsWith('artifacts/') && !outRel.startsWith(ownedArtifactPrefix);
+          if (!targetsOtherOwner) {
+            const registered = await artifactStore.registerExistingWorkspaceFile({
+              ownerId,
+              projectId,
+              relativePath: outRel,
+            });
+            if (registered.ok) {
+              outputMeta = {
+                ...(outputMeta ?? {}),
+                artifactId: registered.data.artifactId,
+                sha256Hex: registered.data.sha256Hex,
+                byteSize: registered.data.byteSize,
+              };
+            }
+          }
+        }
+
         sendJson(res, 200, {
           ok: true,
           detail: stageResult.data.detail,
-          output: stageResult.data.output,
+          output: outputMeta,
         });
         return;
       }
@@ -358,7 +672,7 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
     }
   });
 
-  return { server, queue };
+  return { server, queue, artifactStore };
 }
 
 export type { RebuildJobState, RebuildOperation };
@@ -375,11 +689,17 @@ if (isDirectMain) {
   const bearerToken = process.env.REA_REBUILD_BEARER_TOKEN || '';
   const allowedOrigin = process.env.REA_REBUILD_ALLOWED_ORIGIN || '';
   const workspaceRoot = process.env.REA_REBUILD_WORKSPACE_ROOT || '';
-  const { server } = createHostRebuildServer({ bearerToken, allowedOrigin, workspaceRoot });
+  const signingProfiles = parseSigningProfilesFromEnv(process.env.REA_SIGNING_PROFILES_JSON);
+  const { server } = createHostRebuildServer({
+    bearerToken,
+    allowedOrigin,
+    workspaceRoot,
+    signingProfiles,
+  });
   server.listen(port, host, () => {
-    // Print startup notice without ever logging secret token values.
+    // Print startup notice without ever logging secret token values or keystore paths.
     console.log(
-      `REA Isolated Host Rebuild Server listening on http://${host}:${port} (authConfigured=${Boolean(bearerToken)})`,
+      `REA Isolated Host Rebuild Server listening on http://${host}:${port} (authConfigured=${Boolean(bearerToken)}, workspaceConfigured=${Boolean(workspaceRoot)}, signingProfiles=${signingProfiles.length})`,
     );
   });
 }

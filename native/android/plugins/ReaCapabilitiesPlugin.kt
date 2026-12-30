@@ -85,7 +85,7 @@ class ReaCapabilitiesPlugin : Plugin() {
             val result = JSObject().apply {
                 put("protocolVersion", 1)
                 put("pluginId", "ReaCapabilities")
-                put("pluginVersion", "1.2.0")
+                put("pluginVersion", "1.3.0")
                 put("activeEngine", "NATIVE_ANDROID_HOST")
                 put("platform", "android")
                 put("manufacturer", Build.MANUFACTURER)
@@ -157,9 +157,12 @@ class ReaCapabilitiesPlugin : Plugin() {
             }
 
             val aapt2Present = hasNativeLibrary("libaapt2.so")
-            val smaliPresent = hasClass("org.jf.smali.Smali") || hasClass("com.android.tools.smali.smali.Smali")
-            val baksmaliPresent = hasClass("org.jf.baksmali.Baksmali") || hasClass("com.android.tools.smali.baksmali.Baksmali")
+            val smaliPresent = hasClass("com.android.tools.smali.smali.Smali") || hasClass("org.jf.smali.Smali")
+            val baksmaliPresent = hasClass("com.android.tools.smali.baksmali.Baksmali") || hasClass("org.jf.baksmali.Baksmali")
             val apksigPresent = hasClass("com.android.apksig.ApkSigner") && hasClass("com.android.apksig.ApkVerifier")
+            val zipPresent = hasClass("java.util.zip.ZipOutputStream")
+            val dexAndSignReady = zipPresent && smaliPresent && baksmaliPresent && apksigPresent
+            val localCompilerReady = dexAndSignReady && aapt2Present
 
             val observedNativeTools = JSObject().apply {
                 put("aapt2", aapt2Present)
@@ -170,7 +173,7 @@ class ReaCapabilitiesPlugin : Plugin() {
 
             val result = JSObject().apply {
                 put("pluginId", "ReaCapabilities")
-                put("pluginVersion", "1.2.0")
+                put("pluginVersion", "1.3.0")
                 put("sdkInt", Build.VERSION.SDK_INT)
                 put("release", Build.VERSION.RELEASE ?: "unknown")
                 put("supportedAbis", abis)
@@ -181,9 +184,10 @@ class ReaCapabilitiesPlugin : Plugin() {
                 put("maxHeapBytes", maxHeapBytes)
                 put("availableProcessors", availableProcessors)
                 put("nativeLibsDir", ctx.applicationInfo.nativeLibraryDir ?: "")
-                put("canUseJavaZip", hasClass("java.util.zip.ZipOutputStream"))
+                put("canUseJavaZip", zipPresent)
                 put("observedNativeTools", observedNativeTools)
-                put("localCompilerReady", false)
+                put("dexAndSignReady", dexAndSignReady)
+                put("localCompilerReady", localCompilerReady)
                 put("rootRequired", false)
                 put("evidenceType", "OBSERVED_DEVICE")
             }
@@ -204,7 +208,7 @@ class ReaCapabilitiesPlugin : Plugin() {
             call.resolve(
                 JSObject().apply {
                     put("pluginId", "ReaCapabilities")
-                    put("pluginVersion", "1.2.0")
+                    put("pluginVersion", "1.3.0")
                     put("contractVersion", 1)
                     put("state", "READY")
                     put("safeMessage", "Host capability metadata plugin is callable. Other plugins are probed independently.")

@@ -18,15 +18,29 @@ export const KOTLIN_VERSION = '2.1.20';
  * Can be overridden safely via REA_SHIZUKU_API_VERSION (strict semver only).
  */
 export const DEFAULT_SHIZUKU_API_VERSION = '13.1.5';
+export const DEFAULT_APKSIG_VERSION = '8.7.3';
+export const DEFAULT_SMALI_VERSION = '3.0.10';
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/;
 
-export function resolveShizukuApiVersion(override = process.env.REA_SHIZUKU_API_VERSION) {
-  if (!override || !String(override).trim()) return DEFAULT_SHIZUKU_API_VERSION;
+function resolveSemverOverride(override, fallback, label) {
+  if (!override || !String(override).trim()) return fallback;
   const clean = String(override).trim();
   if (!SEMVER_RE.test(clean)) {
-    throw new Error(`Invalid Shizuku API version "${clean}". Expected strict semver (e.g. 13.1.5).`);
+    throw new Error(`Invalid ${label} version "${clean}". Expected strict semver (e.g. ${fallback}).`);
   }
   return clean;
+}
+
+export function resolveShizukuApiVersion(override = process.env.REA_SHIZUKU_API_VERSION) {
+  return resolveSemverOverride(override, DEFAULT_SHIZUKU_API_VERSION, 'Shizuku API');
+}
+
+export function resolveApksigVersion(override = process.env.REA_APKSIG_VERSION) {
+  return resolveSemverOverride(override, DEFAULT_APKSIG_VERSION, 'apksig');
+}
+
+export function resolveSmaliVersion(override = process.env.REA_SMALI_VERSION) {
+  return resolveSemverOverride(override, DEFAULT_SMALI_VERSION, 'smali');
 }
 
 export const REA_PLUGIN_CLASSES = [
@@ -52,6 +66,8 @@ export const FORBIDDEN_MANIFEST_PERMISSIONS = [
 
 const GRADLE_MARKER = '// REA_KOTLIN_PLUGINS_CONFIG';
 const SHIZUKU_DEPS_MARKER = '// REA_SHIZUKU_DEPENDENCIES';
+const APK_BUILD_DEPS_MARKER = '// REA_APK_BUILD_DEPENDENCIES';
+const APK_BUILD_PACKAGING_MARKER = '// REA_APK_BUILD_PACKAGING_EXCLUDES';
 const REGISTER_MARKER = '// REA_NATIVE_PLUGIN_REGISTRATION';
 const MANIFEST_MARKER = '<!-- REA_LEAST_PRIVILEGE_DECLARATIONS -->';
 const RECEIVER_MARKER = '<!-- REA_INSTALL_STATUS_RECEIVER -->';
@@ -271,6 +287,62 @@ dependencies {
 }
 `;
   return `${content.trimEnd()}\n${depsBlock}`;
+}
+
+/**
+ * Injects official Google Maven pure-JVM APK build dependencies (`apksig` and
+ * `com.android.tools.smali:*`) plus duplicate META-INF resource exclusions so
+ * `ReaApkBuilderPlugin` compiles and packages cleanly under AGP 8/9 & Java 17/21.
+ * Note: ABI-matched native `libaapt2.so` is NOT published on Google Maven and must
+ * be supplied separately via `jniLibs/<abi>/libaapt2.so` if on-device linking is desired.
+ */
+export function patchAppApkBuildDependencies(content, options = {}) {
+  const apksigVersion = resolveApksigVersion(options.apksigVersion);
+  const smaliVersion = resolveSmaliVersion(options.smaliVersion);
+  let updated = content;
+
+  if (
+    !updated.includes(APK_BUILD_DEPS_MARKER) &&
+    !updated.includes('com.android.tools.build:apksig')
+  ) {
+    const depsBlock = `
+${APK_BUILD_DEPS_MARKER}
+dependencies {
+    implementation "com.android.tools.build:apksig:${apksigVersion}"
+    implementation "com.android.tools.smali:smali:${smaliVersion}"
+    implementation "com.android.tools.smali:smali-baksmali:${smaliVersion}"
+    implementation "com.android.tools.smali:smali-dexlib2:${smaliVersion}"
+}
+`;
+    updated = `${updated.trimEnd()}\n${depsBlock}`;
+  }
+
+  if (
+    !updated.includes(APK_BUILD_PACKAGING_MARKER) &&
+    !updated.includes('META-INF/INDEX.LIST')
+  ) {
+    const packagingBlock = `
+${APK_BUILD_PACKAGING_MARKER}
+android {
+    packaging {
+        resources {
+            excludes += [
+                'META-INF/INDEX.LIST',
+                'META-INF/DEPENDENCIES',
+                'META-INF/LICENSE',
+                'META-INF/LICENSE.txt',
+                'META-INF/NOTICE',
+                'META-INF/NOTICE.txt',
+                'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
+            ]
+        }
+    }
+}
+`;
+    updated = `${updated.trimEnd()}\n${packagingBlock}`;
+  }
+
+  return updated;
 }
 
 export function patchMainActivityJava(content, pluginClasses = REA_PLUGIN_CLASSES) {
@@ -789,6 +861,23 @@ export function injectAndroidPlugins(repoRoot = process.cwd(), options = {}) {
       shizukuApiVersion: options.shizukuApiVersion,
     });
   }
+  const hasApkBuilderPlugin = availableClassNames.has('ReaApkBuilderPlugin');
+  const enableApkBuildDeps =
+    options.enableApkBuildDeps !== undefined
+      ? Boolean(options.enableApkBuildDeps)
+      : hasApkBuilderPlugin && process.env.REA_ENABLE_APK_BUILD_DEPS !== 'false';
+  const resolvedApksigVersion = enableApkBuildDeps
+    ? resolveApksigVersion(options.apksigVersion)
+    : null;
+  const resolvedSmaliVersion = enableApkBuildDeps
+    ? resolveSmaliVersion(options.smaliVersion)
+    : null;
+  if (enableApkBuildDeps) {
+    patchedAppGradle = patchAppApkBuildDependencies(patchedAppGradle, {
+      apksigVersion: resolvedApksigVersion,
+      smaliVersion: resolvedSmaliVersion,
+    });
+  }
   if (agpMajor >= 9 && !hasExplicitNumericCompileSdk(patchedAppGradle)) {
     throw new Error(
       'android/app/build.gradle is still missing an explicit numeric compileSdk for AGP 9+. Check android/variables.gradle.',
@@ -834,6 +923,9 @@ export function injectAndroidPlugins(repoRoot = process.cwd(), options = {}) {
     copiedValueResources: copiedValueResources.sort(),
     registeredClasses,
     shizukuEnabled: hasShizukuPlugin,
+    apkBuildDepsEnabled: enableApkBuildDeps,
+    apksigVersion: resolvedApksigVersion,
+    smaliVersion: resolvedSmaliVersion,
     accessibilityEnabled: hasAccessibilityService,
     screenCaptureEnabled: hasScreenCaptureService,
     javaVersion,

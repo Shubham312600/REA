@@ -3,15 +3,29 @@
  *
  * Security invariants:
  * - Never spawns a shell (`sh -c`, `bash`, `shell: true`). Uses `execFile` with fixed arg arrays only.
- * - Rejects any unknown stage name, invalid identifier, or path escaping `workspaceRoot`.
+ * - Rejects any unknown stage name, invalid identifier, or path escaping `workspaceRoot` (including symlinks).
+ * - Never accepts plaintext passwords, keystores, or private keys in stage payloads; `SIGN_APK` uses
+ *   server-configured signing profiles with `--ks-pass env:<VAR>` so secrets never appear in CLI args.
+ * - Independently verifies `ZIPALIGN` (4-byte & 16 KiB `.so`) and `SIGN_APK` (`apksigner verify`) outputs
+ *   before returning success.
  * - Fails closed with `TOOLCHAIN_NOT_DEPLOYED` when required host binaries are absent.
- * - Redacts potential secret tokens from captured tool stdout/stderr before returning.
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync,
+} from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { resolveSafeContainedPath, sha256HexBuffer, sha256HexFile } from './artifactStore';
 import type { RebuildServiceResult } from './contracts';
 import { probeHostAndroidToolchain, type HostToolchainProbe } from './toolchainRunner';
 
@@ -29,18 +43,44 @@ const ALLOWLISTED_HOST_STAGES = new Set([
 ]);
 
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const SAFE_ENV_VAR_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
+const SHA256_RE = /^[a-f0-9]{64}$/i;
+const FORBIDDEN_EDIT_EXT_RE = /\.(?:jks|keystore|p12|pfx|pem|key|der|crt)$/i;
+const STALE_SIGNATURE_ENTRY_RE = /^META-INF\/[^/]+\.(?:SF|RSA|DSA|EC|MF)$/i;
 
 const SECRET_REDACT_RE =
   /(password|storepass|keypass|token|secret|private[_-]?key|authorization)\s*[:=]\s*[^\s,;]+/gi;
+
+const MAX_EDITS_PER_STAGE = 256;
+const MAX_SINGLE_EDIT_BYTES = 10 * 1024 * 1024; // 10 MiB
+const MAX_TOTAL_EDIT_BYTES = 50 * 1024 * 1024; // 50 MiB
+
+export interface ServerSigningProfile {
+  profileId: string;
+  /** Server-local keystore file path (never sent to or returned to clients). */
+  keystorePath: string;
+  keyAlias: string;
+  /** Name of the server environment variable containing the keystore password (never the password itself). */
+  passwordEnvVar: string;
+  /** Optional env var containing the key password (defaults to passwordEnvVar). */
+  keyPasswordEnvVar?: string;
+  v1SigningEnabled?: boolean;
+  v2SigningEnabled?: boolean;
+  v3SigningEnabled?: boolean;
+}
 
 export interface HostStageExecutorOptions {
   workspaceRoot: string;
   stageTimeoutMs?: number;
   probeToolchain?: () => Promise<HostToolchainProbe>;
+  /** Server-side signing profiles keyed by profileId. */
+  signingProfiles?: ReadonlyArray<ServerSigningProfile>;
+  /** Environment object for looking up passwordEnvVar names (defaults to process.env). */
+  env?: NodeJS.ProcessEnv;
   execTool?: (
     binary: string,
     args: string[],
-    opts: { cwd: string; timeout: number; maxBuffer: number },
+    opts: { cwd: string; timeout: number; maxBuffer: number; env?: NodeJS.ProcessEnv },
   ) => Promise<{ stdout: string; stderr: string }>;
 }
 
@@ -51,27 +91,286 @@ export interface HostStageExecutionParams {
   payload: Record<string, unknown>;
 }
 
+export interface ParsedApksignerVerify {
+  signerCertSha256: string | null;
+  schemesApplied: string[];
+}
+
 function redactOutput(text: string): string {
   return text.replace(SECRET_REDACT_RE, '$1=[REDACTED]').trim().slice(0, 600);
 }
 
-function resolveContainedPath(workspaceRoot: string, rawRelative: unknown): string | null {
-  if (typeof rawRelative !== 'string' || rawRelative.trim().length === 0) return null;
-  if (rawRelative.startsWith('/') || rawRelative.startsWith('\\') || rawRelative.includes('\\')) {
-    return null;
+/**
+ * Safely parses `REA_SIGNING_PROFILES_JSON` into validated server-side signing profiles.
+ * Rejects any entry containing inline password/key fields so secrets live solely in env vars.
+ */
+export function parseSigningProfilesFromEnv(rawJson: string | undefined): ServerSigningProfile[] {
+  if (!rawJson || !rawJson.trim()) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return [];
   }
-  if (rawRelative.includes('\0') || /^[A-Za-z]:/.test(rawRelative)) return null;
-  const segments = rawRelative.split('/');
-  if (segments.some((s) => s === '' || s === '.' || s === '..')) return null;
+  if (!Array.isArray(parsed)) return [];
 
-  const rootResolved = existsSync(workspaceRoot)
-    ? realpathSync(workspaceRoot)
-    : path.resolve(workspaceRoot);
-  const candidate = path.resolve(rootResolved, rawRelative);
-  if (!candidate.startsWith(rootResolved + path.sep)) {
-    return null;
+  const forbiddenInlineKeys = new Set(['password', 'storePassword', 'keyPassword', 'privateKey', 'keystoreBase64']);
+  const profiles: ServerSigningProfile[] = [];
+
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    if (Object.keys(obj).some((k) => forbiddenInlineKeys.has(k))) continue;
+
+    const profileId = typeof obj.profileId === 'string' ? obj.profileId.trim() : '';
+    const keystorePath = typeof obj.keystorePath === 'string' ? obj.keystorePath.trim() : '';
+    const keyAlias = typeof obj.keyAlias === 'string' ? obj.keyAlias.trim() : '';
+    const passwordEnvVar = typeof obj.passwordEnvVar === 'string' ? obj.passwordEnvVar.trim() : '';
+    const keyPasswordEnvVar =
+      typeof obj.keyPasswordEnvVar === 'string' && obj.keyPasswordEnvVar.trim()
+        ? obj.keyPasswordEnvVar.trim()
+        : undefined;
+
+    if (!SAFE_ID_RE.test(profileId) || !keystorePath || !keyAlias) continue;
+    if (!SAFE_ENV_VAR_RE.test(passwordEnvVar)) continue;
+    if (keyPasswordEnvVar && !SAFE_ENV_VAR_RE.test(keyPasswordEnvVar)) continue;
+
+    profiles.push({
+      profileId,
+      keystorePath,
+      keyAlias,
+      passwordEnvVar,
+      keyPasswordEnvVar,
+      v1SigningEnabled: obj.v1SigningEnabled !== false,
+      v2SigningEnabled: obj.v2SigningEnabled !== false,
+      v3SigningEnabled: obj.v3SigningEnabled !== false,
+    });
   }
-  return candidate;
+
+  return profiles;
+}
+
+/**
+ * Extracts signer certificate SHA-256 hex digest and verified signing schemes
+ * from `apksigner verify --verbose --print-certs` output.
+ */
+export function parseApksignerVerifyOutput(output: string): ParsedApksignerVerify {
+  const certMatch =
+    /Signer\s+#\d+\s+certificate\s+SHA-256\s+digest:\s*([a-f0-9]{64})/i.exec(output) ??
+    /certificate\s+SHA-256\s+digest:\s*([a-f0-9]{64})/i.exec(output);
+
+  const schemesApplied: string[] = [];
+  if (/Verified using v1 scheme \(JAR signing\):\s*true/i.test(output)) schemesApplied.push('v1');
+  if (/Verified using v2 scheme \(APK Signature Scheme v2\):\s*true/i.test(output)) schemesApplied.push('v2');
+  if (/Verified using v3 scheme \(APK Signature Scheme v3\):\s*true/i.test(output)) schemesApplied.push('v3');
+  if (/Verified using v3\.1 scheme \(APK Signature Scheme v3\.1\):\s*true/i.test(output)) schemesApplied.push('v3.1');
+  if (/Verified using v4 scheme \(APK Signature Scheme v4\):\s*true/i.test(output)) schemesApplied.push('v4');
+
+  return {
+    signerCertSha256: certMatch ? certMatch[1].toLowerCase() : null,
+    schemesApplied,
+  };
+}
+
+function buildZipalignArgs(inputApk: string, outApk: string, alignNative16Kb: boolean): string[] {
+  return alignNative16Kb
+    ? ['-f', '-P', '16', '4', inputApk, outApk]
+    : ['-f', '-p', '4', inputApk, outApk];
+}
+
+function buildZipalignVerifyArgs(targetApk: string, alignNative16Kb: boolean): string[] {
+  return alignNative16Kb
+    ? ['-c', '-v', '-P', '16', '4', targetApk]
+    : ['-c', '-v', '-p', '4', targetApk];
+}
+
+async function readOutputFileDigestIfExists(filePath: string): Promise<{ sha256Hex: string; byteSize: number } | null> {
+  if (!existsSync(filePath)) return null;
+  const st = statSync(filePath);
+  if (!st.isFile()) return null;
+  return await sha256HexFile(filePath);
+}
+
+/**
+ * Applies explicit, SHA-256-verified edit entries strictly inside `stagingDir`.
+ * Runs without requiring external Android SDK binaries so edits can be staged cleanly.
+ */
+async function executeApplyEdits(
+  stagingDir: string,
+  rawEdits: unknown,
+): Promise<
+  RebuildServiceResult<{
+    detail: string;
+    output: Record<string, unknown>;
+  }>
+> {
+  if (!Array.isArray(rawEdits) || rawEdits.length === 0) {
+    return {
+      ok: false,
+      code: 'EMPTY_EDITS',
+      status: 400,
+      message: 'APPLY_EDITS requires a non-empty edits array.',
+    };
+  }
+  if (rawEdits.length > MAX_EDITS_PER_STAGE) {
+    return {
+      ok: false,
+      code: 'TOO_MANY_EDITS',
+      status: 400,
+      message: `Edit count exceeds limit (${MAX_EDITS_PER_STAGE}).`,
+    };
+  }
+
+  mkdirSync(stagingDir, { recursive: true });
+  let totalBytes = 0;
+  const appliedPaths: string[] = [];
+  const deletedPaths: string[] = [];
+
+  for (let i = 0; i < rawEdits.length; i++) {
+    const entry = rawEdits[i];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return { ok: false, code: 'INVALID_EDIT_ENTRY', status: 400, message: `Edit entry #${i} must be an object.` };
+    }
+    const e = entry as Record<string, unknown>;
+    const targetPath = typeof e.targetPath === 'string' ? e.targetPath : '';
+    const mode = e.mode === 'delete' ? 'delete' : 'write';
+
+    if (STALE_SIGNATURE_ENTRY_RE.test(targetPath)) {
+      return {
+        ok: false,
+        code: 'FORBIDDEN_SIGNATURE_ENTRY',
+        status: 400,
+        message: `Refusing to write stale signature metadata entry: ${targetPath}`,
+      };
+    }
+    if (FORBIDDEN_EDIT_EXT_RE.test(targetPath)) {
+      return {
+        ok: false,
+        code: 'FORBIDDEN_EDIT_EXTENSION',
+        status: 400,
+        message: `Refusing to write key/certificate material into staging workspace: ${targetPath}`,
+      };
+    }
+
+    const resolvedTarget = resolveSafeContainedPath(stagingDir, targetPath);
+    if (!resolvedTarget) {
+      return {
+        ok: false,
+        code: 'UNSAFE_EDIT_PATH',
+        status: 400,
+        message: `Edit targetPath escapes staging workspace: ${targetPath.slice(0, 64)}`,
+      };
+    }
+
+    if (mode === 'delete') {
+      if (existsSync(resolvedTarget)) {
+        rmSync(resolvedTarget, { force: true });
+        deletedPaths.push(targetPath);
+      }
+      continue;
+    }
+
+    const expectedSha256 =
+      typeof e.expectedSha256 === 'string' ? e.expectedSha256.trim().toLowerCase() : '';
+    if (!SHA256_RE.test(expectedSha256)) {
+      return {
+        ok: false,
+        code: 'INVALID_EDIT_HASH',
+        status: 400,
+        message: `Edit entry #${i} (${targetPath}) requires a valid 64-char hex expectedSha256.`,
+      };
+    }
+
+    let contentBuf: Buffer;
+    if (typeof e.contentBase64 === 'string') {
+      contentBuf = Buffer.from(e.contentBase64, 'base64');
+    } else if (typeof e.contentUtf8 === 'string') {
+      contentBuf = Buffer.from(e.contentUtf8, 'utf8');
+    } else {
+      return {
+        ok: false,
+        code: 'MISSING_EDIT_CONTENT',
+        status: 400,
+        message: `Edit entry #${i} (${targetPath}) must provide contentBase64 or contentUtf8.`,
+      };
+    }
+
+    if (contentBuf.byteLength > MAX_SINGLE_EDIT_BYTES) {
+      return {
+        ok: false,
+        code: 'EDIT_SIZE_LIMIT',
+        status: 400,
+        message: `Edit entry ${targetPath} exceeds single-file cap (${MAX_SINGLE_EDIT_BYTES} bytes).`,
+      };
+    }
+    totalBytes += contentBuf.byteLength;
+    if (totalBytes > MAX_TOTAL_EDIT_BYTES) {
+      return {
+        ok: false,
+        code: 'TOTAL_EDIT_SIZE_LIMIT',
+        status: 400,
+        message: `Combined edits exceed stage cap (${MAX_TOTAL_EDIT_BYTES} bytes).`,
+      };
+    }
+
+    const actualSha256 = sha256HexBuffer(contentBuf);
+    if (actualSha256 !== expectedSha256) {
+      return {
+        ok: false,
+        code: 'EDIT_SHA256_MISMATCH',
+        status: 400,
+        message: `Edit content SHA-256 mismatch for ${targetPath}.`,
+      };
+    }
+
+    mkdirSync(path.dirname(resolvedTarget), { recursive: true });
+    const tmpPath = `${resolvedTarget}.rea_tmp`;
+    const fd = openSync(tmpPath, 'w', 0o600);
+    try {
+      writeSync(fd, contentBuf);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmpPath, resolvedTarget);
+
+    const diskVerify = await sha256HexFile(resolvedTarget);
+    if (diskVerify.sha256Hex !== expectedSha256) {
+      rmSync(resolvedTarget, { force: true });
+      return {
+        ok: false,
+        code: 'EDIT_DISK_VERIFY_FAILED',
+        status: 500,
+        message: `Written file failed on-disk SHA-256 verification: ${targetPath}`,
+      };
+    }
+    appliedPaths.push(targetPath);
+  }
+
+  const manifestDigest = sha256HexBuffer(
+    Buffer.from(
+      JSON.stringify({
+        applied: [...appliedPaths].sort(),
+        deleted: [...deletedPaths].sort(),
+      }),
+      'utf8',
+    ),
+  );
+
+  return {
+    ok: true,
+    data: {
+      detail: `Applied ${appliedPaths.length} edit(s) and deleted ${deletedPaths.length} file(s) inside staging workspace.`,
+      output: {
+        appliedCount: appliedPaths.length,
+        deletedCount: deletedPaths.length,
+        appliedPaths,
+        deletedPaths,
+        totalBytesWritten: totalBytes,
+        manifestDigestSha256: manifestDigest,
+      },
+    },
+  };
 }
 
 /**
@@ -85,6 +384,12 @@ export function createHostStageExecutor(
 ) => Promise<RebuildServiceResult<{ detail: string; output?: Record<string, unknown> }>> {
   const timeoutMs = Math.max(1_000, Math.min(options.stageTimeoutMs ?? 120_000, 600_000));
   const probeFn = options.probeToolchain ?? (() => probeHostAndroidToolchain());
+  const signingProfileMap = new Map(
+    (options.signingProfiles ?? []).map((p) => [p.profileId, p]),
+  );
+  const envSource = options.env ?? process.env;
+  const usingDefaultExec = !options.execTool;
+
   const runExec =
     options.execTool ??
     (async (binary, args, opts) => {
@@ -92,6 +397,7 @@ export function createHostStageExecutor(
         cwd: opts.cwd,
         timeout: opts.timeout,
         maxBuffer: opts.maxBuffer,
+        env: opts.env ?? envSource,
         windowsHide: true,
         shell: false,
       });
@@ -117,6 +423,26 @@ export function createHostStageExecutor(
       };
     }
 
+    const resolveInput = (key: string): string | null => {
+      const raw = params.payload[key];
+      if (typeof raw !== 'string') return null;
+      return resolveSafeContainedPath(options.workspaceRoot, raw);
+    };
+
+    // APPLY_EDITS runs purely on confined workspace files without requiring SDK binaries.
+    if (params.stage === 'APPLY_EDITS') {
+      const stagingDir = resolveInput('stagingDirRelativePath');
+      if (!stagingDir) {
+        return {
+          ok: false,
+          code: 'INVALID_STAGE_PATH',
+          status: 400,
+          message: 'Contained stagingDirRelativePath is required.',
+        };
+      }
+      return await executeApplyEdits(stagingDir, params.payload.edits);
+    }
+
     const probe = await probeFn();
     if (!probe.deployed) {
       return {
@@ -130,9 +456,6 @@ export function createHostStageExecutor(
 
     const toolByName = new Map(probe.tools.map((t) => [t.name, t]));
     const cwd = path.resolve(options.workspaceRoot);
-
-    const resolveInput = (key: string): string | null =>
-      resolveContainedPath(options.workspaceRoot, params.payload[key]);
 
     try {
       switch (params.stage) {
@@ -172,9 +495,15 @@ export function createHostStageExecutor(
             ['assemble', smaliDir, '-o', outDex],
             { cwd, timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 },
           );
+          const digest = await readOutputFileDigestIfExists(outDex);
           return {
             ok: true,
-            data: { detail: redactOutput(res.stdout || res.stderr || 'smali assemble completed.') },
+            data: {
+              detail: redactOutput(res.stdout || res.stderr || 'smali assemble completed.'),
+              output: digest
+                ? { sha256Hex: digest.sha256Hex, byteSize: digest.byteSize }
+                : undefined,
+            },
           };
         }
 
@@ -194,9 +523,15 @@ export function createHostStageExecutor(
             ['b', stagingDir, '-o', outApk],
             { cwd, timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 },
           );
+          const digest = await readOutputFileDigestIfExists(outApk);
           return {
             ok: true,
-            data: { detail: redactOutput(res.stdout || res.stderr || `${params.stage} completed.`) },
+            data: {
+              detail: redactOutput(res.stdout || res.stderr || `${params.stage} completed.`),
+              output: digest
+                ? { sha256Hex: digest.sha256Hex, byteSize: digest.byteSize }
+                : undefined,
+            },
           };
         }
 
@@ -204,20 +539,168 @@ export function createHostStageExecutor(
           const zipalign = toolByName.get('zipalign');
           const inputApk = resolveInput('inputApkRelativePath');
           const outApk = resolveInput('outputApkRelativePath');
+          const alignNative16Kb = params.payload.alignNative16Kb !== false;
           if (!zipalign?.available) {
             return { ok: false, code: 'TOOLCHAIN_MISSING_ZIPALIGN', status: 503, message: 'zipalign binary unavailable on host.' };
           }
           if (!inputApk || !outApk) {
             return { ok: false, code: 'INVALID_STAGE_PATH', status: 400, message: 'Contained inputApkRelativePath and outputApkRelativePath are required.' };
           }
-          const res = await runExec(
+          const alignRes = await runExec(
             zipalign.binary,
-            ['-f', '-p', '4', inputApk, outApk],
+            buildZipalignArgs(inputApk, outApk, alignNative16Kb),
             { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
           );
+          // Independently verify alignment immediately after running zipalign.
+          try {
+            await runExec(
+              zipalign.binary,
+              buildZipalignVerifyArgs(outApk, alignNative16Kb),
+              { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+            );
+          } catch (verifyErr) {
+            const vMsg = verifyErr instanceof Error ? verifyErr.message : String(verifyErr);
+            return {
+              ok: false,
+              code: 'ALIGNMENT_VERIFICATION_FAILED',
+              status: 500,
+              message: redactOutput(
+                `zipalign output failed ${alignNative16Kb ? '16 KiB' : '4 KiB'} alignment verification: ${vMsg}`,
+              ),
+            };
+          }
+          const digest = await readOutputFileDigestIfExists(outApk);
           return {
             ok: true,
-            data: { detail: redactOutput(res.stdout || res.stderr || 'zipalign completed.') },
+            data: {
+              detail: redactOutput(alignRes.stdout || alignRes.stderr || 'zipalign completed and verified.'),
+              output: {
+                aligned: true,
+                alignNative16Kb,
+                alignmentVerified: true,
+                ...(digest ? { sha256Hex: digest.sha256Hex, byteSize: digest.byteSize } : {}),
+              },
+            },
+          };
+        }
+
+        case 'SIGN_APK': {
+          const apksigner = toolByName.get('apksigner');
+          const inputApk = resolveInput('inputApkRelativePath');
+          const outApk = resolveInput('outputApkRelativePath');
+          const profileObj =
+            params.payload.signingProfile &&
+            typeof params.payload.signingProfile === 'object' &&
+            !Array.isArray(params.payload.signingProfile)
+              ? (params.payload.signingProfile as Record<string, unknown>)
+              : null;
+          const signingProfileId =
+            (typeof params.payload.signingProfileId === 'string'
+              ? params.payload.signingProfileId.trim()
+              : '') ||
+            (typeof profileObj?.profileId === 'string' ? profileObj.profileId.trim() : '');
+
+          if (!apksigner?.available) {
+            return { ok: false, code: 'TOOLCHAIN_MISSING_APKSIGNER', status: 503, message: 'apksigner binary unavailable on host.' };
+          }
+          if (!inputApk || !outApk) {
+            return { ok: false, code: 'INVALID_STAGE_PATH', status: 400, message: 'Contained inputApkRelativePath and outputApkRelativePath are required.' };
+          }
+          if (!signingProfileId || !signingProfileMap.has(signingProfileId)) {
+            return {
+              ok: false,
+              code: 'SIGNING_PROFILE_NOT_CONFIGURED',
+              status: 501,
+              message: 'Requested signing profile is not configured on this host worker.',
+            };
+          }
+
+          const profile = signingProfileMap.get(signingProfileId)!;
+          if (usingDefaultExec && !existsSync(profile.keystorePath)) {
+            return {
+              ok: false,
+              code: 'KEYSTORE_FILE_MISSING',
+              status: 503,
+              message: 'Configured host keystore file is missing on disk.',
+            };
+          }
+          if (!envSource[profile.passwordEnvVar]) {
+            return {
+              ok: false,
+              code: 'SIGNING_CREDENTIAL_ENV_MISSING',
+              status: 503,
+              message: 'Configured host signing password environment variable is unset.',
+            };
+          }
+
+          const signArgs = [
+            'sign',
+            '--ks',
+            profile.keystorePath,
+            '--ks-key-alias',
+            profile.keyAlias,
+            '--ks-pass',
+            `env:${profile.passwordEnvVar}`,
+          ];
+          if (profile.keyPasswordEnvVar) {
+            if (!envSource[profile.keyPasswordEnvVar]) {
+              return {
+                ok: false,
+                code: 'SIGNING_CREDENTIAL_ENV_MISSING',
+                status: 503,
+                message: 'Configured host key password environment variable is unset.',
+              };
+            }
+            signArgs.push('--key-pass', `env:${profile.keyPasswordEnvVar}`);
+          }
+          signArgs.push(
+            '--v1-signing-enabled',
+            String(profile.v1SigningEnabled !== false),
+            '--v2-signing-enabled',
+            String(profile.v2SigningEnabled !== false),
+            '--v3-signing-enabled',
+            String(profile.v3SigningEnabled !== false),
+            '--out',
+            outApk,
+            inputApk,
+          );
+
+          await runExec(apksigner.binary, signArgs, {
+            cwd,
+            timeout: timeoutMs,
+            maxBuffer: 1024 * 1024,
+            env: envSource,
+          });
+
+          // Independently verify signature immediately after signing.
+          const verifyRes = await runExec(
+            apksigner.binary,
+            ['verify', '--verbose', '--print-certs', outApk],
+            { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+          );
+          const combinedVerify = `${verifyRes.stdout}\n${verifyRes.stderr}`;
+          const parsedVerify = parseApksignerVerifyOutput(combinedVerify);
+          if (!parsedVerify.signerCertSha256) {
+            return {
+              ok: false,
+              code: 'SIGNATURE_VERIFICATION_FAILED',
+              status: 500,
+              message: 'Signed APK failed independent apksigner certificate digest extraction.',
+            };
+          }
+          const digest = await readOutputFileDigestIfExists(outApk);
+          return {
+            ok: true,
+            data: {
+              detail: redactOutput(combinedVerify || 'apksigner sign and verify completed.'),
+              output: {
+                signatureVerifiedIndependently: true,
+                signerCertSha256: parsedVerify.signerCertSha256,
+                schemesApplied: parsedVerify.schemesApplied,
+                zipAligned: true,
+                ...(digest ? { sha256Hex: digest.sha256Hex, byteSize: digest.byteSize } : {}),
+              },
+            },
           };
         }
 
@@ -235,23 +718,61 @@ export function createHostStageExecutor(
             ['verify', '--verbose', '--print-certs', targetApk],
             { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
           );
+          const combinedVerify = `${res.stdout}\n${res.stderr}`;
+          const parsedVerify = parseApksignerVerifyOutput(combinedVerify);
+          if (!parsedVerify.signerCertSha256) {
+            return {
+              ok: false,
+              code: 'SIGNATURE_VERIFICATION_FAILED',
+              status: 500,
+              message: 'apksigner verify did not report a valid signer certificate SHA-256 digest.',
+            };
+          }
+
+          let zipAligned: boolean | undefined;
+          const checkAlignment = params.payload.checkAlignment !== false;
+          const alignNative16Kb = params.payload.alignNative16Kb !== false;
+          const zipalign = toolByName.get('zipalign');
+          if (checkAlignment && zipalign?.available) {
+            try {
+              await runExec(
+                zipalign.binary,
+                buildZipalignVerifyArgs(targetApk, alignNative16Kb),
+                { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+              );
+              zipAligned = true;
+            } catch {
+              return {
+                ok: false,
+                code: 'ALIGNMENT_VERIFICATION_FAILED',
+                status: 500,
+                message: `Target APK failed ${alignNative16Kb ? '16 KiB' : '4 KiB'} zipalign verification.`,
+              };
+            }
+          }
+
+          const digest = await readOutputFileDigestIfExists(targetApk);
           return {
             ok: true,
             data: {
-              detail: redactOutput(res.stdout || res.stderr || 'apksigner verify passed.'),
-              output: { signatureVerifiedIndependently: true },
+              detail: redactOutput(combinedVerify || 'apksigner verify passed.'),
+              output: {
+                signatureVerifiedIndependently: true,
+                signerCertSha256: parsedVerify.signerCertSha256,
+                schemesApplied: parsedVerify.schemesApplied,
+                ...(zipAligned !== undefined ? { zipAligned, alignNative16Kb } : {}),
+                ...(digest ? { sha256Hex: digest.sha256Hex, byteSize: digest.byteSize } : {}),
+              },
             },
           };
         }
 
-        case 'APPLY_EDITS':
-        case 'SIGN_APK':
         default:
           return {
             ok: false,
-            code: 'STAGE_REQUIRES_DEDICATED_HANDLER',
-            status: 501,
-            message: `${params.stage} requires explicit host keystore/overlay handler configuration.`,
+            code: 'INVALID_STAGE',
+            status: 400,
+            message: `Unsupported rebuild stage: ${params.stage}`,
           };
       }
     } catch (err) {
