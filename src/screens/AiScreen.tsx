@@ -38,6 +38,16 @@ import { formatTimestamp } from '../core/format';
 import { SafeMarkdownView } from '../components/SafeMarkdownView';
 import { SegmentedControl } from '../ui/primitives';
 import { MultiAgentControlRoom } from '../components/ai/MultiAgentControlRoom';
+import { MessageActionSheet, MessageEditDialog } from '../components/ai/MessageActionSheet';
+import {
+  LONG_PRESS_DELAY_MS,
+  applyMessageEdit,
+  copyTextSafely,
+  getMessageClipboardText,
+  hasLongPressMoved,
+  isInteractiveTarget,
+  safeJsonStringify,
+} from '../features/ai/messageActions';
 import {
   REA_AI_MODEL,
   REA_AI_THINKING_LEVELS,
@@ -144,13 +154,14 @@ function ToolCallCard({
     );
 
   const argPreview = useMemo(() => {
-    const keys = Object.keys(trace.arguments ?? {});
+    const args = trace.arguments && typeof trace.arguments === 'object' ? trace.arguments : {};
+    const keys = Object.keys(args);
     if (keys.length === 0) return '';
     return keys
       .slice(0, 3)
       .map((k) => {
-        const v = trace.arguments[k];
-        const s = typeof v === 'string' ? v : JSON.stringify(v);
+        const v = args[k];
+        const s = typeof v === 'string' ? v : safeJsonStringify(v);
         return `${k}=${s.length > 26 ? `${s.slice(0, 26)}…` : s}`;
       })
       .join(', ');
@@ -221,7 +232,7 @@ function ToolCallCard({
               Arguments
             </div>
             <pre className="p-2 rounded-lg bg-canvas font-mono-code text-[10px] overflow-x-auto m-0 text-ink-primary">
-              {JSON.stringify(trace.arguments, null, 2)}
+              {safeJsonStringify(trace.arguments ?? {}, 2, 12_000)}
             </pre>
           </div>
           {trace.result !== undefined && (
@@ -230,7 +241,7 @@ function ToolCallCard({
                 Result
               </div>
               <pre className="p-2 rounded-lg bg-canvas font-mono-code text-[10px] max-h-56 overflow-auto m-0 text-ink-primary">
-                {JSON.stringify(trace.result, null, 2)}
+                {safeJsonStringify(trace.result, 2, 20_000)}
               </pre>
             </div>
           )}
@@ -238,6 +249,33 @@ function ToolCallCard({
       )}
     </div>
   );
+}
+
+class AiMessageErrorBoundary extends React.Component<
+  { fallbackText?: string; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="w-full rounded-xl border border-error/45 bg-error-container/50 px-3 py-2 text-xs text-ink-primary">
+          <div className="font-semibold text-error">Unable to render this message card.</div>
+          {this.props.fallbackText && (
+            <div className="mt-1 whitespace-pre-wrap break-words text-ink-secondary">
+              {this.props.fallbackText.slice(0, 1200)}
+            </div>
+          )}
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 function teamToneClass(tone: StatusTone): string {
@@ -327,6 +365,13 @@ export function AiScreen({
   const [pendingApproval, setPendingApproval] = useState<PendingEditApproval | null>(null);
   const [attachedFile, setAttachedFile] = useState<{ label: string; content: string } | null>(null);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [actionMenuMessage, setActionMenuMessage] = useState<AiChatMessage | null>(null);
+  const [editingMessage, setEditingMessage] = useState<AiChatMessage | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const loadedInitialSessionIdRef = useRef<string | null>(initialSessionId ?? null);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   const [revealState, setRevealState] = useState<{
     messageId: string;
     tokens: string[];
@@ -536,6 +581,10 @@ export function AiScreen({
       window.cancelAnimationFrame(scrollRafRef.current);
       scrollRafRef.current = null;
     }
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
     clearRevealTimer();
   }, []);
   const buildSessionSaveKey = (
@@ -544,7 +593,7 @@ export function AiScreen({
     project: { id: string | null; name: string | null },
     msgs: AiChatMessage[],
   ) =>
-    `${id}|${level}|${project.id ?? ''}|${project.name ?? ''}|${msgs.length}|${msgs.map((m) => `${m.id}:${m.text.length}:${m.errorBanner?.length ?? 0}:${m.canContinue ? 1 : 0}:${m.remainingChunks?.length ?? 0}:${m.toolCalls?.length ?? 0}:${m.toolCalls?.map((t) => t.status).join(',') ?? ''}`).join(';')}`;
+    `${id}|${level}|${project.id ?? ''}|${project.name ?? ''}|${msgs.length}|${msgs.map((m) => `${m.id}:${(typeof m.text === 'string' ? m.text : '').length}:${m.errorBanner?.length ?? 0}:${m.canContinue ? 1 : 0}:${m.remainingChunks?.length ?? 0}:${m.toolCalls?.length ?? 0}:${Array.isArray(m.toolCalls) ? m.toolCalls.map((t) => t.status).join(',') : ''}`).join(';')}`;
   const lastSavedKeyRef = useRef<string>(
     initialSession
       ? buildSessionSaveKey(
@@ -654,9 +703,14 @@ export function AiScreen({
     return () => window.clearInterval(timer);
   }, [messages, autoResume]);
 
-  // If navigated directly to a specific saved session (e.g. from HistoryScreen), load it cleanly
+  // Only reload when initialSessionId actually changes so mid-reply project updates never abort the active turn
   useEffect(() => {
-    if (!initialSessionId) return;
+    if (!initialSessionId) {
+      loadedInitialSessionIdRef.current = null;
+      return;
+    }
+    if (loadedInitialSessionIdRef.current === initialSessionId) return;
+    loadedInitialSessionIdRef.current = initialSessionId;
     const all = loadAiChatSessions();
     setSessions(all);
     const target = all.find((s) => s.id === initialSessionId);
@@ -687,10 +741,10 @@ export function AiScreen({
     setThinkingLevel(target.thinkingLevel);
     priorStepsRef.current = target.priorSteps ?? [];
     setActiveAiSessionId(target.id);
-    if (target.projectId && projects.some((p) => p.id === target.projectId)) {
+    if (target.projectId && projectsRef.current.some((p) => p.id === target.projectId)) {
       selectProject(target.projectId);
     }
-  }, [initialSessionId, projects, selectProject]);
+  }, [initialSessionId, selectProject]);
 
   const refreshAiHealth = async () => {
     setCheckingHealth(true);
@@ -784,11 +838,15 @@ export function AiScreen({
       createdAtEpochMs: activeSessionCreatedAt,
       updatedAtEpochMs: Date.now(),
     };
-    const updated = upsertAiChatSession(savedSession);
-    setSessions(updated);
-    setActiveAiSessionId(activeSessionId);
+    try {
+      const updated = upsertAiChatSession(savedSession);
+      setSessions(updated);
+      setActiveAiSessionId(activeSessionId);
+    } catch {
+      // Never crash the AI screen if localStorage is temporarily full or blocked
+    }
     const cloudPushTimer = window.setTimeout(() => {
-      void pushChatSessionToCloud(savedSession);
+      void pushChatSessionToCloud(savedSession).catch(() => undefined);
     }, 1500);
     return () => {
       window.clearTimeout(cloudPushTimer);
@@ -1015,6 +1073,116 @@ export function AiScreen({
     setTimeout(() => {
       void sendMessage(prompt);
     }, 30);
+  };
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  };
+
+  const openMessageActionMenu = (msg: AiChatMessage) => {
+    try {
+      navigator.vibrate?.(12);
+    } catch {
+      // Vibration is optional and unsupported in some WebViews
+    }
+    setActionMenuMessage(msg);
+  };
+
+  const createMessagePressHandlers = (msg: AiChatMessage) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (isInteractiveTarget(e.target)) return;
+      cancelLongPress();
+      longPressStartRef.current = { x: e.clientX, y: e.clientY };
+      longPressTimerRef.current = window.setTimeout(() => {
+        longPressTimerRef.current = null;
+        longPressStartRef.current = null;
+        openMessageActionMenu(msg);
+      }, LONG_PRESS_DELAY_MS);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      const start = longPressStartRef.current;
+      if (!start) return;
+      if (hasLongPressMoved(start.x, start.y, e.clientX, e.clientY)) {
+        cancelLongPress();
+      }
+    },
+    onPointerUp: () => cancelLongPress(),
+    onPointerCancel: () => cancelLongPress(),
+    onPointerLeave: () => cancelLongPress(),
+    onContextMenu: (e: React.MouseEvent<HTMLElement>) => {
+      if (isInteractiveTarget(e.target)) return;
+      const selected = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+      if (selected && selected.trim().length > 0) return;
+      e.preventDefault();
+      cancelLongPress();
+      openMessageActionMenu(msg);
+    },
+  });
+
+  const handleCopyMessageFromMenu = (msg: AiChatMessage) => {
+    const text = getMessageClipboardText(msg);
+    if (!text) return;
+    void copyTextSafely(text).then((ok) => {
+      if (ok) {
+        setCopiedMessageId(msg.id);
+        showSnackbar('Message copied.');
+        window.setTimeout(() => {
+          setCopiedMessageId((prev) => (prev === msg.id ? null : prev));
+        }, 1600);
+      } else {
+        showSnackbar('Could not copy message on this device.');
+      }
+    });
+  };
+
+  const handleSaveEditedMessage = async (
+    target: AiChatMessage,
+    newText: string,
+    resend: boolean,
+  ) => {
+    setEditingMessage(null);
+    const updated = applyMessageEdit({
+      messages,
+      priorSteps: priorStepsRef.current,
+      messageId: target.id,
+      newText,
+      resend,
+    });
+    if (!updated.ok || !updated.editedMessage) return;
+
+    cancelAutoResume();
+    priorStepsRef.current = updated.priorSteps;
+
+    if (updated.shouldResend) {
+      const assistantId = `a_${Date.now() + 1}`;
+      const placeholder: AiChatMessage = {
+        id: assistantId,
+        role: 'assistant',
+        text: '',
+        thoughts: [],
+        toolCalls: [],
+        timestampEpochMs: Date.now(),
+      };
+      scrollReasonRef.current = 'user_sent';
+      shouldFollowRef.current = true;
+      setShowJumpToLatest(false);
+      setMessages([...updated.messages, placeholder]);
+      await executeAgentBatch({
+        assistantId,
+        promptText: updated.editedMessage.text,
+        resumeMode: false,
+      });
+      return;
+    }
+
+    revealedIdsRef.current.add(updated.editedMessage.id);
+    setMessages(updated.messages);
+    showSnackbar('Message updated.');
   };
 
   const handleStop = () => {
@@ -1383,7 +1551,7 @@ export function AiScreen({
     if (pendingApproval.toolName === 'write_working_copy_file') {
       return String(args.newContent ?? '').slice(0, 1200);
     }
-    return JSON.stringify(args, null, 2);
+    return safeJsonStringify(args, 2, 12_000);
   }, [pendingApproval]);
 
   return (
@@ -1804,12 +1972,19 @@ export function AiScreen({
             const isCopied = copiedMessageId === msg.id;
 
             return (
-              <div
+              <AiMessageErrorBoundary
                 key={msg.id}
+                fallbackText={typeof msg.text === 'string' ? msg.text : msg.errorBanner}
+              >
+              <div
                 className={`rea-bubble-enter flex flex-col gap-2 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
               >
                 {msg.role === 'user' ? (
-                  <div className="rea-surface-card max-w-[88%] sm:max-w-[78%] rounded-2xl rounded-br-sm bg-primary-container text-on-primary-container px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words">
+                  <div
+                    {...createMessagePressHandlers(msg)}
+                    title="Long-press to copy or edit"
+                    className="rea-surface-card max-w-[88%] sm:max-w-[78%] rounded-2xl rounded-br-sm bg-primary-container text-on-primary-container px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words select-text"
+                  >
                     {msg.attachedLabel && (
                       <div className="mb-1.5 inline-flex items-center gap-1 rounded-md bg-surface/60 px-2 py-0.5 font-mono-code text-[10px]">
                         <Paperclip className="h-3 w-3" /> {msg.attachedLabel}
@@ -1818,7 +1993,10 @@ export function AiScreen({
                     <div>{msg.text}</div>
                   </div>
                 ) : msg.role === 'error' ? (
-                  <div className="w-full rounded-2xl border border-error/50 bg-error-container px-3.5 py-2.5 text-xs text-on-error-container flex items-start gap-2">
+                  <div
+                    {...createMessagePressHandlers(msg)}
+                    className="w-full rounded-2xl border border-error/50 bg-error-container px-3.5 py-2.5 text-xs text-on-error-container flex items-start gap-2 select-text"
+                  >
                     <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
                     <span className="break-words">{msg.text}</span>
                   </div>
@@ -1826,9 +2004,9 @@ export function AiScreen({
                   <div className="w-full flex flex-col gap-2">
                     {msg.toolCalls && msg.toolCalls.length > 0 && (
                       <div className="flex flex-col gap-1.5">
-                        {msg.toolCalls.map((trace) => (
+                        {msg.toolCalls.map((trace, tIdx) => (
                           <ToolCallCard
-                            key={trace.id}
+                            key={`${trace.id}-${tIdx}`}
                             trace={trace}
                             onOpenEditor={(projectId, artifactId) =>
                               navigate({ name: 'editor', projectId, initialArtifactId: artifactId })
@@ -1856,7 +2034,9 @@ export function AiScreen({
 
                     {visibleText ? (
                       <div
-                        className={`rea-surface-card rounded-2xl rounded-tl-sm border px-4 py-3 ${
+                        {...createMessagePressHandlers(msg)}
+                        title="Long-press to copy or edit"
+                        className={`rea-surface-card rounded-2xl rounded-tl-sm border px-4 py-3 select-text ${
                           msg.canContinue
                             ? 'border-caution/60 bg-caution-container/25'
                             : 'border-outline-variant bg-surface-low'
@@ -2014,6 +2194,7 @@ export function AiScreen({
                 </div>
               )}
             </div>
+              </AiMessageErrorBoundary>
             );
           })
         )}
@@ -2576,6 +2757,22 @@ export function AiScreen({
         );
         return typeof document !== 'undefined' ? createPortal(drawer, document.body) : drawer;
       })()}
+
+      <MessageActionSheet
+        message={actionMenuMessage}
+        isRunning={isRunning}
+        onClose={() => setActionMenuMessage(null)}
+        onCopy={handleCopyMessageFromMenu}
+        onStartEdit={(msg) => setEditingMessage(msg)}
+      />
+
+      <MessageEditDialog
+        message={editingMessage}
+        onCancel={() => setEditingMessage(null)}
+        onSave={(msg, newText, resend) => {
+          void handleSaveEditedMessage(msg, newText, resend);
+        }}
+      />
     </div>
   );
 }

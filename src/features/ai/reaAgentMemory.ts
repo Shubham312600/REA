@@ -68,7 +68,7 @@ function summarizeToolResultString(rawResult: unknown, maxChars: number): string
       ? rawResult
       : (() => {
           try {
-            return JSON.stringify(rawResult);
+            return JSON.stringify(rawResult) ?? '';
           } catch {
             return String(rawResult ?? '');
           }
@@ -178,7 +178,7 @@ function formatCompactResultRecap(result: unknown): string {
       ? result
       : (() => {
           try {
-            return JSON.stringify(result);
+            return JSON.stringify(result) ?? '';
           } catch {
             return String(result ?? '');
           }
@@ -415,7 +415,7 @@ export function sanitizeReplayStepsForThoughtSignatures(steps: unknown[]): unkno
 
 function estimateJsonSize(value: unknown): number {
   try {
-    return JSON.stringify(value).length;
+    return (JSON.stringify(value) ?? '').length;
   } catch {
     return 0;
   }

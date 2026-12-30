@@ -57,7 +57,12 @@ export function deriveSessionTitle(firstPrompt: string): string {
 
 const SIGNATURE_FIELD_KEYS = new Set(['signature', 'thought_signature', 'thoughtSignature']);
 
-function sanitizeStepValue(value: unknown, depth = 0, keyName?: string): unknown {
+function sanitizeStepValue(
+  value: unknown,
+  depth = 0,
+  keyName?: string,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
   if (depth > 6) return '[nested]';
   if (typeof value === 'string') {
     // Cryptographic thought signatures must stay byte-for-byte intact for Gemini replay.
@@ -67,13 +72,19 @@ function sanitizeStepValue(value: unknown, depth = 0, keyName?: string): unknown
     const safe = redactPotentialSecrets(value);
     return safe.length > 6000 ? `${safe.slice(0, 6000)}… [truncated]` : safe;
   }
+  if (typeof value === 'bigint') return value.toString();
   if (Array.isArray(value)) {
-    return value.slice(0, 40).map((item) => sanitizeStepValue(item, depth + 1));
+    if (seen.has(value)) return '[circular]';
+    seen.add(value);
+    return value.slice(0, 40).map((item) => sanitizeStepValue(item, depth + 1, undefined, seen));
   }
   if (value && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    if (seen.has(obj)) return '[circular]';
+    seen.add(obj);
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 40)) {
-      out[k] = sanitizeStepValue(v, depth + 1, k);
+    for (const [k, v] of Object.entries(obj).slice(0, 40)) {
+      out[k] = sanitizeStepValue(v, depth + 1, k, seen);
     }
     return out;
   }
@@ -103,18 +114,29 @@ function trimPriorSteps(steps: unknown[]): unknown[] {
 }
 
 export function compactSessionForStorage(session: AiChatSession): AiChatSession {
-  const safeMessages = session.messages.slice(-MAX_MESSAGES_PER_SESSION).map((m) => ({
+  const rawMessages = Array.isArray(session.messages) ? session.messages : [];
+  const safeMessages = rawMessages.slice(-MAX_MESSAGES_PER_SESSION).map((m) => ({
     ...m,
-    text: redactPotentialSecrets(m.text),
-    errorBanner: m.errorBanner ? redactPotentialSecrets(m.errorBanner) : undefined,
-    thoughts: m.thoughts?.map((t) => redactPotentialSecrets(t)),
-    remainingChunks: m.remainingChunks?.map((c) => redactPotentialSecrets(c)),
-    toolCalls: m.toolCalls?.map((t) => ({
-      ...t,
-      summary: t.summary ? redactPotentialSecrets(t.summary) : undefined,
-      // Drop raw tool JSON payloads so localStorage stays fast and compact
-      result: undefined,
-    })),
+    text: redactPotentialSecrets(typeof m.text === 'string' ? m.text : String(m.text ?? '')),
+    errorBanner: m.errorBanner ? redactPotentialSecrets(String(m.errorBanner)) : undefined,
+    thoughts: Array.isArray(m.thoughts)
+      ? m.thoughts.map((t) => redactPotentialSecrets(typeof t === 'string' ? t : String(t ?? '')))
+      : undefined,
+    remainingChunks: Array.isArray(m.remainingChunks)
+      ? m.remainingChunks.map((c) => redactPotentialSecrets(typeof c === 'string' ? c : String(c ?? '')))
+      : undefined,
+    toolCalls: Array.isArray(m.toolCalls)
+      ? m.toolCalls.map((t) => ({
+          ...t,
+          arguments:
+            t.arguments && typeof t.arguments === 'object' && !Array.isArray(t.arguments)
+              ? t.arguments
+              : {},
+          summary: t.summary ? redactPotentialSecrets(String(t.summary)) : undefined,
+          // Drop raw tool JSON payloads so localStorage stays fast and compact
+          result: undefined,
+        }))
+      : undefined,
   }));
 
   return {

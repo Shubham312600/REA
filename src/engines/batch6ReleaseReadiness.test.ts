@@ -28,7 +28,7 @@ describe('Batch 6: Performance, Accessibility, Documentation & v1.30.0 Release R
 
     assert.equal(pkg.version, '2.1.1');
     assert.equal(APP_BUILD_INFO.versionName, pkg.version);
-    assert.equal(APP_BUILD_INFO.versionCode, 228);
+    assert.equal(APP_BUILD_INFO.versionCode, 229);
     assert.equal(TESTING_LAB_VERSION, pkg.version);
 
     assert.match(releaseNotes, /# REA v2.1.1/);

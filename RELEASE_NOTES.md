@@ -1,3 +1,16 @@
+# REA v2.1.2 (`versionCode: 229`, tag `v2.1.2`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Fix — Prevent AI Chat Mid-Reply Aborts & Crashes:**
+  - Fixed `AiScreen`'s `initialSessionId` effect so mid-reply `projects` updates no longer abort the active AI turn and reset the thread right after tool calls complete.
+  - Hardened `safeJsonStringify` across `AiScreen` (`ToolCallCard`, edit previews), `reaAgentClient`, `reaAgentMemory`, `aiChatHistoryStore`, and `redactPotentialSecrets` so `undefined`, circular objects, `BigInt`, or oversized tool payloads never throw or OOM mobile WebViews.
+  - Filtered non-object upstream steps in `/api/ai/step` and `/api/ai/step/stream`, wrapped `onProgress` callbacks inside `runReaAgentTurn`, wrapped `upsertAiChatSession` in `try/catch`, and added per-message `AiMessageErrorBoundary` isolation.
+- **Feature — Long-Press Copy & Edit Message Actions in AI Chat:**
+  - Added touch long-press (`480ms`, move-cancelled for smooth scrolling) and desktop right-click context menu via `MessageActionSheet` (`Copy message` with clipboard + WebView fallback, and `Edit message`).
+  - Added `MessageEditDialog` supporting in-place edits for both user and AI replies, plus **Save & Resend** on user prompts (truncating subsequent turns and slicing `priorSteps` cleanly to regenerate the reply).
+  - Bumped version from `2.1.1` (`versionCode: 228`) to **`2.1.2` (`versionCode: 229`)** across all 29 parity files.
+- **Git Note:** No `.git` directory exists inside the build container; commit, push, and tag `v2.1.2` from your workstation or GitHub integration.
+
 # REA v2.1.1 (`versionCode: 228`, tag `v2.1.1`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*

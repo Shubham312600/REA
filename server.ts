@@ -680,7 +680,9 @@ async function startServer() {
         store: false,
       });
 
-      const steps = Array.isArray(interaction.steps) ? interaction.steps : [];
+      const steps = Array.isArray(interaction.steps)
+        ? interaction.steps.filter((s) => Boolean(s && typeof s === 'object'))
+        : [];
       const outputText = extractCombinedOutputText(steps, interaction.output_text);
 
       res.json({
@@ -804,7 +806,9 @@ async function startServer() {
         store: false,
       });
 
-      const steps = Array.isArray(interaction.steps) ? interaction.steps : [];
+      const steps = Array.isArray(interaction.steps)
+        ? interaction.steps.filter((s) => Boolean(s && typeof s === 'object'))
+        : [];
       const outputText = extractCombinedOutputText(steps, interaction.output_text);
 
       writeEvent('meta', {

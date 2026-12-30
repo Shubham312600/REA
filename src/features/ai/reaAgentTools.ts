@@ -854,7 +854,9 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
 ];
 
 export function redactPotentialSecrets(text: string): string {
-  return text
+  const safe = typeof text === 'string' ? text : String(text ?? '');
+  if (!safe) return '';
+  return safe
     .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_API_KEY]')
     .replace(/\b(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9\-_]{15,}|ATBB[A-Za-z0-9\-_]{15,})\b/g, '[REDACTED_TOKEN]')
     .replace(/Bearer\s+[A-Za-z0-9._\-]{12,}/gi, 'Bearer [REDACTED]')

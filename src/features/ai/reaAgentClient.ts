@@ -15,6 +15,7 @@ import {
   compactStepsForRateLimit,
   sanitizeReplayStepsForThoughtSignatures,
 } from './reaAgentMemory';
+import { safeJsonStringify } from './messageActions';
 
 export class AiApiError extends Error {
   status: number;
@@ -371,7 +372,7 @@ export async function checkReaAiHealth(
 export function extractThoughtTexts(steps: RawInteractionStep[]): string[] {
   const thoughts: string[] = [];
   for (const step of steps) {
-    if (step.type === 'thought' && Array.isArray(step.summary)) {
+    if (step && typeof step === 'object' && step.type === 'thought' && Array.isArray(step.summary)) {
       const text = step.summary
         .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
         .map((part) => part.text ?? '')
@@ -612,7 +613,21 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
       };
     }
 
-    const stepList = Array.isArray(response.steps) ? response.steps : [];
+    const emitProgress = (text?: string) => {
+      try {
+        params.onProgress({
+          thoughts: [...allThoughts],
+          toolCalls: allToolCalls.map((tc) => ({ ...tc })),
+          ...(text !== undefined ? { text } : {}),
+        });
+      } catch {
+        // Never allow a UI progress callback failure to abort an active agent turn
+      }
+    };
+
+    const stepList = Array.isArray(response.steps)
+      ? response.steps.filter((s): s is RawInteractionStep => Boolean(s && typeof s === 'object'))
+      : [];
     workingSteps.push(...stepList);
 
     const newThoughts = extractThoughtTexts(stepList);
@@ -626,9 +641,12 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
     );
 
     if (functionCalls.length === 0) {
-      finalText = response.output_text?.trim() || finalText;
+      finalText =
+        typeof response.output_text === 'string' && response.output_text.trim().length > 0
+          ? response.output_text.trim()
+          : finalText;
       completedNormally = true;
-      params.onProgress({ thoughts: [...allThoughts], toolCalls: [...allToolCalls], text: finalText });
+      emitProgress(finalText);
       break;
     }
 
@@ -645,7 +663,10 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
         };
       }
 
-      const callArgs = (call.arguments && typeof call.arguments === 'object') ? call.arguments : {};
+      const callArgs =
+        call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments)
+          ? call.arguments
+          : {};
       const trace: AiToolCallTrace = {
         id: call.id,
         name: call.name,
@@ -653,11 +674,11 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
         status: 'running',
       };
       allToolCalls.push(trace);
-      params.onProgress({ thoughts: [...allThoughts], toolCalls: [...allToolCalls] });
+      emitProgress();
 
       if (params.requireEditApproval && isEditToolName(call.name)) {
         trace.status = 'pending_approval';
-        params.onProgress({ thoughts: [...allThoughts], toolCalls: [...allToolCalls] });
+        emitProgress();
         const approved = await new Promise<boolean>((resolve) => {
           const onAbort = () => resolve(false);
           params.signal.addEventListener('abort', onAbort, { once: true });
@@ -675,7 +696,7 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
         if (!approved) {
           trace.status = 'denied';
           trace.summary = params.signal.aborted ? 'Cancelled by user.' : 'Edit skipped by user.';
-          params.onProgress({ thoughts: [...allThoughts], toolCalls: [...allToolCalls] });
+          emitProgress();
           if (params.signal.aborted) {
             return {
               finalText: finalText || 'Stopped by user. Pending working-copy edit was not applied.',
@@ -690,12 +711,12 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
             type: 'function_result',
             call_id: call.id,
             name: call.name,
-            result: JSON.stringify({ ok: false, deniedByUser: true, message: 'User declined this working-copy edit.' }),
+            result: safeJsonStringify({ ok: false, deniedByUser: true, message: 'User declined this working-copy edit.' }),
           });
           continue;
         }
         trace.status = 'running';
-        params.onProgress({ thoughts: [...allThoughts], toolCalls: [...allToolCalls] });
+        emitProgress();
       }
 
       const started = performance.now();
@@ -706,7 +727,7 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
           signal: params.signal,
           onToolProgress: (statusText) => {
             trace.summary = statusText;
-            params.onProgress({ thoughts: [...allThoughts], toolCalls: [...allToolCalls] });
+            emitProgress();
           },
         },
         call.name,
@@ -720,13 +741,17 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
       trace.summary = execResult.summary;
       trace.result = execResult.data;
       trace.mutated = execResult.mutated;
-      params.onProgress({ thoughts: [...allThoughts], toolCalls: [...allToolCalls] });
+      emitProgress();
 
       resultSteps.push({
         type: 'function_result',
         call_id: call.id,
         name: call.name,
-        result: JSON.stringify({ ok: execResult.ok, summary: execResult.summary, data: execResult.data }),
+        result: safeJsonStringify(
+          { ok: execResult.ok, summary: execResult.summary, data: execResult.data },
+          undefined,
+          60_000,
+        ),
       });
     }
 
