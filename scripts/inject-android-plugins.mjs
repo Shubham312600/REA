@@ -321,7 +321,25 @@ dependencies {
     !updated.includes(APK_BUILD_PACKAGING_MARKER) &&
     !updated.includes('META-INF/INDEX.LIST')
   ) {
-    const packagingBlock = `
+    const innerPackagingBlock = `    ${APK_BUILD_PACKAGING_MARKER}
+    packaging {
+        resources {
+            excludes += [
+                'META-INF/INDEX.LIST',
+                'META-INF/DEPENDENCIES',
+                'META-INF/LICENSE',
+                'META-INF/LICENSE.txt',
+                'META-INF/NOTICE',
+                'META-INF/NOTICE.txt',
+                'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
+            ]
+        }
+    }`;
+    const androidBlockPattern = /(\bandroid\s*\{)/;
+    if (androidBlockPattern.test(updated)) {
+      updated = updated.replace(androidBlockPattern, `$1\n${innerPackagingBlock}`);
+    } else {
+      const packagingBlock = `
 ${APK_BUILD_PACKAGING_MARKER}
 android {
     packaging {
@@ -339,7 +357,8 @@ android {
     }
 }
 `;
-    updated = `${updated.trimEnd()}\n${packagingBlock}`;
+      updated = `${updated.trimEnd()}\n${packagingBlock}`;
+    }
   }
 
   return updated;

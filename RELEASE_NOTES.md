@@ -1,3 +1,14 @@
+# REA v2.0.117 (`versionCode: 219`, tag `v2.0.117`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Gradle/Kotlin compilation verifies `apksig:8.7.3` + `com.android.tools.smali:3.0.10`, optional Docker host worker deployment, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Fix — Batch 7 CI Test Suite & Single `android {}` Block in `inject-android-plugins.mjs`:**
+  - Updated `scripts/inject-android-plugins.mjs` (`patchAppApkBuildDependencies`) to insert `packaging { resources { excludes += [...] } }` **inside** the existing `android { }` block instead of appending a duplicate `android { }` block (fixes `batch7NativeFoundation.test.ts` and keeps `app/build.gradle` clean under AGP 9+).
+  - Updated stale `ReaCapabilitiesPlugin.kt` `pluginVersion` assertions (`1.2.0` → `1.3.0`) and computed `localCompilerReady` checks in `src/engines/apkBuildBatch1Foundation.test.ts` and `src/features/localExecution/tests/targetAppBinding.test.ts`.
+  - Updated `src/engines/apkBuildBatch4DexAndSmali.test.ts` to use a real temporary workspace directory for symlink-safe path containment (`resolveSafeContainedPath`) and assert the 16 KiB `zipalign` + independent verify invocation pair (`-f -P 16 4` and `-c`).
+  - Verified full `npm run test` suite (841/841 tests), `compile_applet`, `lint_applet`, and `verify-release-policy.mjs --scan-secrets --tag v2.0.117`.
+  - Bumped app version from `2.0.116` (`versionCode: 218`) to **`2.0.117` (`versionCode: 219`)** across all parity files and synced `package-lock.json` (`2.0.117`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.117` from your workstation or GitHub integration.
+
 # REA v2.0.116 (`versionCode: 218`, tag `v2.0.116`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until external Batches 7–9 complete: remote CI Gradle/Kotlin compilation verifying `apksig:8.7.3` + `com.android.tools.smali:3.0.10`, ABI-matched `libaapt2.so` or optional Docker host worker deployment, external security/dependency audits, and physical Android 12–16 device acceptance tests; note that Shizuku `13.1.5` Maven resolution passed in CI on `v2.0.108`).*

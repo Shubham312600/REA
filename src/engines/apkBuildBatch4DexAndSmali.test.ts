@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   DEX_ENDIAN_CONSTANT,
   DEX_HEADER_MIN_BYTES,
@@ -217,64 +219,71 @@ describe('APK Build Batch 4: Smali Assembler Adapter', () => {
 
 describe('APK Build Batch 4: Host Stage Executor', () => {
   it('fails closed when toolchain is missing, blocks traversal, and runs allowlisted execFile args only', async () => {
-    const unconfiguredExec = createHostStageExecutor({
-      workspaceRoot: '/tmp/rea_test_ws',
-      probeToolchain: async () => makeMockProbe(false),
-    });
-    const unconfRes = await unconfiguredExec({
-      stage: 'ZIPALIGN',
-      projectId: 'proj_1',
-      sourceApkSha256: 'a'.repeat(64),
-      payload: { inputApkRelativePath: 'a.apk', outputApkRelativePath: 'b.apk' },
-    });
-    assert.equal(unconfRes.ok, false);
-    if (!unconfRes.ok) assert.equal(unconfRes.code, 'TOOLCHAIN_NOT_DEPLOYED');
+    const tempWorkspace = mkdtempSync(path.join(os.tmpdir(), 'rea-batch4-stage-'));
+    try {
+      const unconfiguredExec = createHostStageExecutor({
+        workspaceRoot: tempWorkspace,
+        probeToolchain: async () => makeMockProbe(false),
+      });
+      const unconfRes = await unconfiguredExec({
+        stage: 'ZIPALIGN',
+        projectId: 'proj_1',
+        sourceApkSha256: 'a'.repeat(64),
+        payload: { inputApkRelativePath: 'a.apk', outputApkRelativePath: 'b.apk' },
+      });
+      assert.equal(unconfRes.ok, false);
+      if (!unconfRes.ok) assert.equal(unconfRes.code, 'TOOLCHAIN_NOT_DEPLOYED');
 
-    const calls: Array<{ binary: string; args: string[] }> = [];
-    const configuredExec = createHostStageExecutor({
-      workspaceRoot: '/tmp/rea_test_ws',
-      probeToolchain: async () => makeMockProbe(true),
-      execTool: async (binary, args) => {
-        calls.push({ binary, args });
-        return { stdout: 'token=supersecret123 ok', stderr: '' };
-      },
-    });
+      const calls: Array<{ binary: string; args: string[] }> = [];
+      const configuredExec = createHostStageExecutor({
+        workspaceRoot: tempWorkspace,
+        probeToolchain: async () => makeMockProbe(true),
+        execTool: async (binary, args) => {
+          calls.push({ binary, args });
+          return { stdout: 'token=supersecret123 ok', stderr: '' };
+        },
+      });
 
-    const badStage = await configuredExec({
-      stage: 'DROP_TABLE',
-      projectId: 'proj_1',
-      sourceApkSha256: 'a'.repeat(64),
-      payload: {},
-    });
-    assert.equal(badStage.ok, false);
+      const badStage = await configuredExec({
+        stage: 'DROP_TABLE',
+        projectId: 'proj_1',
+        sourceApkSha256: 'a'.repeat(64),
+        payload: {},
+      });
+      assert.equal(badStage.ok, false);
 
-    const traversal = await configuredExec({
-      stage: 'ZIPALIGN',
-      projectId: 'proj_1',
-      sourceApkSha256: 'a'.repeat(64),
-      payload: { inputApkRelativePath: '../etc/passwd', outputApkRelativePath: 'out.apk' },
-    });
-    assert.equal(traversal.ok, false);
-    if (!traversal.ok) assert.equal(traversal.code, 'INVALID_STAGE_PATH');
+      const traversal = await configuredExec({
+        stage: 'ZIPALIGN',
+        projectId: 'proj_1',
+        sourceApkSha256: 'a'.repeat(64),
+        payload: { inputApkRelativePath: '../etc/passwd', outputApkRelativePath: 'out.apk' },
+      });
+      assert.equal(traversal.ok, false);
+      if (!traversal.ok) assert.equal(traversal.code, 'INVALID_STAGE_PATH');
 
-    const okZipalign = await configuredExec({
-      stage: 'ZIPALIGN',
-      projectId: 'proj_1',
-      sourceApkSha256: 'a'.repeat(64),
-      payload: { inputApkRelativePath: 'builds/s1/raw.apk', outputApkRelativePath: 'builds/s1/aligned.apk' },
-    });
-    assert.equal(okZipalign.ok, true);
-    if (okZipalign.ok) {
-      assert.equal(okZipalign.data.detail.includes('supersecret123'), false);
-      assert.ok(okZipalign.data.detail.includes('[REDACTED]'));
+      const okZipalign = await configuredExec({
+        stage: 'ZIPALIGN',
+        projectId: 'proj_1',
+        sourceApkSha256: 'a'.repeat(64),
+        payload: { inputApkRelativePath: 'builds/s1/raw.apk', outputApkRelativePath: 'builds/s1/aligned.apk' },
+      });
+      assert.equal(okZipalign.ok, true);
+      if (okZipalign.ok) {
+        assert.equal(okZipalign.data.detail.includes('supersecret123'), false);
+        assert.ok(okZipalign.data.detail.includes('[REDACTED]'));
+      }
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0].binary, '/opt/android/zipalign');
+      assert.deepEqual(calls[0].args.slice(0, 4), ['-f', '-P', '16', '4']);
+      assert.equal(calls[1].binary, '/opt/android/zipalign');
+      assert.equal(calls[1].args[0], '-c');
+
+      // Static check: no shell: true or execSync in executable code of stageExecutor.ts
+      const executorSrc = readFileSync('server/rebuild/stageExecutor.ts', 'utf8');
+      const codeOnly = executorSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+      assert.equal(/shell:\s*true|\bexecSync\b|\bspawnSync\b/.test(codeOnly), false);
+    } finally {
+      rmSync(tempWorkspace, { recursive: true, force: true });
     }
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].binary, '/opt/android/zipalign');
-    assert.deepEqual(calls[0].args.slice(0, 3), ['-f', '-p', '4']);
-
-    // Static check: no shell: true or execSync in executable code of stageExecutor.ts
-    const executorSrc = readFileSync('server/rebuild/stageExecutor.ts', 'utf8');
-    const codeOnly = executorSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-    assert.equal(/shell:\s*true|\bexecSync\b|\bspawnSync\b/.test(codeOnly), false);
   });
 });

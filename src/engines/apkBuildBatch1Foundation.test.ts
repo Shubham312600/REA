@@ -325,11 +325,13 @@ describe('APK Build Batch 1: ReaCapabilitiesPlugin.kt Hygiene', () => {
     const src = readFileSync('native/android/plugins/ReaCapabilitiesPlugin.kt', 'utf8');
     const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 
-    assert.match(codeOnly, /put\("pluginVersion", "1\.2\.0"\)/);
+    assert.match(codeOnly, /put\("pluginVersion", "1\.3\.0"\)/);
     assert.match(codeOnly, /@PluginMethod\s+fun getBuildToolchainProbe\(/);
     assert.match(codeOnly, /put\("getBuildToolchainProbe"\)/);
     assert.match(codeOnly, /put\("requires16KbAlignment", Build\.VERSION\.SDK_INT >= 35\)/);
-    assert.match(codeOnly, /put\("localCompilerReady", false\)/);
+    assert.match(codeOnly, /val dexAndSignReady = zipPresent && smaliPresent && baksmaliPresent && apksigPresent/);
+    assert.match(codeOnly, /val localCompilerReady = dexAndSignReady && aapt2Present/);
+    assert.match(codeOnly, /put\("localCompilerReady", localCompilerReady\)/);
     assert.match(codeOnly, /put\("rootRequired", false\)/);
     assert.match(codeOnly, /put\("evidenceType", "OBSERVED_DEVICE"\)/);
     assert.equal(/ProcessBuilder|Runtime\.getRuntime\(\)\.exec|QUERY_ALL_PACKAGES|READ_LOGS|MANAGE_EXTERNAL_STORAGE/.test(codeOnly), false);

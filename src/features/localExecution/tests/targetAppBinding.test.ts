@@ -105,7 +105,7 @@ describe('Local Execution Batch 11: Target-App Binding & Plugin Lifecycle', () =
     ), false);
 
     const capsSrc = readFileSync('native/android/plugins/ReaCapabilitiesPlugin.kt', 'utf8');
-    assert.match(capsSrc, /put\("pluginVersion", "1\.2\.0"\)/);
+    assert.match(capsSrc, /put\("pluginVersion", "1\.3\.0"\)/);
     assert.match(capsSrc, /val verifiedSelf = JSArray\(\)\.apply\s*\{\s*put\("ReaCapabilities"\)\s*\}/);
     assert.match(capsSrc, /put\("registeredPlugins", verifiedSelf\)/);
     assert.match(capsSrc, /put\("ReaShizuku"\)/);
