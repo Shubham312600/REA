@@ -1,3 +1,10 @@
+# REA v2.1.0 (`versionCode: 227`, tag `v2.1.0`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Version Bump — Promote App Version to `v2.1.0` (`versionCode: 227`):**
+  - Updated `versionName` / package version from `2.0.124` to **`2.1.0`** and incremented Android `versionCode` monotonically from `226` to **`227`** across all 29 version-parity files (`package.json`, `package-lock.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, parity tests, documentation, and `.github/workflows/android-apk.yml`).
+- **Git Note:** No `.git` directory exists inside the build container; commit, push, and tag `v2.1.0` from your workstation or GitHub integration.
+
 # REA v2.0.124 (`versionCode: 226`, tag `v2.0.124`)
 
 - **Promotion Decision:** `NO-GO` *(Batch 7 CI passed on `v2.0.117`; Batch 8 Docker worker verified live in GitHub Codespaces; overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
