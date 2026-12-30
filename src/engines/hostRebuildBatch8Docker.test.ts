@@ -33,11 +33,11 @@ describe('Batch 8 — Docker Host Rebuild Worker Recipe & Runtime Smoke', () => 
 
   it('configures GitHub Codespaces devcontainer and secret-free launcher for 200 MB APKs', () => {
     const devcontainer = JSON.parse(readFileSync('.devcontainer/devcontainer.json', 'utf8')) as {
-      features?: Record<string, unknown>;
+      image?: string;
       hostRequirements?: { cpus?: number; memory?: string; storage?: string };
       forwardPorts?: number[];
     };
-    assert.ok(devcontainer.features?.['ghcr.io/devcontainers/features/docker-in-docker:2']);
+    assert.equal(devcontainer.image, 'mcr.microsoft.com/devcontainers/universal:2');
     assert.equal(devcontainer.hostRequirements?.memory, '4gb');
     assert.ok(devcontainer.forwardPorts?.includes(4100));
 

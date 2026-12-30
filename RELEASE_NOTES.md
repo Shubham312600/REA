@@ -1,3 +1,12 @@
+# REA v2.0.121 (`versionCode: 223`, tag `v2.0.121`)
+
+- **Promotion Decision:** `NO-GO` *(Batch 7 CI passed on `v2.0.117`; overall posture stays `NO-GO` until Batch 8 Docker host worker verification and Batch 9 physical Android 12–16 device acceptance tests pass).*
+- **Fix — Faster GitHub Codespaces Startup (`universal:2` Prebuilt Image):**
+  - Switched `.devcontainer/devcontainer.json` from `base:ubuntu` + `docker-in-docker:2` feature installation to GitHub’s prebuilt `mcr.microsoft.com/devcontainers/universal:2` image (Docker & Compose are already included out of the box), eliminating slow/hanging feature downloads during Codespace creation.
+  - Updated `src/engines/hostRebuildBatch8Docker.test.ts` to assert `mcr.microsoft.com/devcontainers/universal:2`.
+  - Bumped app version from `2.0.120` (`versionCode: 222`) to **`2.0.121` (`versionCode: 223`)** across all parity files and synced `package-lock.json` (`2.0.121`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.121` from your workstation or GitHub integration.
+
 # REA v2.0.120 (`versionCode: 222`, tag `v2.0.120`)
 
 - **Promotion Decision:** `NO-GO` *(Batch 7 CI passed on `v2.0.117`; overall posture stays `NO-GO` until the Batch 8 Docker host worker is verified running in GitHub Codespaces / Linux and Batch 9 physical Android 12–16 device acceptance tests pass).*
