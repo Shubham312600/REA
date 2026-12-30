@@ -146,17 +146,17 @@ describe('Batch 4 — Web Worker extraction, Dockerfile & docs sync', () => {
     const pluginFiles = fs
       .readdirSync('native/android/plugins')
       .filter((f) => f.endsWith('.kt'));
-    assert.equal(pluginFiles.length, 8);
+    assert.equal(pluginFiles.length, 9);
 
     const caps = inspectCapabilities();
     const extraction = caps.find((c) => c.id === 'cap_extraction_engine');
     const actual = caps.find((c) => c.id === 'cap_actual_preview');
     assert.match(extraction?.platform ?? '', /Web Worker/);
     assert.equal(extraction?.readinessStatus, 'READY_TESTED');
-    assert.match(actual?.summary ?? '', /Eight reproducible Kotlin Capacitor plugins/);
+    assert.match(actual?.summary ?? '', /Nine reproducible Kotlin Capacitor plugins/);
 
     const archDoc = fs.readFileSync('docs/ARCHITECTURE.md', 'utf8');
-    assert.match(archDoc, /8 Kotlin plugins/);
+    assert.match(archDoc, /9 Kotlin plugins/);
     assert.match(archDoc, /extractionWorker\.ts/);
     assert.match(archDoc, /decompilerWorker\.ts/);
     assert.match(archDoc, /callGraphLayoutWorker\.ts/);

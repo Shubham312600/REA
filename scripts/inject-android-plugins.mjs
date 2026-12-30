@@ -36,6 +36,7 @@ export const REA_PLUGIN_CLASSES = [
   'ReaPackageInstallerPlugin',
   'ReaInstalledAppsPlugin',
   'ReaDiagnosticsPlugin',
+  'ReaApkBuilderPlugin',
 ];
 
 export const OPTIONAL_LOCAL_EXECUTION_PLUGINS = [

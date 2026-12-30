@@ -638,6 +638,158 @@ class ReaWorkspacePlugin : Plugin() {
         return total
     }
 
+    private fun writeBuildJournalEntry(
+        projectId: String,
+        operationId: String,
+        operationType: String,
+        snapshotId: String,
+        stage: String,
+        finalRel: String,
+        safeMessage: String
+    ) {
+        val journalDir = File(ensureSubdir("projects/$projectId"), "journal")
+        if (!journalDir.exists()) journalDir.mkdirs()
+        val entry = JSONObject().apply {
+            put("operationId", operationId)
+            put("operationType", operationType)
+            put("projectId", projectId)
+            put("artifactId", snapshotId)
+            put("finalRelativePath", finalRel)
+            put("lastStage", stage)
+            put("updatedAtMs", System.currentTimeMillis())
+            put("safeMessage", safeMessage)
+        }
+        writeFileAtomic(File(journalDir, "$operationId.json"), entry.toString())
+    }
+
+    /**
+     * Prepares an isolated build snapshot directory tree strictly under
+     * `projects/<projectId>/builds/<snapshotId>/` without modifying `artifacts/`.
+     */
+    @PluginMethod
+    fun prepareBuildSnapshotDir(call: PluginCall) {
+        val projectId = call.getString("projectId")?.trim() ?: ""
+        val snapshotId = call.getString("snapshotId")?.trim() ?: ""
+        if (!isSafeId(projectId) || !isSafeId(snapshotId)) {
+            call.reject("Invalid projectId or snapshotId.", "INVALID_INPUT")
+            return
+        }
+        val rootRel = "projects/$projectId/builds/$snapshotId"
+        resolveSafeChild(rootRel) ?: run {
+            call.reject("Build snapshot path escaped workspace boundary.", "INVALID_INPUT")
+            return
+        }
+
+        ioExecutor.execute {
+            try {
+                val stat = StatFs(context.filesDir.absolutePath)
+                val availableBytes = stat.availableBlocksLong * stat.blockSizeLong
+                if (availableBytes < minFreeBufferBytes) {
+                    call.reject("Insufficient internal storage for build snapshot.", "STORAGE_EXHAUSTED")
+                    return@execute
+                }
+
+                val subdirs = listOf("staging", "out", "checkpoints", "reports", "tmp")
+                for (sub in subdirs) {
+                    val dir = resolveSafeChild("$rootRel/$sub") ?: run {
+                        call.reject("Snapshot subdirectory escaped workspace boundary.", "INVALID_INPUT")
+                        return@execute
+                    }
+                    if (!dir.exists() && !dir.mkdirs()) {
+                        call.reject("Failed to create snapshot directory: $sub", "STORAGE_UNAVAILABLE")
+                        return@execute
+                    }
+                }
+
+                writeBuildJournalEntry(
+                    projectId = projectId,
+                    operationId = "snap_${snapshotId}_created",
+                    operationType = "BUILD_SNAPSHOT_CREATE",
+                    snapshotId = snapshotId,
+                    stage = "VERIFIED",
+                    finalRel = "$rootRel/staging",
+                    safeMessage = "Isolated build snapshot directory initialized."
+                )
+
+                call.resolve(
+                    JSObject().apply {
+                        put("created", true)
+                        put("projectId", projectId)
+                        put("snapshotId", snapshotId)
+                        put("rootRelativePath", rootRel)
+                        put("stagingRelativePath", "$rootRel/staging")
+                        put("outputRelativePath", "$rootRel/out")
+                        put("checkpointsRelativePath", "$rootRel/checkpoints")
+                        put("reportsRelativePath", "$rootRel/reports")
+                        put("tempRelativePath", "$rootRel/tmp")
+                        put("availableBytes", availableBytes)
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    }
+                )
+            } catch (err: Exception) {
+                call.reject("Failed to prepare build snapshot: ${err.javaClass.simpleName}", "STORAGE_UNAVAILABLE")
+            }
+        }
+    }
+
+    /**
+     * Deletes a single isolated build snapshot subtree strictly under
+     * `projects/<projectId>/builds/<snapshotId>/`. Original `artifacts/` are never touched.
+     */
+    @PluginMethod
+    fun cleanupBuildSnapshot(call: PluginCall) {
+        val projectId = call.getString("projectId")?.trim() ?: ""
+        val snapshotId = call.getString("snapshotId")?.trim() ?: ""
+        if (!isSafeId(projectId) || !isSafeId(snapshotId)) {
+            call.reject("Invalid projectId or snapshotId.", "INVALID_INPUT")
+            return
+        }
+        val buildsRel = "projects/$projectId/builds"
+        val rootRel = "$buildsRel/$snapshotId"
+        val buildsRoot = resolveSafeChild(buildsRel) ?: run {
+            call.reject("Builds directory escaped workspace boundary.", "INVALID_INPUT")
+            return
+        }
+        val snapshotRoot = resolveSafeChild(rootRel) ?: run {
+            call.reject("Build snapshot path escaped workspace boundary.", "INVALID_INPUT")
+            return
+        }
+        if (!snapshotRoot.canonicalPath.startsWith(buildsRoot.canonicalPath + File.separator)) {
+            call.reject("Refusing to delete outside isolated builds directory.", "INVALID_INPUT")
+            return
+        }
+
+        ioExecutor.execute {
+            try {
+                val existed = snapshotRoot.exists()
+                val freedBytes = if (existed) computeDirSize(snapshotRoot) else 0L
+                val deleted = if (existed) snapshotRoot.deleteRecursively() else true
+
+                writeBuildJournalEntry(
+                    projectId = projectId,
+                    operationId = "snap_${snapshotId}_cleanup",
+                    operationType = "BUILD_SNAPSHOT_CLEANUP",
+                    snapshotId = snapshotId,
+                    stage = if (deleted) "MANIFEST_COMMITTED" else "FAILED",
+                    finalRel = rootRel,
+                    safeMessage = if (deleted) "Isolated build snapshot cleaned up." else "Failed to remove snapshot directory."
+                )
+
+                call.resolve(
+                    JSObject().apply {
+                        put("deleted", deleted)
+                        put("existed", existed)
+                        put("relativePath", rootRel)
+                        put("freedBytes", freedBytes)
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    }
+                )
+            } catch (err: Exception) {
+                call.reject("Failed to clean up build snapshot: ${err.javaClass.simpleName}", "STORAGE_UNAVAILABLE")
+            }
+        }
+    }
+
     @PluginMethod
     fun checkHealth(call: PluginCall) {
         try {
@@ -653,6 +805,8 @@ class ReaWorkspacePlugin : Plugin() {
                 put("deleteProjectScoped")
                 put("sha256WorkspaceFile")
                 put("exportWorkspaceFile")
+                put("prepareBuildSnapshotDir")
+                put("cleanupBuildSnapshot")
                 put("checkHealth")
             }
             call.resolve(

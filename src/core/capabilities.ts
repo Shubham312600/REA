@@ -156,7 +156,7 @@ export function inspectCapabilities(): CapabilityItem[] {
       id: 'cap_actual_preview',
       title: 'Actual App Preview Engine',
       summary:
-        'Pre-launch signing/ABI/SDK compatibility checks and user-attached screenshots are active. Eight reproducible Kotlin Capacitor plugins (including PackageInstaller sessions and Shizuku support) live in native/android/plugins/ for CI Android APK builds; native install remains unavailable inside a web browser sandbox.',
+        'Pre-launch signing/ABI/SDK compatibility checks and user-attached screenshots are active. Nine reproducible Kotlin Capacitor plugins (including PackageInstaller sessions, Shizuku, and on-device zipalign builder) live in native/android/plugins/ for CI Android APK builds; native install remains unavailable inside a web browser sandbox.',
       category: 'RUNTIME_ISOLATION',
       status: 'UNAVAILABLE',
       readinessStatus: 'BLOCKED_BY_PLATFORM',

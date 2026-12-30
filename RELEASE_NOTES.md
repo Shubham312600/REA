@@ -1,3 +1,14 @@
+# REA v2.0.105 (`versionCode: 207`, tag `v2.0.105`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Feature — Autonomous APK Build Pipeline (Batches 1–15), Build Studio UI, Verified Install Harness & War Room Bridge:**
+  - Completed the full 18-module build subsystem under `src/features/build/`: APK digital twin, inventory, build contracts, manifest store, toolchain capability honesty matrix (no desktop binary execution claims on Android), Smali/AAPT2 adapter contracts, zip alignment, non-recoverable-key signing service, APK packager, binary XML & DEX verifiers, independent APK verifier, incremental build cache, snapshots, crash-recovery scheduler, Build Studio controller, and verified runtime test plan.
+  - Added native Android `ReaApkBuilderPlugin.kt` (9 staged Kotlin Capacitor plugins total) and extended `ReaPackageInstallerPlugin.kt` with read-only `prepareVerifiedBuildInstall` preflight (rejecting unverified builds, validating paths/SHA-256, checking split coherence, downgrade, and signer mismatches; `autoInstalled: false`, `requiresUserConfirmation: true`).
+  - Added Build Studio UI (`src/components/build/BuildStudioPanel.tsx`) integrated into `LocalExecutionScreen.tsx` and `LiveUpdateScreen.tsx` with Overview, Capabilities, 10-stage Timeline, non-secret Artifacts & Signing, Redacted Logs & Manifest History, and truthful `DEFER` when host RAM/storage telemetry is unavailable on web.
+  - Added `server/multiAgent/warRoomBuildBridge.ts` routing redacted, deduplicated build/verification/recovery alerts into the existing `AlertAggregator` + `BuildFailureInvestigator` using strictly the existing 5 `CORE_AGENT_IDS`, rejecting forbidden secret keys, and holding `releaseDecision: 'NO-GO'` until external CI and physical hardware gates are verified.
+  - Executed the single final version bump from `2.0.104` (`versionCode: 206`) to **`2.0.105` (`versionCode: 207`)** across all parity files and updated `docs/ARCHITECTURE.md` plugin count (`8` → `9`).
+- **Git Note:** No `.git` directory exists inside the build container; push `v2.0.105` via the GitHub integration and deploy updated Firestore rules manually.
+
 # REA v2.0.104 (`versionCode: 206`, tag `v2.0.104`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

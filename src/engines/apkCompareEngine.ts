@@ -5,6 +5,7 @@ import type {
   InspectorProject,
   ManifestComponentRecord,
 } from '../core/models';
+import type { ApkAlignmentVerificationReport } from '../features/build/zipAligner';
 
 export interface DuplicateGroup {
   kind: 'EXACT_SHA256_DUPLICATE' | 'SAME_PACKAGE_DIFFERENT_HASH';
@@ -613,3 +614,277 @@ export function exportComparisonReportMarkdown(report: ApkComparisonReport): str
 
   return lines.join('\n');
 }
+
+export interface SplitArtifactSummary {
+  fileName: string;
+  sha256Hex: string;
+  byteSize: number;
+  packageName?: string | null;
+}
+
+export interface DifferentialBuildCompareInput {
+  baseline: ApkCompareInput;
+  candidate: ApkCompareInput;
+  baselineAlignment?: ApkAlignmentVerificationReport | null;
+  candidateAlignment?: ApkAlignmentVerificationReport | null;
+  baselineSignerCertSha256?: string | null;
+  candidateSignerCertSha256?: string | null;
+  baselineSplits?: ReadonlyArray<SplitArtifactSummary>;
+  candidateSplits?: ReadonlyArray<SplitArtifactSummary>;
+  buildManifestId?: string | null;
+  outputApkSha256?: string | null;
+  maxFileDiffs?: number;
+}
+
+export interface BuildComparisonAlignmentSummary {
+  leftOk: boolean | null;
+  rightOk: boolean | null;
+  leftMisalignedCount: number;
+  rightMisalignedCount: number;
+  regressedPaths: string[];
+  resolvedPaths: string[];
+  alignNative16Kb: boolean | null;
+}
+
+export interface SplitSetDiffSummary {
+  addedSplits: string[];
+  removedSplits: string[];
+  modifiedSplits: Array<{
+    fileName: string;
+    leftSha256: string;
+    rightSha256: string;
+    byteDelta: number;
+  }>;
+  unchangedSplits: string[];
+  packageConsistent: boolean;
+}
+
+export interface DifferentialBuildComparisonReport {
+  baseComparison: ApkComparisonReport;
+  buildManifestId: string | null;
+  outputApkSha256: string | null;
+  signerCertChanged: boolean | null;
+  alignment: BuildComparisonAlignmentSummary;
+  dexChanges: { added: string[]; removed: string[]; modified: string[] };
+  nativeLibChanges: { added: string[]; removed: string[]; modified: string[] };
+  manifestOrResourceChanged: boolean;
+  splitSetDiff: SplitSetDiffSummary;
+  sizeDeltaSummary: {
+    totalByteDelta: number;
+    dexByteDelta: number;
+    nativeLibByteDelta: number;
+    resourcesByteDelta: number;
+    assetsByteDelta: number;
+  };
+  rebuiltRiskFlags: string[];
+  safeToInstallPromptRequired: boolean;
+}
+
+function diffSplitSets(
+  baselineSplits: ReadonlyArray<SplitArtifactSummary>,
+  candidateSplits: ReadonlyArray<SplitArtifactSummary>,
+  expectedPackageName: string | null,
+): SplitSetDiffSummary {
+  const left = new Map(baselineSplits.map((s) => [s.fileName, s]));
+  const right = new Map(candidateSplits.map((s) => [s.fileName, s]));
+  const addedSplits: string[] = [];
+  const removedSplits: string[] = [];
+  const modifiedSplits: SplitSetDiffSummary['modifiedSplits'] = [];
+  const unchangedSplits: string[] = [];
+
+  for (const [fileName, r] of right.entries()) {
+    const l = left.get(fileName);
+    if (!l) {
+      addedSplits.push(fileName);
+    } else if (l.sha256Hex.toLowerCase() !== r.sha256Hex.toLowerCase() || l.byteSize !== r.byteSize) {
+      modifiedSplits.push({
+        fileName,
+        leftSha256: l.sha256Hex.toLowerCase(),
+        rightSha256: r.sha256Hex.toLowerCase(),
+        byteDelta: r.byteSize - l.byteSize,
+      });
+    } else {
+      unchangedSplits.push(fileName);
+    }
+  }
+  for (const fileName of left.keys()) {
+    if (!right.has(fileName)) {
+      removedSplits.push(fileName);
+    }
+  }
+
+  const candidatePackages = new Set(
+    candidateSplits
+      .map((s) => s.packageName?.trim())
+      .filter((p): p is string => Boolean(p && p.length > 0)),
+  );
+  if (expectedPackageName && expectedPackageName.trim().length > 0) {
+    candidatePackages.add(expectedPackageName.trim());
+  }
+
+  return {
+    addedSplits: addedSplits.sort(),
+    removedSplits: removedSplits.sort(),
+    modifiedSplits: modifiedSplits.sort((a, b) => a.fileName.localeCompare(b.fileName)),
+    unchangedSplits: unchangedSplits.sort(),
+    packageConsistent: candidatePackages.size <= 1,
+  };
+}
+
+function getCategoryByteDelta(report: ApkComparisonReport, category: ExtractedArtifactCategory): number {
+  return report.categories.find((c) => c.category === category)?.byteDelta ?? 0;
+}
+
+/**
+ * Compares an original baseline APK against a candidate rebuilt APK (and optional
+ * split set), layering alignment regression checks, certificate fingerprint delta,
+ * category byte deltas, and install-safety risk flags atop `compareApkPackages`.
+ */
+export function compareOriginalVsRebuiltApk(
+  input: DifferentialBuildCompareInput,
+): DifferentialBuildComparisonReport {
+  const baseComparison = compareApkPackages(input.baseline, input.candidate, {
+    maxFileDiffs: input.maxFileDiffs,
+  });
+
+  const leftCert = input.baselineSignerCertSha256?.trim().toLowerCase() ?? null;
+  const rightCert = input.candidateSignerCertSha256?.trim().toLowerCase() ?? null;
+  const signerCertChanged =
+    leftCert && rightCert ? leftCert !== rightCert : null;
+
+  const leftMisaligned = new Set(
+    (input.baselineAlignment?.misalignedEntries ?? []).map((e) => e.path),
+  );
+  const rightMisaligned = new Set(
+    (input.candidateAlignment?.misalignedEntries ?? []).map((e) => e.path),
+  );
+  const regressedPaths = [...rightMisaligned].filter((p) => !leftMisaligned.has(p)).sort();
+  const resolvedPaths = [...leftMisaligned].filter((p) => !rightMisaligned.has(p)).sort();
+
+  const alignment: BuildComparisonAlignmentSummary = {
+    leftOk: input.baselineAlignment ? input.baselineAlignment.ok : null,
+    rightOk: input.candidateAlignment ? input.candidateAlignment.ok : null,
+    leftMisalignedCount: leftMisaligned.size,
+    rightMisalignedCount: rightMisaligned.size,
+    regressedPaths,
+    resolvedPaths,
+    alignNative16Kb:
+      input.candidateAlignment?.alignNative16Kb ??
+      input.baselineAlignment?.alignNative16Kb ??
+      null,
+  };
+
+  const dexChanges = { added: [] as string[], removed: [] as string[], modified: [] as string[] };
+  const nativeLibChanges = { added: [] as string[], removed: [] as string[], modified: [] as string[] };
+  let manifestOrResourceChanged = false;
+
+  for (const diff of baseComparison.fileDiffs) {
+    if (diff.category === 'DEX') {
+      if (diff.status === 'ADDED') dexChanges.added.push(diff.path);
+      else if (diff.status === 'REMOVED') dexChanges.removed.push(diff.path);
+      else dexChanges.modified.push(diff.path);
+    } else if (diff.category === 'NATIVE_LIBS') {
+      if (diff.status === 'ADDED') nativeLibChanges.added.push(diff.path);
+      else if (diff.status === 'REMOVED') nativeLibChanges.removed.push(diff.path);
+      else nativeLibChanges.modified.push(diff.path);
+    } else if (
+      diff.category === 'MANIFEST' ||
+      diff.category === 'RESOURCES' ||
+      diff.category === 'LAYOUTS'
+    ) {
+      manifestOrResourceChanged = true;
+    }
+  }
+
+  const splitSetDiff = diffSplitSets(
+    input.baselineSplits ?? [],
+    input.candidateSplits ?? [],
+    baseComparison.right.packageName,
+  );
+
+  const sizeDeltaSummary = {
+    totalByteDelta: baseComparison.byteLevel.byteDelta,
+    dexByteDelta: getCategoryByteDelta(baseComparison, 'DEX'),
+    nativeLibByteDelta: getCategoryByteDelta(baseComparison, 'NATIVE_LIBS'),
+    resourcesByteDelta:
+      getCategoryByteDelta(baseComparison, 'RESOURCES') +
+      getCategoryByteDelta(baseComparison, 'LAYOUTS'),
+    assetsByteDelta: getCategoryByteDelta(baseComparison, 'ASSETS'),
+  };
+
+  const rebuiltRiskFlags: string[] = [];
+  if (signerCertChanged === true) {
+    rebuiltRiskFlags.push('SIGNER_CERT_CHANGED');
+  }
+  if (alignment.rightOk === false || regressedPaths.length > 0) {
+    rebuiltRiskFlags.push('ALIGNMENT_REGRESSED');
+  }
+  if (baseComparison.permissions.added.length > 0) {
+    rebuiltRiskFlags.push('PERMISSIONS_ADDED');
+  }
+  if (
+    baseComparison.semantic.debuggableLeft !== true &&
+    baseComparison.semantic.debuggableRight === true
+  ) {
+    rebuiltRiskFlags.push('DEBUGGABLE_ENABLED');
+  }
+  if (
+    nativeLibChanges.added.length > 0 ||
+    nativeLibChanges.removed.length > 0 ||
+    nativeLibChanges.modified.length > 0
+  ) {
+    rebuiltRiskFlags.push('NATIVE_LIB_CHANGED');
+  }
+  if (!splitSetDiff.packageConsistent) {
+    rebuiltRiskFlags.push('SPLIT_PACKAGE_MISMATCH');
+  }
+  if (
+    baseComparison.components.changes.some(
+      (c) => (c.status === 'ADDED' || c.status === 'EXPORTED_CHANGED') && c.rightExported === true,
+    )
+  ) {
+    rebuiltRiskFlags.push('EXPORTED_COMPONENT_ADDED');
+  }
+
+  const safeToInstallPromptRequired =
+    rebuiltRiskFlags.includes('SIGNER_CERT_CHANGED') ||
+    rebuiltRiskFlags.includes('ALIGNMENT_REGRESSED') ||
+    rebuiltRiskFlags.includes('SPLIT_PACKAGE_MISMATCH') ||
+    rebuiltRiskFlags.includes('PERMISSIONS_ADDED') ||
+    rebuiltRiskFlags.includes('DEBUGGABLE_ENABLED');
+
+  return {
+    baseComparison,
+    buildManifestId: input.buildManifestId ?? null,
+    outputApkSha256: input.outputApkSha256 ?? baseComparison.right.sha256Hex ?? null,
+    signerCertChanged,
+    alignment,
+    dexChanges,
+    nativeLibChanges,
+    manifestOrResourceChanged,
+    splitSetDiff,
+    sizeDeltaSummary,
+    rebuiltRiskFlags,
+    safeToInstallPromptRequired,
+  };
+}
+
+export function exportDifferentialBuildReportMarkdown(
+  report: DifferentialBuildComparisonReport,
+): string {
+  const lines = [
+    exportComparisonReportMarkdown(report.baseComparison),
+    '',
+    '## Rebuilt APK Differential Summary',
+    `- **Build manifest ID:** ${report.buildManifestId ?? 'N/A'}`,
+    `- **Output APK SHA-256:** \`${report.outputApkSha256 ?? 'unknown'}\``,
+    `- **Signer cert changed:** ${report.signerCertChanged === null ? 'Unknown' : report.signerCertChanged ? 'Yes (requires reinstall confirmation)' : 'No'}`,
+    `- **Alignment status (A → B):** ${report.alignment.leftOk === null ? '?' : report.alignment.leftOk ? 'OK' : 'FAIL'} → ${report.alignment.rightOk === null ? '?' : report.alignment.rightOk ? 'OK' : 'FAIL'} (${report.alignment.regressedPaths.length} regressed, ${report.alignment.resolvedPaths.length} resolved)`,
+    `- **DEX changes:** +${report.dexChanges.added.length} / -${report.dexChanges.removed.length} / ~${report.dexChanges.modified.length}`,
+    `- **Native lib changes:** +${report.nativeLibChanges.added.length} / -${report.nativeLibChanges.removed.length} / ~${report.nativeLibChanges.modified.length}`,
+    `- **Split set consistent:** ${report.splitSetDiff.packageConsistent ? 'Yes' : 'NO (package mismatch)'}`,
+    `- **Risk flags:** ${report.rebuiltRiskFlags.length > 0 ? report.rebuiltRiskFlags.map((f) => `\`${f}\``).join(', ') : 'None'}`,
+  ];
+  return lines.join('\n');
+}
+

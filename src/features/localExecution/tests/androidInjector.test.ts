@@ -120,14 +120,14 @@ function createSyntheticAndroidProject(tempRoot: string, options: { mainKt?: boo
 }
 
 describe('Local Execution Batch 7: Reproducible Android Plugin Injector Upgrade', () => {
-  it('stays clean and idempotent with the existing 6 plugins (no unused Shizuku/FGS bloat)', async () => {
+  it('stays clean and idempotent with the existing 7 plugins (no unused Shizuku/FGS bloat)', async () => {
     const mod = (await import('../../../../scripts/inject-android-plugins.mjs')) as InjectorModule;
     const tempRoot = mkdtempSync(join(tmpdir(), 'rea-batch7-base-'));
     try {
       const pkgDir = createSyntheticAndroidProject(tempRoot);
       const first = mod.injectAndroidPlugins(tempRoot);
-      assert.equal(first.copiedFiles.length, 6);
-      assert.equal(first.registeredClasses.length, 6);
+      assert.equal(first.copiedFiles.length, 7);
+      assert.equal(first.registeredClasses.length, 7);
       assert.equal(first.shizukuEnabled, false);
       assert.equal(first.accessibilityEnabled, false);
       assert.equal(first.screenCaptureEnabled, false);
@@ -155,8 +155,8 @@ describe('Local Execution Batch 7: Reproducible Android Plugin Injector Upgrade'
     try {
       const pkgDir = createSyntheticAndroidProject(tempRoot, { mainKt: true, includeLocalExecution: true });
       const first = mod.injectAndroidPlugins(tempRoot);
-      assert.equal(first.copiedFiles.length, 8);
-      assert.equal(first.registeredClasses.length, 8);
+      assert.equal(first.copiedFiles.length, 9);
+      assert.equal(first.registeredClasses.length, 9);
       assert.equal(first.copiedServices.length, 2);
       assert.equal(first.copiedXmlResources.length, 1);
       assert.equal(first.copiedValueResources.length, 1);

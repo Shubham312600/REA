@@ -33,7 +33,12 @@ export type JournalOperationType =
   | 'STAGE_IMPORT'
   | 'WRITE_ANALYSIS_CACHE'
   | 'WRITE_EXPORT'
-  | 'DELETE_PROJECT';
+  | 'DELETE_PROJECT'
+  | 'BUILD_SNAPSHOT_CREATE'
+  | 'BUILD_SNAPSHOT_CLEANUP'
+  | 'BUILD_STAGE_START'
+  | 'BUILD_STAGE_COMPLETE'
+  | 'BUILD_STAGE_FAIL';
 
 export type JournalStage =
   | 'STARTED'
@@ -58,6 +63,28 @@ export interface WorkspaceJournalEntry {
   updatedAt: string;
   errorCode?: string;
   safeMessage?: string;
+}
+
+export interface BuildJournalEntryInput {
+  operationId: string;
+  operationType: Extract<
+    JournalOperationType,
+    | 'BUILD_SNAPSHOT_CREATE'
+    | 'BUILD_SNAPSHOT_CLEANUP'
+    | 'BUILD_STAGE_START'
+    | 'BUILD_STAGE_COMPLETE'
+    | 'BUILD_STAGE_FAIL'
+  >;
+  projectId: string;
+  snapshotId: string;
+  stage: JournalStage;
+  tempRelativePath?: string;
+  finalRelativePath?: string;
+  expectedSha256?: string;
+  expectedSizeBytes?: number;
+  errorCode?: string;
+  safeMessage?: string;
+  updatedAt?: string;
 }
 
 export interface QuarantineEntry {
@@ -511,3 +538,113 @@ export function classifyPackageFormat(fileName: string): {
     note: 'Unrecognized container extension. Cannot be marked installable.',
   };
 }
+
+/**
+ * Creates a validated workspace journal entry for build snapshot or stage lifecycle events.
+ * Strictly validates project/snapshot identifiers and rejects paths escaping the workspace.
+ */
+export function createBuildStageJournalEntry(
+  input: BuildJournalEntryInput,
+): WorkspaceJournalEntry {
+  if (!isValidWorkspaceId(input.projectId)) {
+    throw new Error('Invalid projectId for build journal entry.');
+  }
+  if (!isValidWorkspaceId(input.snapshotId)) {
+    throw new Error('Invalid snapshotId for build journal entry.');
+  }
+  if (!isValidWorkspaceId(input.operationId)) {
+    throw new Error('Invalid operationId for build journal entry.');
+  }
+
+  let tempRelativePath: string | undefined;
+  if (input.tempRelativePath) {
+    const check = validateWorkspaceRelativePath(input.tempRelativePath, input.projectId);
+    if (!check.ok) {
+      throw new Error(`Invalid build journal tempRelativePath: ${check.message}`);
+    }
+    tempRelativePath = check.normalized;
+  }
+
+  let finalRelativePath: string | undefined;
+  if (input.finalRelativePath) {
+    const check = validateWorkspaceRelativePath(input.finalRelativePath, input.projectId);
+    if (!check.ok) {
+      throw new Error(`Invalid build journal finalRelativePath: ${check.message}`);
+    }
+    finalRelativePath = check.normalized;
+  }
+
+  return {
+    operationId: input.operationId,
+    operationType: input.operationType,
+    projectId: input.projectId,
+    artifactId: input.snapshotId,
+    tempRelativePath,
+    finalRelativePath,
+    expectedSha256: input.expectedSha256,
+    expectedSizeBytes: input.expectedSizeBytes,
+    lastStage: input.stage,
+    updatedAt: input.updatedAt ?? new Date().toISOString(),
+    errorCode: input.errorCode,
+    safeMessage: input.safeMessage,
+  };
+}
+
+/**
+ * Computes a safe, deterministic quarantine path for a corrupted build intermediate
+ * strictly inside `projects/<projectId>/quarantine/`. Never targets source artifacts.
+ */
+export function buildCheckpointQuarantinePath(
+  projectId: string,
+  snapshotId: string,
+  fileName: string,
+): string {
+  if (!isValidWorkspaceId(projectId)) {
+    throw new Error('Invalid projectId for build quarantine path.');
+  }
+  if (!isValidWorkspaceId(snapshotId)) {
+    throw new Error('Invalid snapshotId for build quarantine path.');
+  }
+  const safeName = sanitizeArtifactDisplayName(fileName);
+  return `projects/${projectId}/quarantine/${snapshotId}_${safeName}`;
+}
+
+/**
+ * Creates a validated QuarantineEntry for an interrupted or corrupted build intermediate.
+ */
+export function createBuildQuarantineEntry(input: {
+  id: string;
+  projectId: string;
+  snapshotId: string;
+  originalRelativePath: string;
+  reasonCode: CorruptionReasonCode;
+  safeMessage: string;
+  sizeBytes: number;
+  quarantinedAt?: string;
+}): QuarantineEntry {
+  const originalCheck = validateWorkspaceRelativePath(input.originalRelativePath, input.projectId);
+  if (!originalCheck.ok) {
+    throw new Error(`Invalid build artifact path for quarantine: ${originalCheck.message}`);
+  }
+  if (originalCheck.normalized.startsWith(`projects/${input.projectId}/artifacts/`)) {
+    throw new Error('Refusing to quarantine immutable original project source artifacts.');
+  }
+  const baseName = originalCheck.normalized.split('/').pop() ?? 'intermediate.bin';
+  const quarantineRelativePath = buildCheckpointQuarantinePath(
+    input.projectId,
+    input.snapshotId,
+    baseName,
+  );
+
+  return {
+    id: input.id,
+    projectId: input.projectId,
+    originalRelativePath: originalCheck.normalized,
+    quarantineRelativePath,
+    reasonCode: input.reasonCode,
+    safeMessage: input.safeMessage,
+    quarantinedAt: input.quarantinedAt ?? new Date().toISOString(),
+    sizeBytes: Math.max(0, input.sizeBytes),
+  };
+}
+

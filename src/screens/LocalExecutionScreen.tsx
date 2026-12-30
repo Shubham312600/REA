@@ -28,6 +28,8 @@ import {
   type DeviceResourceSnapshot,
 } from '../features/localExecution/resourcePolicy';
 import { validateBoundTargetApp, type BoundTargetApp } from '../features/localExecution/targetAppBinding';
+import { BuildStudioPanel } from '../components/build';
+import { SegmentedControl } from '../ui/primitives';
 import { getActiveNativeProvider } from '../core/providers';
 import { APP_BUILD_INFO } from '../core/security';
 
@@ -82,6 +84,7 @@ export function LocalExecutionScreen({ projectId }: { projectId?: string }) {
   const [pendingConsent, setPendingConsent] = useState<ConsentPrompt | null>(null);
   const [pendingSwitchPackage, setPendingSwitchPackage] = useState<string | null>(null);
   const [lastCheckedIso, setLastCheckedIso] = useState<string | null>(null);
+  const [section, setSection] = useState<'execution' | 'build'>('execution');
   const sessionStartedRef = useRef(false);
 
   const resourceSnapshot = UNAVAILABLE_RESOURCE_SNAPSHOT;
@@ -326,6 +329,49 @@ export function LocalExecutionScreen({ projectId }: { projectId?: string }) {
       />
 
       <div className="rea-enter w-full max-w-6xl mx-auto px-4 py-5 flex flex-col gap-4 pb-20">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <SegmentedControl<'execution' | 'build'>
+            ariaLabel="Local execution and build studio section"
+            value={section}
+            onChange={setSection}
+            options={[
+              { value: 'execution', label: 'Device Execution' },
+              { value: 'build', label: 'Build Studio' },
+            ]}
+          />
+          <span className="font-mono-code text-[11px] text-ink-secondary tabular-nums whitespace-nowrap">
+            {section === 'build'
+              ? bridgeAvailable
+                ? 'Host: android'
+                : 'Host: web sandbox'
+              : `Effective mode: ${effectiveMode} · Tier: ${modeTier}`}
+          </span>
+        </div>
+
+        {section === 'build' ? (
+          <BuildStudioPanel
+            project={
+              linkedProject
+                ? {
+                    projectId: linkedProject.id,
+                    projectName: linkedProject.name,
+                    packageName: linkedProject.packageNameHint ?? null,
+                    sourceApkSha256: linkedProject.fileMetadata.sha256Hex ?? null,
+                    apkBytes: linkedProject.fileMetadata.byteSize,
+                    dexCount: linkedProject.dexCount,
+                    editCount: 0,
+                    isSplitSet: linkedProject.splitCount > 0,
+                    targetSdkVersion: linkedProject.targetSdkVersion,
+                    revisionIds: [],
+                  }
+                : null
+            }
+            bridgeAvailable={bridgeAvailable}
+            platform={bridgeAvailable ? 'android' : 'web'}
+            onNotify={showSnackbar}
+          />
+        ) : (
+        <>
         <div
           role="note"
           className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low px-4 py-3 text-xs text-ink-secondary flex flex-wrap items-center justify-between gap-2"
@@ -404,6 +450,8 @@ export function LocalExecutionScreen({ projectId }: { projectId?: string }) {
             onExportJson={handleExportLogsJson}
           />
         </div>
+        </>
+        )}
       </div>
 
       <ConsentConfirmationDialog

@@ -113,11 +113,92 @@ class ReaCapabilitiesPlugin : Plugin() {
         }
     }
 
+    private fun hasClass(className: String): Boolean {
+        return try {
+            Class.forName(className, false, javaClass.classLoader)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun hasNativeLibrary(fileName: String): Boolean {
+        return try {
+            val libDir = context.applicationInfo.nativeLibraryDir ?: return false
+            val target = java.io.File(libDir, fileName)
+            target.exists() && target.isFile && target.canRead()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Reports observed on-device APK build feasibility metadata without executing
+     * shell commands, external binaries, or requesting root privileges.
+     */
+    @PluginMethod
+    fun getBuildToolchainProbe(call: PluginCall) {
+        try {
+            val ctx = context
+            val stat = StatFs(ctx.filesDir.absolutePath)
+            val availableBytes = stat.availableBlocksLong * stat.blockSizeLong
+            val totalBytes = stat.blockCountLong * stat.blockSizeLong
+            val runtime = Runtime.getRuntime()
+            val maxHeapBytes = runtime.maxMemory()
+            val availableProcessors = runtime.availableProcessors()
+
+            val abis = JSArray()
+            var abi64Bit = false
+            Build.SUPPORTED_ABIS.forEach { abi ->
+                abis.put(abi)
+                if (abi.contains("64")) {
+                    abi64Bit = true
+                }
+            }
+
+            val aapt2Present = hasNativeLibrary("libaapt2.so")
+            val smaliPresent = hasClass("org.jf.smali.Smali") || hasClass("com.android.tools.smali.smali.Smali")
+            val baksmaliPresent = hasClass("org.jf.baksmali.Baksmali") || hasClass("com.android.tools.smali.baksmali.Baksmali")
+            val apksigPresent = hasClass("com.android.apksig.ApkSigner") && hasClass("com.android.apksig.ApkVerifier")
+
+            val observedNativeTools = JSObject().apply {
+                put("aapt2", aapt2Present)
+                put("smali", smaliPresent)
+                put("baksmali", baksmaliPresent)
+                put("apksig", apksigPresent)
+            }
+
+            val result = JSObject().apply {
+                put("pluginId", "ReaCapabilities")
+                put("pluginVersion", "1.2.0")
+                put("sdkInt", Build.VERSION.SDK_INT)
+                put("release", Build.VERSION.RELEASE ?: "unknown")
+                put("supportedAbis", abis)
+                put("abi64Bit", abi64Bit)
+                put("requires16KbAlignment", Build.VERSION.SDK_INT >= 35)
+                put("availableBytes", availableBytes)
+                put("totalBytes", totalBytes)
+                put("maxHeapBytes", maxHeapBytes)
+                put("availableProcessors", availableProcessors)
+                put("nativeLibsDir", ctx.applicationInfo.nativeLibraryDir ?: "")
+                put("canUseJavaZip", hasClass("java.util.zip.ZipOutputStream"))
+                put("observedNativeTools", observedNativeTools)
+                put("localCompilerReady", false)
+                put("rootRequired", false)
+                put("evidenceType", "OBSERVED_DEVICE")
+            }
+            call.resolve(result)
+        } catch (err: Exception) {
+            call.reject("BUILD_TOOLCHAIN_PROBE_FAILED: ${err.javaClass.simpleName}", "PROBE_FAILED")
+        }
+    }
+
     @PluginMethod
     fun checkHealth(call: PluginCall) {
         try {
             val supported = JSArray().apply {
                 put("getCapabilitySnapshot")
+                put("getBuildToolchainProbe")
                 put("checkHealth")
             }
             call.resolve(

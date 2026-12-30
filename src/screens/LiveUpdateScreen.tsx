@@ -37,6 +37,8 @@ import {
   validateHostRebuildEndpoint,
   type HostRebuildHealthStatus,
 } from '../engines/hostRebuildClient';
+import { BuildStudioPanel } from '../components/build';
+import { getActiveNativeProvider } from '../core/providers';
 import {
   ConfirmDialog,
   EmptyState,
@@ -129,6 +131,15 @@ export function LiveUpdateScreen({
   const [hostBearerToken, setHostBearerToken] = useState('');
   const [hostChecking, setHostChecking] = useState(false);
   const [hostHealth, setHostHealth] = useState<HostRebuildHealthStatus | null>(null);
+  const [showBuildStudio, setShowBuildStudio] = useState(false);
+
+  const bridgeAvailable = useMemo(() => {
+    try {
+      return getActiveNativeProvider().kind !== 'BROWSER_ONLY';
+    } catch {
+      return false;
+    }
+  }, []);
 
   const handleProbeHostRebuild = async () => {
     const check = validateHostRebuildEndpoint(hostEndpointUrl);
@@ -493,7 +504,7 @@ export function LiveUpdateScreen({
                     {plan.requiresPart14BuildPipeline && (
                       <button
                         type="button"
-                        onClick={() => setPart14ModalOpen(true)}
+                        onClick={() => setShowBuildStudio(true)}
                         className="rea-btn h-10 px-4 rounded-xl border border-info/50 bg-info-container text-info text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
                       >
                         <Wrench className="h-4 w-4" /> Prepare rebuild
@@ -512,6 +523,39 @@ export function LiveUpdateScreen({
                     )}
                   </div>
                 </>
+              )}
+            </div>
+
+            {/* Embedded Build Studio */}
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <SectionHeader title="Build Studio" icon={<Wrench className="h-4.5 w-4.5" />} />
+                <button
+                  type="button"
+                  onClick={() => setShowBuildStudio((v) => !v)}
+                  className="h-8 px-3 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {showBuildStudio ? 'Hide Build Studio' : 'Open Build Studio'}
+                </button>
+              </div>
+              {showBuildStudio && (
+                <BuildStudioPanel
+                  project={{
+                    projectId: project.id,
+                    projectName: project.name,
+                    packageName: project.packageNameHint ?? null,
+                    sourceApkSha256: project.fileMetadata.sha256Hex ?? null,
+                    apkBytes: project.fileMetadata.byteSize,
+                    dexCount: project.dexCount,
+                    editCount: latestRevisions.length,
+                    isSplitSet: project.splitCount > 0,
+                    targetSdkVersion: project.targetSdkVersion,
+                    revisionIds: latestRevisions.map((r) => `${r.artifactId}@r${r.workingRevisionNumber}`),
+                  }}
+                  bridgeAvailable={bridgeAvailable}
+                  platform={bridgeAvailable ? 'android' : 'web'}
+                  onNotify={showSnackbar}
+                />
               )}
             </div>
 

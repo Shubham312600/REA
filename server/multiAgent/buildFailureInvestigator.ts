@@ -9,6 +9,13 @@ export type BuildFailureClass =
   | 'signing'
   | 'test'
   | 'infrastructure'
+  | 'aapt2_link'
+  | 'smali_syntax'
+  | 'dex_verification'
+  | 'zipalign'
+  | 'manifest_invalid'
+  | 'missing_resource'
+  | 'oom_dex'
   | 'unknown';
 
 export interface BuildFailureHypothesis {
@@ -49,9 +56,16 @@ export interface BuildInvestigationReport {
 }
 
 const ERROR_LINE_RE =
-  /(error TS\d+|SyntaxError|TypeError|ReferenceError|AssertionError|ERR_[A-Z_]+|FATAL|FAILURE:|BUILD FAILED|Cannot find module|ENOENT|ECONNREFUSED|ETIMEDOUT|keystore|signing)/i;
+  /(error TS\d+|SyntaxError|TypeError|ReferenceError|AssertionError|ERR_[A-Z_]+|FATAL|FAILURE:|BUILD FAILED|Cannot find module|ENOENT|ECONNREFUSED|ETIMEDOUT|keystore|signing|aapt2|failed linking|no viable alternative|mismatched input|DEX_(?:ADLER32|SHA1|INVALID|NUMBERING)|ALIGNMENT_VERIFICATION_FAILED|UNBALANCED_XML|OutOfMemoryError|No resource found)/i;
 
 const CLASS_PATTERNS: Array<{ cls: BuildFailureClass; re: RegExp }> = [
+  { cls: 'oom_dex', re: /(OutOfMemoryError|DEX.*heap|too many methods|65536|exceed.*method.*limit)/i },
+  { cls: 'dex_verification', re: /(DEX_ADLER32_MISMATCH|DEX_SHA1_MISMATCH|DEX_INVALID_MAGIC|DEX_NUMBERING_GAP|DEX_SECTION_OUT_OF_BOUNDS|classes\d*\.dex.*invalid)/i },
+  { cls: 'smali_syntax', re: /(no viable alternative|mismatched input|Register .* out of range|\.smali.*error|SMALI_PREVALIDATION_FAILED|SMALI_ASSEMBLY_FAILED)/i },
+  { cls: 'zipalign', re: /(ALIGNMENT_VERIFICATION_FAILED|zipalign.*fail|16 KiB.*align|page alignment|misaligned entry)/i },
+  { cls: 'manifest_invalid', re: /(UNBALANCED_XML_ELEMENTS|UNBALANCED_XML_NAMESPACES|AndroidManifest\.xml.*(?:missing|invalid|error)|MANIFEST_AXML)/i },
+  { cls: 'missing_resource', re: /(No resource found that matches|error:\s*resource .* not found|duplicate value for resource)/i },
+  { cls: 'aapt2_link', re: /(aapt2|failed linking|RES_TABLE_TYPE|ARSC_PACKAGE_INVALID|RESOURCE_LINK_FAILED|BINARY_RESOURCE_VERIFICATION_FAILED)/i },
   { cls: 'signing', re: /(keystore|signing|jarsigner|apksigner|SHA-?256.*mismatch|signature)/i },
   { cls: 'dependency', re: /(Cannot find module|ERR_MODULE_NOT_FOUND|Could not resolve|peer dep|ERESOLVE|maven)/i },
   { cls: 'network', re: /(ECONNREFUSED|ETIMEDOUT|ENOTFOUND|network error|socket hang up|503 Service)/i },
@@ -107,7 +121,7 @@ export class BuildFailureInvestigator {
       }
     }
 
-    const pathMatches = safeLog.match(/(?:src|server|android|scripts)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+/g) ?? [];
+    const pathMatches = safeLog.match(/(?:src|server|android|scripts|smali|res)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+|AndroidManifest\.xml|resources\.arsc|classes\d*\.dex/g) ?? [];
     const linkedSymbolsOrPaths = Array.from(new Set(pathMatches)).slice(0, 20);
 
     const fingerprint = (earliestCausalError ?? `${failureClass}:no_error_line`)
@@ -119,18 +133,25 @@ export class BuildFailureInvestigator {
 
     const hypotheses: BuildFailureHypothesis[] = [];
     if (earliestCausalError) {
+      const actionByClass: Partial<Record<BuildFailureClass, string>> = {
+        dependency: 'Verify installed package/Maven artifact versions and lockfile resolution.',
+        signing: 'Verify signing credentials/policy externally; never commit keystores to the repo.',
+        test: 'Inspect the failing assertion and rerun the focused suite after fixing.',
+        aapt2_link: 'Check resource compilation logs and verify AXML/ARSC chunk structure with aapt2.',
+        smali_syntax: 'Inspect the failing .smali line, register count, and method/field descriptors.',
+        dex_verification: 'Re-assemble the affected Smali tree and verify Adler-32/SHA-1 headers and DEX numbering.',
+        zipalign: 'Ensure native .so entries are stored uncompressed and re-run 4-byte / 16 KiB zipalign.',
+        manifest_invalid: 'Validate AndroidManifest.xml element nesting, namespace declarations, and required attributes.',
+        missing_resource: 'Restore the missing @string/@drawable/@layout reference or remove the dangling reference.',
+        oom_dex: 'Split large DEX output across multi-DEX shards or run the build on a higher-memory host worker.',
+      };
       hypotheses.push({
         title: `Likely ${failureClass} failure at earliest causal line`,
         evidenceLine: earliestCausalError,
         confidence: failureClass === 'unknown' ? 'LOW' : 'HIGH',
         suggestedAction:
-          failureClass === 'dependency'
-            ? 'Verify installed package/Maven artifact versions and lockfile resolution.'
-            : failureClass === 'signing'
-              ? 'Verify signing credentials/policy externally; never commit keystores to the repo.'
-              : failureClass === 'test'
-                ? 'Inspect the failing assertion and rerun the focused suite after fixing.'
-                : 'Inspect the referenced source file and re-run the exact failing command.',
+          actionByClass[failureClass] ??
+          'Inspect the referenced source file and re-run the exact failing command.',
       });
     } else {
       hypotheses.push({

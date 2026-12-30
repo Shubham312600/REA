@@ -974,6 +974,202 @@ class ReaPackageInstallerPlugin : Plugin() {
         }
     }
 
+    /**
+     * Pre-flight verification for a rebuilt APK or split set before prompting PackageInstaller.
+     * Strictly read-only: never opens an install session, never auto-installs, and rejects any
+     * candidate lacking `verificationInstallable == true` or matching SHA-256 digests.
+     */
+    @PluginMethod
+    fun prepareVerifiedBuildInstall(call: PluginCall) {
+        val verificationInstallable = call.getBoolean("verificationInstallable") ?: false
+        if (!verificationInstallable) {
+            recordDiagnostic(
+                operation = "prepareVerifiedBuildInstall",
+                statusCode = "REJECTED",
+                reasonCode = "UNVERIFIED_BUILD_REJECTED",
+                safeMessage = "Refused to prepare install for an unsigned or unverified build candidate.",
+            )
+            call.reject(
+                "Unsigned or unverified builds cannot be prepared for installation.",
+                "UNVERIFIED_BUILD_REJECTED",
+            )
+            return
+        }
+
+        val projectId = call.getString("projectId")?.trim().orEmpty()
+        if (!isSafeId(projectId)) {
+            call.reject("A valid projectId is required for verified build install pre-flight.", "INVALID_INPUT")
+            return
+        }
+        val pathsArr = call.getArray("apkRelativePaths")
+        if (pathsArr == null || pathsArr.length() == 0) {
+            call.reject("Provide at least one staged APK relative path.", "INVALID_INPUT")
+            return
+        }
+        if (pathsArr.length() > MAX_SPLIT_APK_COUNT) {
+            call.reject("Split count (${pathsArr.length()}) exceeds safe maximum of $MAX_SPLIT_APK_COUNT.", "SPLIT_APK_MISMATCH")
+            return
+        }
+
+        val expectedShaMap = call.getObject("expectedSha256s")
+        val baselineCert = call.getString("baselineCertSha256")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val buildId = call.getString("buildId")?.trim()?.takeIf { isSafeId(it) }
+
+        val resolvedEntries = mutableListOf<Pair<String, File>>()
+        val seenRel = HashSet<String>()
+        val seenCanon = HashSet<String>()
+        for (i in 0 until pathsArr.length()) {
+            val rel = pathsArr.optString(i, "")
+            if (!seenRel.add(rel.lowercase())) {
+                call.reject("Duplicate APK relative path at index $i.", "INVALID_INPUT")
+                return
+            }
+            val resolved = resolveWorkspaceApk(rel, projectId) ?: run {
+                call.reject("Rejected invalid, out-of-scope, or missing APK path at index $i.", "INVALID_INPUT")
+                return
+            }
+            if (!seenCanon.add(resolved.path)) {
+                call.reject("Duplicate canonical APK file at index $i.", "INVALID_INPUT")
+                return
+            }
+            resolvedEntries.add(rel to resolved)
+        }
+
+        ioExecutor.execute {
+            try {
+                for ((rel, file) in resolvedEntries) {
+                    val expected = expectedShaMap?.optString(rel, "")?.trim()?.lowercase()
+                    if (expected.isNullOrEmpty() || !SHA256_HEX_RE.matches(expected)) {
+                        call.reject(
+                            "A valid 64-character expectedSha256 digest is required for $rel.",
+                            "INTEGRITY_MISMATCH",
+                        )
+                        return@execute
+                    }
+                    val actual = computeFileSha256(file)
+                    if (actual != expected) {
+                        recordDiagnostic(
+                            operation = "prepareVerifiedBuildInstall",
+                            statusCode = "REJECTED",
+                            reasonCode = "INTEGRITY_MISMATCH",
+                            safeMessage = "Staged APK digest mismatch during verified build pre-flight.",
+                        )
+                        call.reject(
+                            "Staged APK digest mismatch before install prompt.",
+                            "INTEGRITY_MISMATCH",
+                        )
+                        return@execute
+                    }
+                }
+
+                val coherence = inspectArchiveSplitSet(resolvedEntries)
+                if (!coherence.coherent || coherence.base == null) {
+                    recordDiagnostic(
+                        operation = "prepareVerifiedBuildInstall",
+                        statusCode = "REJECTED",
+                        reasonCode = coherence.reasonCode,
+                        safeMessage = coherence.safeMessage,
+                    )
+                    call.reject(coherence.safeMessage, coherence.reasonCode)
+                    return@execute
+                }
+
+                val totalBytes = resolvedEntries.sumOf { it.second.length() }
+                val availBytes = StatFs(context.filesDir.absolutePath).availableBytes
+                val storageOk = totalBytes > 0L && availBytes >= (totalBytes + MIN_INSTALL_RESERVE_BYTES)
+                val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.packageManager.canRequestPackageInstalls()
+                } else {
+                    true
+                }
+
+                var installedVersionCode: Long? = null
+                var installedSigners: List<String> = emptyList()
+                try {
+                    val pm = context.packageManager
+                    val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        PackageManager.GET_SIGNING_CERTIFICATES
+                    } else {
+                        @Suppress("DEPRECATION")
+                        PackageManager.GET_SIGNATURES
+                    }
+                    val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pm.getPackageInfo(coherence.base.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pm.getPackageInfo(coherence.base.packageName, flags)
+                    }
+                    installedVersionCode = extractVersionCode(installedInfo)
+                    installedSigners = extractAllCertSha256s(installedInfo).first
+                } catch (_: PackageManager.NameNotFoundException) {
+                    // Package is not currently installed; clean fresh install candidate.
+                }
+
+                val candidatePrimaryCert = coherence.base.signingCertSha256s.firstOrNull()
+                val installedPrimaryCert = installedSigners.firstOrNull()
+                val signerMismatch =
+                    (installedSigners.isNotEmpty() && installedSigners != coherence.base.signingCertSha256s) ||
+                        (baselineCert != null && candidatePrimaryCert != null && baselineCert != candidatePrimaryCert)
+                val downgradeDetected =
+                    installedVersionCode != null && coherence.base.versionCode < installedVersionCode
+                val requiresUninstallFirst = signerMismatch || downgradeDetected
+                val ready = storageOk && canInstall
+
+                val signersArr = JSArray().apply {
+                    coherence.base.signingCertSha256s.forEach { put(it) }
+                }
+                val installedSignersArr = JSArray().apply {
+                    installedSigners.forEach { put(it) }
+                }
+
+                recordDiagnostic(
+                    operation = "prepareVerifiedBuildInstall",
+                    statusCode = if (ready) "READY_FOR_USER_PROMPT" else "BLOCKED",
+                    reasonCode = when {
+                        !canInstall -> "UNKNOWN_SOURCES_PERMISSION_REQUIRED"
+                        !storageOk -> "INSUFFICIENT_STORAGE"
+                        else -> null
+                    },
+                    safeMessage = if (ready) {
+                        "Verified build passed pre-flight checks; awaiting explicit user install confirmation."
+                    } else {
+                        "Verified build pre-flight found missing install permission or insufficient storage."
+                    },
+                )
+
+                call.resolve(
+                    JSObject().apply {
+                        put("readyToPromptInstall", ready)
+                        put("buildId", buildId ?: JSObject.NULL)
+                        put("packageName", coherence.base.packageName)
+                        put("candidateVersionCode", coherence.base.versionCode)
+                        put("installedVersionCode", installedVersionCode ?: JSObject.NULL)
+                        put("candidateSignerCertSha256", candidatePrimaryCert ?: JSObject.NULL)
+                        put("candidateSignerCertSha256s", signersArr)
+                        put("installedSignerCertSha256", installedPrimaryCert ?: JSObject.NULL)
+                        put("installedSignerCertSha256s", installedSignersArr)
+                        put("splitCount", resolvedEntries.size)
+                        put("totalBytes", totalBytes)
+                        put("availableBytes", availBytes)
+                        put("storageOk", storageOk)
+                        put("canRequestPackageInstalls", canInstall)
+                        put("signerMismatch", signerMismatch)
+                        put("downgradeDetected", downgradeDetected)
+                        put("requiresUninstallFirst", requiresUninstallFirst)
+                        put("requiresUserConfirmation", true)
+                        put("autoInstalled", false)
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    },
+                )
+            } catch (err: Exception) {
+                call.reject(
+                    "Verified build install pre-flight failed: ${err.javaClass.simpleName}",
+                    "PREFLIGHT_FAILED",
+                )
+            }
+        }
+    }
+
     @PluginMethod
     fun getCapabilities(call: PluginCall) {
         val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -989,7 +1185,7 @@ class ReaPackageInstallerPlugin : Plugin() {
         call.resolve(
             JSObject().apply {
                 put("pluginId", "ReaPackageInstaller")
-                put("pluginVersion", "1.5.0")
+                put("pluginVersion", "1.6.0")
                 put("contractVersion", 1)
                 put("androidApiLevel", Build.VERSION.SDK_INT)
                 put("packageInstallerAvailable", installerAvailable)
@@ -1063,6 +1259,7 @@ class ReaPackageInstallerPlugin : Plugin() {
                 put("listActiveSessions")
                 put("verifyInstalledPackage")
                 put("launchInstalledPackage")
+                put("prepareVerifiedBuildInstall")
                 put("getCapabilities")
                 put("getLastOperationDiagnostics")
                 put("checkHealth")
@@ -1070,7 +1267,7 @@ class ReaPackageInstallerPlugin : Plugin() {
             call.resolve(
                 JSObject().apply {
                     put("pluginId", "ReaPackageInstaller")
-                    put("pluginVersion", "1.5.0")
+                    put("pluginVersion", "1.6.0")
                     put("contractVersion", 1)
                     put("state", state)
                     if (!installerAvailable) {
@@ -1123,6 +1320,7 @@ class ReaPackageInstallerPlugin : Plugin() {
     companion object {
         private val PACKAGE_NAME_RE = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
         private val SAFE_ID_RE = Regex("^[A-Za-z0-9._-]+$")
+        private val SHA256_HEX_RE = Regex("^[a-f0-9]{64}$")
         private const val MAX_SPLIT_APK_COUNT = 64
         private const val MAX_ARCHIVE_ENTRY_COUNT = 128
         private const val MAX_SINGLE_SPLIT_BYTES = 512L * 1024L * 1024L

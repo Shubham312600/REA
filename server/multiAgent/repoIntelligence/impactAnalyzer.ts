@@ -1,4 +1,5 @@
 import type { CallGraphModel } from '../../../src/engines/callGraphEngine.ts';
+import type { RebuildStage } from '../../../src/engines/rebuildPipelineEngine.ts';
 import type { ProjectIntelligenceGraph } from '../../../src/features/analysis/projectIntelligenceGraph.ts';
 import {
   buildRepoDependencyGraph,
@@ -403,3 +404,291 @@ export function analyzeChangeImpact(input: {
     disclosures: Array.from(new Set(disclosures)).slice(0, 30),
   };
 }
+
+export type ApkEntryChangeCategory =
+  | 'manifest'
+  | 'resources'
+  | 'arsc'
+  | 'smali'
+  | 'dex'
+  | 'native_lib'
+  | 'assets'
+  | 'meta_inf'
+  | 'other';
+
+export interface ApkImpactClosureInput {
+  changedPaths: readonly string[];
+  mode: 'clean' | 'incremental';
+  hasSigningProfileChange?: boolean;
+  hasToolchainChange?: boolean;
+  entryDependentsByPath?: Readonly<Record<string, readonly string[]>>;
+}
+
+export interface ApkImpactClosureReport {
+  mode: 'clean' | 'incremental';
+  directlyChangedPaths: string[];
+  transitiveImpactedPaths: string[];
+  allImpactedPaths: string[];
+  categoriesTouched: ApkEntryChangeCategory[];
+  rejectedUnsafePaths: string[];
+  stagesToRun: RebuildStage[];
+  stagesToReuse: RebuildStage[];
+  invalidationReasons: string[];
+  requiresNative16KbAlignmentCheck: boolean;
+  riskLevel: ImpactRiskLevel;
+}
+
+const APK_REBUILD_STAGE_ORDER: ReadonlyArray<RebuildStage> = [
+  'VALIDATE_PROJECT',
+  'VALIDATE_EDITS',
+  'RECONSTRUCT_STAGING',
+  'COMPILE_RESOURCES',
+  'ASSEMBLE_SMALI',
+  'PACKAGE_APK',
+  'ALIGN_APK',
+  'SIGN_APK',
+  'VERIFY_OUTPUT',
+  'COMPARE_AND_REPORT',
+];
+
+function classifyApkEntryChange(filePath: string): ApkEntryChangeCategory {
+  const lower = filePath.toLowerCase();
+  if (lower === 'androidmanifest.xml' || lower.endsWith('/androidmanifest.xml')) {
+    return 'manifest';
+  }
+  if (lower === 'resources.arsc' || lower.endsWith('/resources.arsc')) {
+    return 'arsc';
+  }
+  if (lower.startsWith('res/')) {
+    return 'resources';
+  }
+  if (lower.startsWith('smali') || lower.endsWith('.smali')) {
+    return 'smali';
+  }
+  if (/^classes\d*\.dex$/.test(lower) || lower.endsWith('.dex')) {
+    return 'dex';
+  }
+  if (lower.startsWith('lib/') || lower.endsWith('.so')) {
+    return 'native_lib';
+  }
+  if (lower.startsWith('assets/')) {
+    return 'assets';
+  }
+  if (lower.startsWith('meta-inf/')) {
+    return 'meta_inf';
+  }
+  return 'other';
+}
+
+function addStages(target: Set<RebuildStage>, stages: ReadonlyArray<RebuildStage>): void {
+  for (const stage of stages) {
+    target.add(stage);
+  }
+}
+
+/**
+ * Pure APK rebuild impact closure analyzer.
+ * Expands directly changed APK entry paths via optional dependency edges using
+ * cycle-safe BFS, classifies affected entry categories, and maps them to the
+ * minimal safe subset of canonical rebuild stages to execute vs reuse.
+ */
+export function analyzeApkRebuildImpactClosure(
+  input: ApkImpactClosureInput,
+): ApkImpactClosureReport {
+  const rejectedUnsafePaths: string[] = [];
+  const directSet = new Set<string>();
+
+  for (const rawPath of input.changedPaths) {
+    const normalized = normalizeSafeRepoPath(rawPath);
+    if (!normalized) {
+      rejectedUnsafePaths.push(rawPath);
+      continue;
+    }
+    directSet.add(normalized);
+  }
+
+  const directlyChangedPaths = Array.from(directSet).sort();
+
+  const normalizedDeps = new Map<string, string[]>();
+  if (input.entryDependentsByPath) {
+    for (const [rawSource, rawTargets] of Object.entries(input.entryDependentsByPath)) {
+      const source = normalizeSafeRepoPath(rawSource);
+      if (!source) continue;
+      const targets: string[] = [];
+      for (const rawTarget of rawTargets) {
+        const target = normalizeSafeRepoPath(rawTarget);
+        if (target) targets.push(target);
+      }
+      if (targets.length > 0) {
+        normalizedDeps.set(source, targets);
+      }
+    }
+  }
+
+  // Cycle-safe BFS across reverse dependents to compute full transitive impact.
+  const visited = new Set<string>(directlyChangedPaths);
+  const queue: string[] = [...directlyChangedPaths];
+  const transitiveSet = new Set<string>();
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const dependents = normalizedDeps.get(current) ?? [];
+    for (const dep of dependents) {
+      if (visited.has(dep)) continue;
+      visited.add(dep);
+      if (!directSet.has(dep)) {
+        transitiveSet.add(dep);
+      }
+      queue.push(dep);
+    }
+  }
+
+  const transitiveImpactedPaths = Array.from(transitiveSet).sort();
+  const allImpactedPaths = Array.from(visited).sort();
+
+  const categorySet = new Set<ApkEntryChangeCategory>();
+  for (const entryPath of allImpactedPaths) {
+    categorySet.add(classifyApkEntryChange(entryPath));
+  }
+  const categoriesTouched = Array.from(categorySet).sort() as ApkEntryChangeCategory[];
+
+  const rerunSet = new Set<RebuildStage>();
+  const invalidationReasons: string[] = [];
+  let riskLevel: ImpactRiskLevel = 'low';
+  let requiresNative16KbAlignmentCheck = false;
+
+  if (input.mode === 'clean') {
+    addStages(rerunSet, APK_REBUILD_STAGE_ORDER);
+    invalidationReasons.push('Clean build mode forces all 10 pipeline stages to execute.');
+    riskLevel = raiseRisk(riskLevel, 'high');
+  }
+
+  if (input.hasToolchainChange) {
+    addStages(rerunSet, APK_REBUILD_STAGE_ORDER);
+    invalidationReasons.push('Toolchain identity or version changed; full rebuild required.');
+    riskLevel = raiseRisk(riskLevel, 'high');
+  }
+
+  if (categorySet.has('manifest')) {
+    addStages(rerunSet, [
+      'COMPILE_RESOURCES',
+      'PACKAGE_APK',
+      'ALIGN_APK',
+      'SIGN_APK',
+      'VERIFY_OUTPUT',
+      'COMPARE_AND_REPORT',
+    ]);
+    invalidationReasons.push('AndroidManifest.xml changed; resource linking, repackaging, alignment, signing, and verification required.');
+    riskLevel = raiseRisk(riskLevel, 'critical');
+  }
+
+  if (categorySet.has('arsc') || categorySet.has('resources')) {
+    addStages(rerunSet, [
+      'COMPILE_RESOURCES',
+      'PACKAGE_APK',
+      'ALIGN_APK',
+      'SIGN_APK',
+      'VERIFY_OUTPUT',
+      'COMPARE_AND_REPORT',
+    ]);
+    invalidationReasons.push('Resource XML or resources.arsc changed; COMPILE_RESOURCES and downstream packaging stages invalidated.');
+    riskLevel = raiseRisk(riskLevel, categorySet.has('arsc') ? 'high' : 'medium');
+  }
+
+  if (categorySet.has('smali') || categorySet.has('dex')) {
+    addStages(rerunSet, [
+      'ASSEMBLE_SMALI',
+      'PACKAGE_APK',
+      'ALIGN_APK',
+      'SIGN_APK',
+      'VERIFY_OUTPUT',
+      'COMPARE_AND_REPORT',
+    ]);
+    invalidationReasons.push('Smali or DEX entry changed; ASSEMBLE_SMALI and downstream packaging stages invalidated.');
+    riskLevel = raiseRisk(riskLevel, 'medium');
+  }
+
+  if (categorySet.has('native_lib')) {
+    addStages(rerunSet, [
+      'PACKAGE_APK',
+      'ALIGN_APK',
+      'SIGN_APK',
+      'VERIFY_OUTPUT',
+      'COMPARE_AND_REPORT',
+    ]);
+    requiresNative16KbAlignmentCheck = true;
+    invalidationReasons.push('Native shared library (.so) changed; repackaging and 4-byte / 16 KiB alignment verification required.');
+    riskLevel = raiseRisk(riskLevel, 'high');
+  }
+
+  if (categorySet.has('assets')) {
+    addStages(rerunSet, [
+      'PACKAGE_APK',
+      'ALIGN_APK',
+      'SIGN_APK',
+      'VERIFY_OUTPUT',
+      'COMPARE_AND_REPORT',
+    ]);
+    invalidationReasons.push('Asset entry changed; resource linking and smali assembly skipped, starting at PACKAGE_APK.');
+  }
+
+  if (categorySet.has('meta_inf')) {
+    addStages(rerunSet, [
+      'PACKAGE_APK',
+      'ALIGN_APK',
+      'SIGN_APK',
+      'VERIFY_OUTPUT',
+      'COMPARE_AND_REPORT',
+    ]);
+    invalidationReasons.push('META-INF entry changed; legacy signatures must be stripped, repackaged, and re-signed.');
+    riskLevel = raiseRisk(riskLevel, 'medium');
+  }
+
+  if (categorySet.has('other')) {
+    addStages(rerunSet, [
+      'RECONSTRUCT_STAGING',
+      'COMPILE_RESOURCES',
+      'ASSEMBLE_SMALI',
+      'PACKAGE_APK',
+      'ALIGN_APK',
+      'SIGN_APK',
+      'VERIFY_OUTPUT',
+      'COMPARE_AND_REPORT',
+    ]);
+    invalidationReasons.push('Unclassified APK entry changed; conservatively rerunning staging, compile, assemble, and packaging stages.');
+    riskLevel = raiseRisk(riskLevel, 'medium');
+  }
+
+  if (input.hasSigningProfileChange) {
+    addStages(rerunSet, ['SIGN_APK', 'VERIFY_OUTPUT', 'COMPARE_AND_REPORT']);
+    invalidationReasons.push('Signing profile changed; SIGN_APK, VERIFY_OUTPUT, and COMPARE_AND_REPORT must rerun.');
+    riskLevel = raiseRisk(riskLevel, 'medium');
+  }
+
+  if (allImpactedPaths.length >= 10) {
+    riskLevel = raiseRisk(riskLevel, 'high');
+    invalidationReasons.push(`Wide transitive APK impact closure (${allImpactedPaths.length} entries).`);
+  }
+
+  if (invalidationReasons.length === 0) {
+    invalidationReasons.push('No APK entries or signing/toolchain inputs changed; all stages are cache-eligible.');
+  }
+
+  const stagesToRun = APK_REBUILD_STAGE_ORDER.filter((stage) => rerunSet.has(stage));
+  const stagesToReuse = APK_REBUILD_STAGE_ORDER.filter((stage) => !rerunSet.has(stage));
+
+  return {
+    mode: input.mode,
+    directlyChangedPaths,
+    transitiveImpactedPaths,
+    allImpactedPaths,
+    categoriesTouched,
+    rejectedUnsafePaths,
+    stagesToRun,
+    stagesToReuse,
+    invalidationReasons,
+    requiresNative16KbAlignmentCheck,
+    riskLevel,
+  };
+}
+

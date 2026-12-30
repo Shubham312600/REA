@@ -116,7 +116,7 @@ describe('Local Execution Batch 10: ReaPackageInstallerPlugin & Split APK Harden
 
   it('hardens ReaPackageInstallerPlugin.kt with strict package regex, multi-signer checks, and safe split archive staging', () => {
     const src = readFileSync('native/android/plugins/ReaPackageInstallerPlugin.kt', 'utf8');
-    assert.match(src, /put\("pluginVersion", "1\.5\.0"\)/);
+    assert.match(src, /put\("pluginVersion", "1\.6\.0"\)/);
     assert.match(src, /private val PACKAGE_NAME_RE = Regex\("\^\[A-Za-z\]\[A-Za-z0-9_\]\*\(\\\\\.\[A-Za-z\]\[A-Za-z0-9_\]\*\)\+\$"\)/);
     assert.match(src, /private const val MAX_SPLIT_APK_COUNT = 64/);
     assert.match(src, /private const val MAX_EXPANSION_RATIO = 20L/);
