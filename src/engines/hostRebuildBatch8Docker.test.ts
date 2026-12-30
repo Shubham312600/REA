@@ -16,6 +16,9 @@ describe('Batch 8 — Docker Host Rebuild Worker Recipe & Runtime Smoke', () => 
     assert.match(dockerfile, /CMD \["tsx", "server\/rebuild\/hostServer\.ts"\]/);
     assert.doesNotMatch(dockerfile, /--experimental-strip-types/);
     assert.doesNotMatch(dockerfile, /REA_REBUILD_BEARER_TOKEN=/);
+    assert.match(dockerfile, /bitbucket\.org\/JesusFreke\/smali\/downloads\/baksmali-\$\{SMALI_VERSION\}\.jar/);
+    assert.match(dockerfile, /bitbucket\.org\/JesusFreke\/smali\/downloads\/smali-\$\{SMALI_VERSION\}\.jar/);
+    assert.doesNotMatch(dockerfile, /github\.com\/JesusFreke\/smali\/releases/);
     assert.doesNotMatch(dockerfile, /storePassword|keyPassword|PRIVATE KEY/i);
   });
 

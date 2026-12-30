@@ -35,9 +35,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && sdkmanager "build-tools;${ANDROID_BUILD_TOOLS_VERSION}" \
     && curl -fsSL "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar" -o /opt/apktool.jar \
     && printf '#!/bin/sh\nexec java -jar /opt/apktool.jar "$@"\n' > /usr/local/bin/apktool \
-    && curl -fsSL "https://github.com/JesusFreke/smali/releases/download/v${SMALI_VERSION}/baksmali-${SMALI_VERSION}.jar" -o /opt/baksmali.jar \
+    && curl -fsSL "https://bitbucket.org/JesusFreke/smali/downloads/baksmali-${SMALI_VERSION}.jar" -o /opt/baksmali.jar \
     && printf '#!/bin/sh\nexec java -jar /opt/baksmali.jar "$@"\n' > /usr/local/bin/baksmali \
-    && curl -fsSL "https://github.com/JesusFreke/smali/releases/download/v${SMALI_VERSION}/smali-${SMALI_VERSION}.jar" -o /opt/smali.jar \
+    && curl -fsSL "https://bitbucket.org/JesusFreke/smali/downloads/smali-${SMALI_VERSION}.jar" -o /opt/smali.jar \
     && printf '#!/bin/sh\nexec java -jar /opt/smali.jar "$@"\n' > /usr/local/bin/smali \
     && chmod +x /usr/local/bin/apktool /usr/local/bin/baksmali /usr/local/bin/smali \
     && useradd --create-home --shell /usr/sbin/nologin rea \
