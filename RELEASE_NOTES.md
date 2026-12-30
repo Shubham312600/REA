@@ -1,3 +1,11 @@
+# REA v2.0.122 (`versionCode: 224`, tag `v2.0.122`)
+
+- **Promotion Decision:** `NO-GO` *(Batch 7 CI passed on `v2.0.117`; Batch 8 Docker worker verified live in GitHub Codespaces on `crispy memory`; overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Fix — Prevent Queued Run Pile-Ups in `.github/workflows/android-apk.yml`:**
+  - Changed `concurrency.cancel-in-progress` from static `false` to `${{ !startsWith(github.ref, 'refs/tags/') }}` so superseded pushes and manual runs on `main` automatically cancel older queued runs while preserving immutable tag release runs.
+  - Bumped app version from `2.0.121` (`versionCode: 223`) to **`2.0.122` (`versionCode: 224`)** across all parity files and synced `package-lock.json` (`2.0.122`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.122` from your workstation or GitHub integration.
+
 # REA v2.0.121 (`versionCode: 223`, tag `v2.0.121`)
 
 - **Promotion Decision:** `NO-GO` *(Batch 7 CI passed on `v2.0.117`; overall posture stays `NO-GO` until the Batch 8 Docker host worker boots cleanly in GitHub Codespaces and Batch 9 physical Android 12–16 device acceptance tests pass).*
