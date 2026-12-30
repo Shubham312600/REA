@@ -1,3 +1,12 @@
+# REA v2.0.109 (`versionCode: 211`, tag `v2.0.109`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation passes on `v2.0.109`, bundling `smali`/`aapt2`/`apksig` or deploying the external host worker, external security/dependency audits, and physical Android 12–16 device acceptance tests pass; note that Shizuku `13.1.5` Maven resolution passed in CI on `v2.0.108`).*
+- **Fix — Android CI `:app:compileDebugKotlin` Error in `ReaWorkspacePlugin.kt`:**
+  - Replaced unresolved `computeFileSha256(targetFile)` call in `native/android/plugins/ReaWorkspacePlugin.kt` (`writeBuildSnapshotChunk`, line 888) with `computeSha256(targetFile).second` matching the class helper defined at line 163.
+  - Added regression guard in `src/engines/apkBuildBatch1Closure.test.ts` ensuring `ReaWorkspacePlugin.kt` never calls `computeFileSha256`.
+  - Bumped app version from `2.0.108` (`versionCode: 210`) to **`2.0.109` (`versionCode: 211`)** across all parity files.
+- **Git Note:** No `.git` directory exists inside the build container; push `v2.0.109` via the GitHub integration (keep existing `src/features/build/` and `src/components/build/` files intact in Git).
+
 # REA v2.0.108 (`versionCode: 210`, tag `v2.0.108`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, bundling `smali`/`aapt2`/`apksig`, external host worker deployment, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

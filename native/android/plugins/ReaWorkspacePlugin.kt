@@ -885,8 +885,9 @@ class ReaWorkspacePlugin : Plugin() {
                 val newSize = targetFile.length()
                 var verifiedDigest: String? = null
                 if (isFinal) {
-                    verifiedDigest = computeFileSha256(targetFile)
-                    if (!expectedFinalSha256.isNullOrEmpty() && !verifiedDigest.equals(expectedFinalSha256, ignoreCase = true)) {
+                    val computedDigest = computeSha256(targetFile).second
+                    verifiedDigest = computedDigest
+                    if (!expectedFinalSha256.isNullOrEmpty() && !computedDigest.equals(expectedFinalSha256, ignoreCase = true)) {
                         call.reject("Final snapshot file SHA-256 mismatch.", "HASH_MISMATCH")
                         return@execute
                     }

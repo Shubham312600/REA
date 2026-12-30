@@ -34,6 +34,10 @@ describe('APK Build Batch 1 Closure: Snapshots, Intake Inventory & Digital Twin'
     assert.match(source, /resolveSafeChild\(/);
     assert.match(source, /BUILD_SNAPSHOT_CREATE/);
 
+    // Ensure writeBuildSnapshotChunk calls the local computeSha256 helper (not computeFileSha256).
+    assert.doesNotMatch(source, /\bcomputeFileSha256\b/);
+    assert.match(source, /computeSha256\(targetFile\)\.second/);
+
     // Verify strict zero-shell / no-exec policy in the plugin.
     assert.doesNotMatch(source, /\bRuntime\.getRuntime\(\)\.exec\b/);
     assert.doesNotMatch(source, /\bProcessBuilder\b/);
