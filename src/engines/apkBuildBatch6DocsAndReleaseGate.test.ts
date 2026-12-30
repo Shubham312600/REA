@@ -41,7 +41,7 @@ describe('Batch 6 — Docs Sync (apkBuild/) & Final In-Repo Release Gate', () =>
     assert.doesNotMatch(audit, /On-Device APK Compiler .*Not implemented/i);
   });
 
-  it('maintains strict version parity on v2.1.1 / versionCode 228 across code, locks, and docs', () => {
+  it('maintains strict version parity on v2.1.2 / versionCode 229 across code, locks, and docs', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
     const lock = JSON.parse(readFileSync('package-lock.json', 'utf8')) as {
       version: string;
@@ -51,16 +51,16 @@ describe('Batch 6 — Docs Sync (apkBuild/) & Final In-Repo Release Gate', () =>
     const matrix = readFileSync('docs/device-tests/LOCAL_EXECUTION_ANDROID_12_16_MATRIX.md', 'utf8');
     const checklist = readFileSync('docs/RELEASE_CHECKLIST.md', 'utf8');
 
-    assert.equal(pkg.version, '2.1.1');
-    assert.equal(lock.version, '2.1.1');
-    assert.equal(lock.packages?.['']?.version, '2.1.1');
-    assert.equal(APP_BUILD_INFO.versionName, '2.1.1');
-    assert.equal(APP_BUILD_INFO.versionCode, 228);
-    assert.equal(TESTING_LAB_VERSION, '2.1.1');
-    assert.match(releaseNotes, /^# REA v2\.1\.1/);
+    assert.equal(pkg.version, '2.1.2');
+    assert.equal(lock.version, '2.1.2');
+    assert.equal(lock.packages?.['']?.version, '2.1.2');
+    assert.equal(APP_BUILD_INFO.versionName, '2.1.2');
+    assert.equal(APP_BUILD_INFO.versionCode, 229);
+    assert.equal(TESTING_LAB_VERSION, '2.1.2');
+    assert.match(releaseNotes, /^# REA v2\.1\.2/);
     assert.match(releaseNotes, /NO-GO/);
-    assert.match(matrix, /`2\.1\.1`\s*\/\s*`228`/);
-    assert.match(checklist, /2\.1\.1/);
-    assert.match(checklist, /228/);
+    assert.match(matrix, /`2\.1\.2`\s*\/\s*`229`/);
+    assert.match(checklist, /2\.1\.2/);
+    assert.match(checklist, /229/);
   });
 });
