@@ -469,9 +469,11 @@ export function createHostStageExecutor(
           if (!inputApk || !outDir) {
             return { ok: false, code: 'INVALID_STAGE_PATH', status: 400, message: 'Contained inputApkRelativePath and stagingDirRelativePath are required.' };
           }
+          const frameDir = path.join(cwd, '.apktool-framework');
+          if (usingDefaultExec) mkdirSync(frameDir, { recursive: true });
           const res = await runExec(
             apktool.binary,
-            ['d', '-q', '-f', '-o', outDir, inputApk],
+            ['d', '-q', '-f', '--frame-path', frameDir, '-o', outDir, inputApk],
             { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
           );
           return {
@@ -526,9 +528,11 @@ export function createHostStageExecutor(
               message: 'Staging directory does not exist in worker workspace. Run DECODE_AND_STAGE first.',
             };
           }
+          const frameDir = path.join(cwd, '.apktool-framework');
+          if (usingDefaultExec) mkdirSync(frameDir, { recursive: true });
           const res = await runExec(
             apktool.binary,
-            ['b', '-q', stagingDir, '-o', outApk],
+            ['b', '-q', '--frame-path', frameDir, stagingDir, '-o', outApk],
             { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
           );
           const digest = await readOutputFileDigestIfExists(outApk);

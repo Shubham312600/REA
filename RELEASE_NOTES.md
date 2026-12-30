@@ -1,3 +1,11 @@
+# REA v2.1.7 (`versionCode: 234`, tag `v2.1.7`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Fix — Writable `apktool --frame-path` on Read-Only Docker Containers:**
+  - Updated `DECODE_AND_STAGE`, `REBUILD_RESOURCES`, and `PACKAGE_APK` in `server/rebuild/stageExecutor.ts` to create and pass `--frame-path /home/rea/workspace/.apktool-framework` (inside the writable workspace volume) instead of failing with `Can't create directory: (/home/rea/.local/share/apktool/framework)` under `read_only: true`.
+  - Bumped version from `2.1.6` (`versionCode: 233`) to **`2.1.7` (`versionCode: 234`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.7`) via the GitHub panel to trigger the **Public Android Release** workflow.
+
 # REA v2.1.6 (`versionCode: 233`, tag `v2.1.6`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*

@@ -1,6 +1,6 @@
 # REA APK Reconstruction — Complete Repository Audit
 
-> **Version Baseline:** `v2.1.6` (`versionCode: 233`) — *Updated through Post-Audit Batch 6 (`apkBuild/` path sync & final in-repo release gate).*  
+> **Version Baseline:** `v2.1.7` (`versionCode: 234`) — *Updated through Post-Audit Batch 6 (`apkBuild/` path sync & final in-repo release gate).*  
 > **Overall Autonomous Compiler Status:** **`SOURCE-COMPLETE (PENDING EXTERNAL CI, `libaapt2.so`/HOST WORKER DEPLOY & DEVICE TESTS)`**  
 > **Public Release Decision:** **`NO-GO`** *(pending remote CI Gradle/Kotlin compilation of `apksig:8.7.3` + `smali:3.0.10`, ABI-matched `libaapt2.so` or deployed Docker host worker, external security/dependency audits, and physical Android 12–16 device acceptance).*
 
