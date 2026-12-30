@@ -382,7 +382,7 @@ export function createHostStageExecutor(
 ): (
   params: HostStageExecutionParams,
 ) => Promise<RebuildServiceResult<{ detail: string; output?: Record<string, unknown> }>> {
-  const timeoutMs = Math.max(1_000, Math.min(options.stageTimeoutMs ?? 120_000, 600_000));
+  const timeoutMs = Math.max(1_000, Math.min(options.stageTimeoutMs ?? 300_000, 600_000));
   const probeFn = options.probeToolchain ?? (() => probeHostAndroidToolchain());
   const signingProfileMap = new Map(
     (options.signingProfiles ?? []).map((p) => [p.profileId, p]),
@@ -471,8 +471,8 @@ export function createHostStageExecutor(
           }
           const res = await runExec(
             apktool.binary,
-            ['d', '-f', '-o', outDir, inputApk],
-            { cwd, timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 },
+            ['d', '-q', '-f', '-o', outDir, inputApk],
+            { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
           );
           return {
             ok: true,
@@ -493,7 +493,7 @@ export function createHostStageExecutor(
           const res = await runExec(
             smali.binary,
             ['assemble', smaliDir, '-o', outDex],
-            { cwd, timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 },
+            { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
           );
           const digest = await readOutputFileDigestIfExists(outDex);
           return {
@@ -520,8 +520,8 @@ export function createHostStageExecutor(
           }
           const res = await runExec(
             apktool.binary,
-            ['b', stagingDir, '-o', outApk],
-            { cwd, timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 },
+            ['b', '-q', stagingDir, '-o', outApk],
+            { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
           );
           const digest = await readOutputFileDigestIfExists(outApk);
           return {
@@ -549,14 +549,14 @@ export function createHostStageExecutor(
           const alignRes = await runExec(
             zipalign.binary,
             buildZipalignArgs(inputApk, outApk, alignNative16Kb),
-            { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+            { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 },
           );
           // Independently verify alignment immediately after running zipalign.
           try {
             await runExec(
               zipalign.binary,
               buildZipalignVerifyArgs(outApk, alignNative16Kb),
-              { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+              { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 },
             );
           } catch (verifyErr) {
             const vMsg = verifyErr instanceof Error ? verifyErr.message : String(verifyErr);

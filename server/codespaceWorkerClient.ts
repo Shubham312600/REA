@@ -254,7 +254,7 @@ export async function runCodespaceWorkerStage(
   };
 
   const fetchImpl = options?.fetchImpl ?? fetch;
-  const timeoutMs = options?.timeoutMs ?? 60_000;
+  const timeoutMs = options?.timeoutMs ?? 300_000;
 
   let res: Response;
   try {
