@@ -72,6 +72,14 @@ import {
   type WarRoomAlertSeverity,
   type WarRoomAlertStatus,
 } from './alertAggregator.ts';
+import {
+  buildWarRoomBuildReadModelSummary,
+  ingestBuildEventIntoWarRoom,
+} from './warRoomBuildBridge.ts';
+import {
+  findForbiddenSecretKeys,
+  type BuildJobRecord,
+} from '../../src/features/build/buildContracts.ts';
 import type {
   AgentJobRecord,
   AuditAction,
@@ -3303,6 +3311,105 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     res.json({
       ok: true,
       regressions: orchestrator.buildInvestigator.listRegressions(caller.ownerId, limit),
+    });
+  });
+
+  // POST /workforce/build/events — ingest redacted APK build events into War Room alerts & investigator
+  router.post('/workforce/build/events', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
+    const body = (req.body ?? {}) as {
+      projectId?: unknown;
+      job?: unknown;
+      rawFailureLog?: unknown;
+    };
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    if (!projectId || projectId.length > 128) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_PROJECT_ID',
+        message: 'A valid projectId string (1-128 chars) is required.',
+      });
+      return;
+    }
+    if (!body.job || typeof body.job !== 'object' || Array.isArray(body.job)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_BUILD_JOB',
+        message: 'job object is required.',
+      });
+      return;
+    }
+    const forbidden = findForbiddenSecretKeys(body.job);
+    if (forbidden.length > 0) {
+      res.status(400).json({
+        ok: false,
+        code: 'FORBIDDEN_SECRET_FIELD',
+        message: `Refusing build event containing forbidden secret key(s): ${forbidden.join(', ')}`,
+      });
+      return;
+    }
+    const candidateJob = body.job as Partial<BuildJobRecord>;
+    if (
+      typeof candidateJob.jobId !== 'string' ||
+      !candidateJob.jobId.trim() ||
+      !Array.isArray(candidateJob.stages)
+    ) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_BUILD_JOB',
+        message: 'job.jobId and job.stages[] are required.',
+      });
+      return;
+    }
+    const safeJob: BuildJobRecord = {
+      ...(candidateJob as BuildJobRecord),
+      projectId,
+    };
+    const result = ingestBuildEventIntoWarRoom(
+      {
+        ownerId: caller.ownerId,
+        projectId,
+        job: safeJob,
+        rawFailureLog: typeof body.rawFailureLog === 'string' ? body.rawFailureLog : null,
+      },
+      {
+        alerts: orchestrator.alerts,
+        buildInvestigator: orchestrator.buildInvestigator,
+      },
+    );
+    const openBuildAlerts = orchestrator.alerts
+      .listAlerts({ ownerId: caller.ownerId, projectId, status: 'open' })
+      .filter((a) => a.sourceType === 'apk_build_job').length;
+    const readModel = buildWarRoomBuildReadModelSummary({
+      job: safeJob,
+      openBuildAlerts,
+      externalCiVerified: false,
+      hardwareMatrixVerified: false,
+    });
+    res.json({ ok: true, result, readModel });
+  });
+
+  // GET /workforce/build/summary — owner/project-scoped APK build War Room alert summary
+  router.get('/workforce/build/summary', (req, res) => {
+    const caller = requireCaller(req, res);
+    if (!caller) return;
+    const projectId = typeof req.query['projectId'] === 'string' ? req.query['projectId'].trim() : undefined;
+    const openAlerts = orchestrator.alerts
+      .listAlerts({ ownerId: caller.ownerId, projectId, status: 'open' })
+      .filter((a) => a.sourceType === 'apk_build_job');
+    res.json({
+      ok: true,
+      projectId: projectId ?? null,
+      openBuildAlerts: openAlerts.length,
+      preservesCoreAgentTopology: true,
+      coreAgentCount: CORE_AGENT_IDS.length,
+      releaseDecision: 'NO-GO',
+      externalGatesPending: [
+        'Remote GitHub Actions Kotlin/Gradle & CI build verification',
+        'Physical Android 12–16 device acceptance matrix',
+      ],
     });
   });
 

@@ -1,30 +1,17 @@
-/**
- * Binary Android XML (AXML) and resources.arsc structural validator.
- * Reuses `isBinaryXml` and `decodeStringPool` from `src/engines/binaryXmlDecoder.ts`.
- */
-
-import { decodeStringPool, isBinaryXml } from '../../engines/binaryXmlDecoder';
-
-export interface BinaryChunkIssue {
-  code:
-    | 'BINARY_TOO_SMALL'
-    | 'INVALID_CHUNK_TYPE'
-    | 'CHUNK_OUT_OF_BOUNDS'
-    | 'UNBALANCED_XML_ELEMENTS'
-    | 'UNBALANCED_NAMESPACES'
-    | 'EMPTY_ARSC_PACKAGES'
-    | 'STRING_POOL_ERROR';
+export interface BinaryXmlIssue {
+  code: string;
   message: string;
+  entryName: string;
 }
 
-export interface BinaryXmlValidationReport {
+export interface BinaryXmlValidationResult {
   ok: boolean;
   entryName: string;
   stringCount: number;
   resourceMapCount: number;
   elementCount: number;
   maxDepth: number;
-  issues: BinaryChunkIssue[];
+  issues: BinaryXmlIssue[];
 }
 
 export interface ArscPackageSummary {
@@ -32,31 +19,41 @@ export interface ArscPackageSummary {
   name: string;
 }
 
-export interface ArscValidationReport {
+export interface ArscValidationResult {
   ok: boolean;
   entryName: string;
   declaredPackageCount: number;
-  globalStringCount: number;
   packages: ArscPackageSummary[];
-  issues: BinaryChunkIssue[];
+  globalStringCount: number;
+  issues: BinaryXmlIssue[];
 }
 
-function readUtf16LeName(bytes: Uint8Array, start: number, maxBytes: number): string {
+const RES_STRING_POOL_TYPE = 0x0001;
+const RES_TABLE_TYPE = 0x0002;
+const RES_XML_TYPE = 0x0003;
+const RES_XML_START_NAMESPACE_TYPE = 0x0100;
+const RES_XML_END_NAMESPACE_TYPE = 0x0101;
+const RES_XML_START_ELEMENT_TYPE = 0x0102;
+const RES_XML_END_ELEMENT_TYPE = 0x0103;
+const RES_XML_RESOURCE_MAP_TYPE = 0x0180;
+const RES_TABLE_PACKAGE_TYPE = 0x0200;
+
+function readUtf16LeNullTerminated(bytes: Uint8Array, start: number, maxBytes: number): string {
   const end = Math.min(bytes.byteLength, start + maxBytes);
-  let out = '';
+  const chars: number[] = [];
   for (let i = start; i + 1 < end; i += 2) {
-    const code = bytes[i] | (bytes[i + 1] << 8);
-    if (code === 0) break;
-    out += String.fromCharCode(code);
+    const codeUnit = bytes[i] | (bytes[i + 1] << 8);
+    if (codeUnit === 0) break;
+    chars.push(codeUnit);
   }
-  return out;
+  return String.fromCharCode(...chars);
 }
 
 export function validateCompiledBinaryXml(
   bytes: Uint8Array,
   entryName = 'AndroidManifest.xml',
-): BinaryXmlValidationReport {
-  const issues: BinaryChunkIssue[] = [];
+): BinaryXmlValidationResult {
+  const issues: BinaryXmlIssue[] = [];
   if (bytes.byteLength < 8) {
     return {
       ok: false,
@@ -65,10 +62,22 @@ export function validateCompiledBinaryXml(
       resourceMapCount: 0,
       elementCount: 0,
       maxDepth: 0,
-      issues: [{ code: 'BINARY_TOO_SMALL', message: `${entryName} is smaller than 8 bytes.` }],
+      issues: [
+        {
+          code: 'BINARY_TOO_SMALL',
+          message: `${entryName} is too small (${bytes.byteLength} bytes) for a valid AXML header.`,
+          entryName,
+        },
+      ],
     };
   }
-  if (!isBinaryXml(bytes)) {
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const rootType = view.getUint16(0, true);
+  const rootHeaderSize = view.getUint16(2, true);
+  const rootSize = view.getUint32(4, true);
+
+  if (rootType !== RES_XML_TYPE) {
     return {
       ok: false,
       entryName,
@@ -76,22 +85,26 @@ export function validateCompiledBinaryXml(
       resourceMapCount: 0,
       elementCount: 0,
       maxDepth: 0,
-      issues: [{ code: 'INVALID_CHUNK_TYPE', message: `${entryName} does not start with RES_XML_TYPE (0x0003).` }],
+      issues: [
+        {
+          code: 'INVALID_CHUNK_TYPE',
+          message: `${entryName} root chunk type 0x${rootType.toString(16)} is not RES_XML_TYPE (0x0003).`,
+          entryName,
+        },
+      ],
     };
   }
 
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const rootHeaderSize = view.getUint16(2, true);
-  const rootSize = view.getUint32(4, true);
-  if (rootSize > bytes.byteLength || rootHeaderSize < 8) {
+  if (rootHeaderSize < 8 || rootSize < rootHeaderSize || rootSize > bytes.byteLength) {
     issues.push({
       code: 'CHUNK_OUT_OF_BOUNDS',
-      message: `${entryName} root chunk size (${rootSize}) exceeds buffer length (${bytes.byteLength}).`,
+      message: `${entryName} root chunk size (${rootSize}) exceeds buffer bounds (${bytes.byteLength}).`,
+      entryName,
     });
   }
 
-  const limit = Math.min(bytes.byteLength, rootSize);
-  let offset = Math.max(8, rootHeaderSize);
+  const limit = Math.min(rootSize, bytes.byteLength);
+  let offset = rootHeaderSize;
   let stringCount = 0;
   let resourceMapCount = 0;
   let elementCount = 0;
@@ -101,31 +114,31 @@ export function validateCompiledBinaryXml(
 
   while (offset + 8 <= limit) {
     const chunkType = view.getUint16(offset, true);
-    const headerSize = view.getUint16(offset + 2, true);
+    const chunkHeaderSize = view.getUint16(offset + 2, true);
     const chunkSize = view.getUint32(offset + 4, true);
 
-    if (chunkSize < 8 || offset + chunkSize > limit) {
+    if (chunkSize < 8 || chunkHeaderSize > chunkSize || offset + chunkSize > limit) {
       issues.push({
         code: 'CHUNK_OUT_OF_BOUNDS',
-        message: `${entryName} contains invalid or out-of-bounds chunk at offset ${offset} (size=${chunkSize}).`,
+        message: `${entryName} child chunk at offset ${offset} has invalid size (${chunkSize}).`,
+        entryName,
       });
       break;
     }
 
-    if (chunkType === 0x0001) {
-      const pool = decodeStringPool(bytes, offset);
-      stringCount = pool.strings.length;
-    } else if (chunkType === 0x0180) {
-      resourceMapCount = Math.max(0, Math.floor((chunkSize - headerSize) / 4));
-    } else if (chunkType === 0x0100) {
+    if (chunkType === RES_STRING_POOL_TYPE && chunkSize >= 28) {
+      stringCount += view.getUint32(offset + 8, true);
+    } else if (chunkType === RES_XML_RESOURCE_MAP_TYPE) {
+      resourceMapCount += Math.floor((chunkSize - chunkHeaderSize) / 4);
+    } else if (chunkType === RES_XML_START_NAMESPACE_TYPE) {
       nsDepth += 1;
-    } else if (chunkType === 0x0101) {
+    } else if (chunkType === RES_XML_END_NAMESPACE_TYPE) {
       nsDepth -= 1;
-    } else if (chunkType === 0x0102) {
+    } else if (chunkType === RES_XML_START_ELEMENT_TYPE) {
       elementCount += 1;
       depth += 1;
       if (depth > maxDepth) maxDepth = depth;
-    } else if (chunkType === 0x0103) {
+    } else if (chunkType === RES_XML_END_ELEMENT_TYPE) {
       depth -= 1;
     }
 
@@ -135,13 +148,15 @@ export function validateCompiledBinaryXml(
   if (depth !== 0) {
     issues.push({
       code: 'UNBALANCED_XML_ELEMENTS',
-      message: `${entryName} has unbalanced XML element chunks (final depth=${depth}).`,
+      message: `${entryName} has unbalanced XML element nesting (final depth=${depth}).`,
+      entryName,
     });
   }
   if (nsDepth !== 0) {
     issues.push({
-      code: 'UNBALANCED_NAMESPACES',
-      message: `${entryName} has unbalanced namespace chunks (final depth=${nsDepth}).`,
+      code: 'UNBALANCED_XML_NAMESPACES',
+      message: `${entryName} has unbalanced XML namespace declarations (final depth=${nsDepth}).`,
+      entryName,
     });
   }
 
@@ -159,16 +174,22 @@ export function validateCompiledBinaryXml(
 export function validateCompiledArscTable(
   bytes: Uint8Array,
   entryName = 'resources.arsc',
-): ArscValidationReport {
-  const issues: BinaryChunkIssue[] = [];
+): ArscValidationResult {
+  const issues: BinaryXmlIssue[] = [];
   if (bytes.byteLength < 12) {
     return {
       ok: false,
       entryName,
       declaredPackageCount: 0,
-      globalStringCount: 0,
       packages: [],
-      issues: [{ code: 'BINARY_TOO_SMALL', message: `${entryName} is smaller than 12 bytes.` }],
+      globalStringCount: 0,
+      issues: [
+        {
+          code: 'BINARY_TOO_SMALL',
+          message: `${entryName} is too small (${bytes.byteLength} bytes) for a valid ResTable header.`,
+          entryName,
+        },
+      ],
     };
   }
 
@@ -178,62 +199,72 @@ export function validateCompiledArscTable(
   const rootSize = view.getUint32(4, true);
   const declaredPackageCount = view.getUint32(8, true);
 
-  if (rootType !== 0x0002) {
+  if (rootType !== RES_TABLE_TYPE) {
     return {
       ok: false,
       entryName,
-      declaredPackageCount,
-      globalStringCount: 0,
+      declaredPackageCount: 0,
       packages: [],
+      globalStringCount: 0,
       issues: [
         {
           code: 'INVALID_CHUNK_TYPE',
-          message: `${entryName} root chunk type (0x${rootType.toString(16)}) is not RES_TABLE_TYPE (0x0002).`,
+          message: `${entryName} root chunk type 0x${rootType.toString(16)} is not RES_TABLE_TYPE (0x0002).`,
+          entryName,
         },
       ],
     };
   }
 
-  if (rootSize > bytes.byteLength || rootHeaderSize < 12) {
+  if (rootHeaderSize < 12 || rootSize < rootHeaderSize || rootSize > bytes.byteLength) {
     issues.push({
       code: 'CHUNK_OUT_OF_BOUNDS',
-      message: `${entryName} root size (${rootSize}) exceeds buffer length (${bytes.byteLength}).`,
+      message: `${entryName} root chunk size (${rootSize}) exceeds buffer bounds (${bytes.byteLength}).`,
+      entryName,
     });
   }
 
-  const limit = Math.min(bytes.byteLength, rootSize);
-  let offset = Math.max(12, rootHeaderSize);
+  const limit = Math.min(rootSize, bytes.byteLength);
+  let offset = rootHeaderSize;
   let globalStringCount = 0;
   const packages: ArscPackageSummary[] = [];
 
   while (offset + 8 <= limit) {
     const chunkType = view.getUint16(offset, true);
+    const chunkHeaderSize = view.getUint16(offset + 2, true);
     const chunkSize = view.getUint32(offset + 4, true);
 
-    if (chunkSize < 8 || offset + chunkSize > limit) {
+    if (chunkSize < 8 || chunkHeaderSize > chunkSize || offset + chunkSize > limit) {
       issues.push({
         code: 'CHUNK_OUT_OF_BOUNDS',
-        message: `${entryName} contains invalid or zero-length chunk at offset ${offset} (size=${chunkSize}).`,
+        message: `${entryName} child chunk at offset ${offset} has invalid size (${chunkSize}).`,
+        entryName,
       });
       break;
     }
 
-    if (chunkType === 0x0001) {
-      const pool = decodeStringPool(bytes, offset);
-      globalStringCount = pool.strings.length;
-    } else if (chunkType === 0x0200 && chunkSize >= 268) {
-      const pkgId = view.getUint32(offset + 8, true);
-      const pkgName = readUtf16LeName(bytes, offset + 12, 256);
-      packages.push({ id: pkgId, name: pkgName });
+    if (chunkType === RES_STRING_POOL_TYPE && chunkSize >= 28 && packages.length === 0) {
+      globalStringCount = view.getUint32(offset + 8, true);
+    } else if (chunkType === RES_TABLE_PACKAGE_TYPE && chunkHeaderSize >= 268) {
+      const id = view.getUint32(offset + 8, true);
+      const name = readUtf16LeNullTerminated(bytes, offset + 12, 256);
+      packages.push({ id, name });
     }
 
     offset += chunkSize;
   }
 
-  if (declaredPackageCount > 0 && packages.length === 0) {
+  if (declaredPackageCount === 0 || packages.length === 0) {
     issues.push({
-      code: 'EMPTY_ARSC_PACKAGES',
-      message: `${entryName} declares ${declaredPackageCount} package(s) but none parsed cleanly.`,
+      code: 'ARSC_NO_PACKAGES',
+      message: `${entryName} contains no valid resource packages.`,
+      entryName,
+    });
+  } else if (packages.length !== declaredPackageCount) {
+    issues.push({
+      code: 'ARSC_PACKAGE_COUNT_MISMATCH',
+      message: `${entryName} declared ${declaredPackageCount} packages, found ${packages.length}.`,
+      entryName,
     });
   }
 
@@ -241,8 +272,8 @@ export function validateCompiledArscTable(
     ok: issues.length === 0,
     entryName,
     declaredPackageCount,
-    globalStringCount,
     packages,
+    globalStringCount,
     issues,
   };
 }

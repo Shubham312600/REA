@@ -1,31 +1,26 @@
-/**
- * Smali assembler adapter that pre-validates source files, fails closed when
- * no real compiler backend is attached, and independently verifies emitted DEX binaries.
- */
+import type { BuildExecutionTarget } from './buildContracts';
+import { verifyDexSet, type DexSetVerificationResult } from './dexVerifier';
 
-import { validateArtifactContent } from '../../engines/editorEngine';
-import { verifyDexSet, type DexSetVerificationReport } from './dexVerifier';
-
-export interface SmaliSourceUnit {
+export interface SmaliSourceInput {
   relativePath: string;
   content: string;
 }
 
-export interface SmaliPrevalidationDiagnostic {
-  relativePath: string;
-  line: number | null;
-  message: string;
+export interface SmaliPrevalidationResult {
+  ok: boolean;
+  errors: string[];
+  classDescriptors: string[];
 }
 
 export interface SmaliCompilerBackend {
-  readonly backendId: string;
-  readonly executionTarget: 'NATIVE_ANDROID_JVM' | 'OPTIONAL_HOST_WORKER';
-  isAvailable(): boolean;
-  assemble(request: {
+  backendId: string;
+  executionTarget: BuildExecutionTarget;
+  isAvailable: () => boolean;
+  assemble: (input: {
     projectId: string;
     snapshotId: string;
-    sources: ReadonlyArray<SmaliSourceUnit>;
-  }): Promise<
+    sources: SmaliSourceInput[];
+  }) => Promise<
     | { ok: true; dexFiles: Array<{ entryName: string; bytes: Uint8Array }>; compilerVersion?: string }
     | { ok: false; code: string; message: string }
   >;
@@ -35,112 +30,136 @@ export type SmaliAssemblyResult =
   | {
       ok: true;
       backendId: string;
+      executionTarget: BuildExecutionTarget;
       compilerVersion: string | null;
       dexFiles: Array<{ entryName: string; bytes: Uint8Array }>;
-      verification: DexSetVerificationReport;
+      verification: DexSetVerificationResult;
     }
   | {
       ok: false;
       code:
         | 'SMALI_PREVALIDATION_FAILED'
         | 'SMALI_ASSEMBLER_UNAVAILABLE'
-        | 'SMALI_BACKEND_FAILED'
+        | 'SMALI_ASSEMBLY_FAILED'
         | 'DEX_VERIFICATION_FAILED';
       message: string;
-      diagnostics?: SmaliPrevalidationDiagnostic[];
-      verification?: DexSetVerificationReport;
+      errors: string[];
+      verification?: DexSetVerificationResult;
     };
 
-export function prevalidateSmaliSources(
-  sources: ReadonlyArray<SmaliSourceUnit>,
-): { ok: true } | { ok: false; diagnostics: SmaliPrevalidationDiagnostic[] } {
-  const diagnostics: SmaliPrevalidationDiagnostic[] = [];
+const CLASS_RE = /^\s*\.class\s+.*?(L[^;\s]+;)/m;
+const METHOD_OPEN_RE = /^\s*\.method\b/gm;
+const METHOD_CLOSE_RE = /^\s*\.end\s+method\b/gm;
 
-  for (const unit of sources) {
-    if (!unit.relativePath.toLowerCase().endsWith('.smali')) {
-      diagnostics.push({
-        relativePath: unit.relativePath,
-        line: null,
-        message: 'Only .smali source files are accepted for Smali assembly.',
-      });
+export function prevalidateSmaliSources(sources: SmaliSourceInput[]): SmaliPrevalidationResult {
+  const errors: string[] = [];
+  const classDescriptors: string[] = [];
+  const seenClasses = new Set<string>();
+
+  if (sources.length === 0) {
+    return { ok: false, errors: ['At least one .smali source file is required.'], classDescriptors: [] };
+  }
+
+  for (const src of sources) {
+    if (!src.relativePath.endsWith('.smali')) {
+      errors.push(`Non-Smali file rejected: "${src.relativePath}".`);
       continue;
     }
-    const result = validateArtifactContent(unit.relativePath, 'SMALI', unit.content);
-    for (const issue of result.diagnostics) {
-      if (issue.severity === 'ERROR') {
-        diagnostics.push({
-          relativePath: unit.relativePath,
-          line: issue.line,
-          message: issue.message,
-        });
+    if (src.relativePath.includes('..') || src.relativePath.startsWith('/') || src.relativePath.includes('\\')) {
+      errors.push(`Unsafe Smali source path rejected: "${src.relativePath}".`);
+      continue;
+    }
+    const classMatch = CLASS_RE.exec(src.content);
+    if (!classMatch) {
+      errors.push(`${src.relativePath}: missing required .class directive.`);
+    } else {
+      const desc = classMatch[1];
+      if (seenClasses.has(desc)) {
+        errors.push(`${src.relativePath}: duplicate class descriptor "${desc}".`);
+      } else {
+        seenClasses.add(desc);
+        classDescriptors.push(desc);
       }
     }
-    const methodStarts = (unit.content.match(/^\s*\.method\b/gm) ?? []).length;
-    const methodEnds = (unit.content.match(/^\s*\.end method\b/gm) ?? []).length;
-    if (methodStarts !== methodEnds) {
-      diagnostics.push({
-        relativePath: unit.relativePath,
-        line: null,
-        message: `Unbalanced .method (${methodStarts}) / .end method (${methodEnds}) directives.`,
-      });
+
+    const openCount = (src.content.match(METHOD_OPEN_RE) ?? []).length;
+    const closeCount = (src.content.match(METHOD_CLOSE_RE) ?? []).length;
+    if (openCount !== closeCount) {
+      errors.push(
+        `${src.relativePath}: unbalanced .method (${openCount}) / .end method (${closeCount}) directives.`,
+      );
     }
   }
 
-  return diagnostics.length === 0 ? { ok: true } : { ok: false, diagnostics };
+  return {
+    ok: errors.length === 0,
+    errors,
+    classDescriptors,
+  };
 }
 
-export async function runSmaliAssembly(request: {
+export async function runSmaliAssembly(input: {
   projectId: string;
   snapshotId: string;
-  sources: ReadonlyArray<SmaliSourceUnit>;
+  sources: SmaliSourceInput[];
   backend?: SmaliCompilerBackend | null;
 }): Promise<SmaliAssemblyResult> {
-  const pre = prevalidateSmaliSources(request.sources);
+  const pre = prevalidateSmaliSources(input.sources);
   if (!pre.ok) {
     return {
       ok: false,
       code: 'SMALI_PREVALIDATION_FAILED',
-      message: `Smali pre-validation failed with ${pre.diagnostics.length} error(s).`,
-      diagnostics: pre.diagnostics,
+      message: 'Smali pre-validation failed before assembly.',
+      errors: pre.errors,
     };
   }
 
-  if (!request.backend || !request.backend.isAvailable()) {
+  const backend = input.backend ?? null;
+  if (!backend || !backend.isAvailable()) {
     return {
       ok: false,
       code: 'SMALI_ASSEMBLER_UNAVAILABLE',
-      message: 'No Smali assembler backend is available in this environment.',
+      message: 'No verified Smali assembler backend is configured on this runtime.',
+      errors: ['Attach a verified native or host-worker Smali assembler backend.'],
     };
   }
 
-  const emitted = await request.backend.assemble({
-    projectId: request.projectId,
-    snapshotId: request.snapshotId,
-    sources: request.sources,
+  const assembled = await backend.assemble({
+    projectId: input.projectId,
+    snapshotId: input.snapshotId,
+    sources: input.sources,
   });
-  if (!emitted.ok) {
+
+  if (!assembled.ok) {
     return {
       ok: false,
-      code: 'SMALI_BACKEND_FAILED',
-      message: emitted.message,
+      code: 'SMALI_ASSEMBLY_FAILED',
+      message: assembled.message,
+      errors: [`${assembled.code}: ${assembled.message}`],
     };
   }
 
-  const verification = await verifyDexSet(emitted.dexFiles);
+  const verification = await verifyDexSet(assembled.dexFiles);
   if (!verification.ok) {
+    const errors = [
+      ...verification.setIssues.map((i) => `${i.code}: ${i.message}`),
+      ...verification.results.flatMap((r) => r.issues.map((i) => `${i.code}: ${i.message}`)),
+    ];
     return {
       ok: false,
       code: 'DEX_VERIFICATION_FAILED',
-      message: 'Emitted DEX binary failed independent checksum/bounds verification.',
+      message: 'Assembled DEX output failed independent binary verification.',
+      errors,
       verification,
     };
   }
 
   return {
     ok: true,
-    backendId: request.backend.backendId,
-    compilerVersion: emitted.compilerVersion ?? null,
-    dexFiles: emitted.dexFiles,
+    backendId: backend.backendId,
+    executionTarget: backend.executionTarget,
+    compilerVersion: assembled.compilerVersion ?? null,
+    dexFiles: assembled.dexFiles,
     verification,
   };
 }

@@ -218,6 +218,10 @@ describe('APK Build Batch 8: Android Compiler Error Diagnostics', () => {
         log: 'java.lang.OutOfMemoryError: DEX heap exhausted (>65536 methods)',
         expected: 'oom_dex',
       },
+      {
+        log: 'D8: Error: Invoke-customs are only supported starting with Android O (--min-api 26)',
+        expected: 'd8_desugar',
+      },
     ];
 
     for (const c of cases) {

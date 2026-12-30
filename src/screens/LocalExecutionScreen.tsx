@@ -381,7 +381,7 @@ export function LocalExecutionScreen({ projectId }: { projectId?: string }) {
               ? 'Running on Android native host. Privileged actions stay allowlisted and require explicit confirmation.'
               : 'Running in a browser sandbox. Shizuku, MediaProjection, Accessibility, and live device telemetry cannot execute here and are reported honestly as unavailable.'}
           </span>
-          <span className="font-mono-code text-ink-primary whitespace-nowrap tabular-nums">
+          <span className="font-mono-code text-ink-primary tabular-nums break-words">
             Effective mode: {effectiveMode} · Tier: {modeTier}
           </span>
         </div>

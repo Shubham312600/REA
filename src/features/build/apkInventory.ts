@@ -1,97 +1,77 @@
-/**
- * Complete APK inventory and archive entry reconciliation engine.
- */
-
-import type { ImportWarning, SecurityLimits } from '../../core/models';
-import {
-  createSecurityLimitsFromPreset,
-  sha256Hex,
-  sha256HexString,
-} from '../../core/security';
-import {
-  inspectZipStructure,
-  type ZipCorruptionCategory,
-} from '../../engines/archiveIntegrityEngine';
+import { createSecurityLimitsFromPreset } from '../../core/security';
+import { inspectZipStructure } from '../../engines/archiveIntegrityEngine';
 
 export type ApkEntryCategory =
   | 'MANIFEST'
   | 'RESOURCES_ARSC'
-  | 'DEX'
-  | 'NATIVE_LIB'
   | 'RES_XML'
   | 'RES_ASSET'
   | 'ASSET'
+  | 'DEX'
+  | 'NATIVE_LIB'
   | 'SIGNATURE_META'
   | 'META_INF_OTHER'
   | 'KOTLIN_METADATA'
-  | 'OTHER';
+  | 'OPAQUE';
 
-export type ApkEntryBuildDisposition =
-  | 'PRESERVE_VERBATIM'
-  | 'REBUILD_FROM_SOURCE'
-  | 'STRIP_AND_RESIGN';
-
-export interface ApkInventoryEntry {
-  fileName: string;
-  normalizedPath: string;
+export interface ApkEntryClassification {
   category: ApkEntryCategory;
-  disposition: ApkEntryBuildDisposition;
-  compressionMethod: number;
-  isStored: boolean;
-  crc32: number;
-  compressedSize: number;
-  uncompressedSize: number;
-  localHeaderOffset: number;
-  requiredAlignmentBytes: number;
-  abi: string | null;
   dexIndex: number | null;
+  abi: string | null;
+  isSignatureMeta: boolean;
 }
 
-export interface ApkInventoryReport {
+export interface ApkInventoryEntry {
+  normalizedPath: string;
+  category: ApkEntryCategory;
+  dexIndex: number | null;
+  abi: string | null;
+  compressionMethod: number;
+  isStored: boolean;
+  compressedSize: number;
+  uncompressedSize: number;
+  crc32: number;
+  requiredAlignmentBytes: number;
+}
+
+export interface ApkInventory {
   ok: true;
-  apkSha256: string;
-  totalBytes: number;
   entryCount: number;
-  totalCompressedBytes: number;
-  totalUncompressedBytes: number;
-  hasZip64Marker: boolean;
+  entries: ApkInventoryEntry[];
   dexPaths: string[];
   nativeAbis: string[];
   signatureMetaPaths: string[];
   preservedMetaInfPaths: string[];
   categoryCounts: Record<ApkEntryCategory, number>;
-  entries: ApkInventoryEntry[];
-  warnings: ImportWarning[];
   inventoryDigestSha256: string;
 }
 
-export interface ApkInventoryFailure {
+export interface ApkInventoryError {
   ok: false;
-  category: ZipCorruptionCategory;
   code: string;
   message: string;
 }
 
-export interface ArchiveReconciliationReport {
+export type ApkInventoryResult = ApkInventory | ApkInventoryError;
+
+export interface ReconciliationReport {
   reconciled: boolean;
+  modifiedPaths: string[];
   addedPaths: string[];
   removedPaths: string[];
-  modifiedPaths: string[];
   unexpectedDroppedPaths: string[];
   unstrippedSignaturePaths: string[];
   alignmentRegressedPaths: string[];
-  summary: string;
 }
 
-export interface RebuildEntryPlanItem {
+export interface RebuildEntryManifestItem {
   normalizedPath: string;
   category: ApkEntryCategory;
-  disposition: ApkEntryBuildDisposition;
-  isNew: boolean;
+  disposition: 'PRESERVE_VERBATIM' | 'REBUILD' | 'ADD_NEW' | 'STRIP_SIGNATURE';
 }
 
 export interface RebuildEntryManifestPlan {
-  items: RebuildEntryPlanItem[];
+  items: RebuildEntryManifestItem[];
   stripCount: number;
   rebuildCount: number;
   preserveCount: number;
@@ -99,68 +79,58 @@ export interface RebuildEntryManifestPlan {
 }
 
 const SIGNATURE_META_RE =
-  /^META-INF\/(?:MANIFEST\.MF|STAMP-CERT-SHA256|[^/]+\.(?:RSA|DSA|EC|SF))$/i;
-const DEX_FILE_RE = /^classes(\d*)\.dex$/;
+  /^META-INF\/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$/i;
+const DEX_RE = /^classes(\d*)\.dex$/;
 const NATIVE_LIB_RE = /^lib\/([^/]+)\/[^/]+\.so$/;
 
-export function isSignatureMetaEntry(normalizedPath: string): boolean {
-  return SIGNATURE_META_RE.test(normalizedPath);
+export function isSignatureMetaEntry(path: string): boolean {
+  return SIGNATURE_META_RE.test(path.replace(/\\/g, '/'));
 }
 
-export function classifyApkEntry(normalizedPath: string): {
-  category: ApkEntryCategory;
-  disposition: ApkEntryBuildDisposition;
-  abi: string | null;
-  dexIndex: number | null;
-} {
-  if (normalizedPath === 'AndroidManifest.xml') {
-    return { category: 'MANIFEST', disposition: 'PRESERVE_VERBATIM', abi: null, dexIndex: null };
+export function classifyApkEntry(rawPath: string): ApkEntryClassification {
+  const path = rawPath.replace(/\\/g, '/');
+  if (path === 'AndroidManifest.xml') {
+    return { category: 'MANIFEST', dexIndex: null, abi: null, isSignatureMeta: false };
   }
-  if (normalizedPath === 'resources.arsc') {
-    return { category: 'RESOURCES_ARSC', disposition: 'PRESERVE_VERBATIM', abi: null, dexIndex: null };
+  if (path === 'resources.arsc') {
+    return { category: 'RESOURCES_ARSC', dexIndex: null, abi: null, isSignatureMeta: false };
   }
-  const dexMatch = DEX_FILE_RE.exec(normalizedPath);
+  const dexMatch = DEX_RE.exec(path);
   if (dexMatch) {
-    const idx = dexMatch[1] === '' ? 1 : Number.parseInt(dexMatch[1], 10);
-    return {
-      category: 'DEX',
-      disposition: 'PRESERVE_VERBATIM',
-      abi: null,
-      dexIndex: Number.isFinite(idx) ? idx : null,
-    };
+    const idx = dexMatch[1] ? Number.parseInt(dexMatch[1], 10) : 1;
+    return { category: 'DEX', dexIndex: idx, abi: null, isSignatureMeta: false };
   }
-  const libMatch = NATIVE_LIB_RE.exec(normalizedPath);
+  const libMatch = NATIVE_LIB_RE.exec(path);
   if (libMatch) {
-    return { category: 'NATIVE_LIB', disposition: 'PRESERVE_VERBATIM', abi: libMatch[1], dexIndex: null };
+    return { category: 'NATIVE_LIB', dexIndex: null, abi: libMatch[1], isSignatureMeta: false };
   }
-  if (isSignatureMetaEntry(normalizedPath)) {
-    return { category: 'SIGNATURE_META', disposition: 'STRIP_AND_RESIGN', abi: null, dexIndex: null };
+  if (isSignatureMetaEntry(path)) {
+    return { category: 'SIGNATURE_META', dexIndex: null, abi: null, isSignatureMeta: true };
   }
-  if (normalizedPath.startsWith('META-INF/')) {
-    return { category: 'META_INF_OTHER', disposition: 'PRESERVE_VERBATIM', abi: null, dexIndex: null };
+  if (path.startsWith('META-INF/')) {
+    return { category: 'META_INF_OTHER', dexIndex: null, abi: null, isSignatureMeta: false };
   }
-  if (normalizedPath.startsWith('res/')) {
-    const isXml = normalizedPath.toLowerCase().endsWith('.xml');
+  if (path.startsWith('kotlin/')) {
+    return { category: 'KOTLIN_METADATA', dexIndex: null, abi: null, isSignatureMeta: false };
+  }
+  if (path.startsWith('res/')) {
     return {
-      category: isXml ? 'RES_XML' : 'RES_ASSET',
-      disposition: 'PRESERVE_VERBATIM',
-      abi: null,
+      category: path.endsWith('.xml') ? 'RES_XML' : 'RES_ASSET',
       dexIndex: null,
+      abi: null,
+      isSignatureMeta: false,
     };
   }
-  if (normalizedPath.startsWith('assets/')) {
-    return { category: 'ASSET', disposition: 'PRESERVE_VERBATIM', abi: null, dexIndex: null };
+  if (path.startsWith('assets/')) {
+    return { category: 'ASSET', dexIndex: null, abi: null, isSignatureMeta: false };
   }
-  if (normalizedPath.startsWith('kotlin/') || normalizedPath.endsWith('.kotlin_builtins')) {
-    return { category: 'KOTLIN_METADATA', disposition: 'PRESERVE_VERBATIM', abi: null, dexIndex: null };
-  }
-  return { category: 'OTHER', disposition: 'PRESERVE_VERBATIM', abi: null, dexIndex: null };
+  return { category: 'OPAQUE', dexIndex: null, abi: null, isSignatureMeta: false };
 }
 
 export function computeRequiredAlignmentBytes(
   category: ApkEntryCategory,
   compressionMethod: number,
-  targetApi = 35,
+  targetApi: number,
 ): number {
   if (compressionMethod !== 0) return 1;
   if (category === 'NATIVE_LIB') {
@@ -169,158 +139,168 @@ export function computeRequiredAlignmentBytes(
   return 4;
 }
 
-function createEmptyCategoryCounts(): Record<ApkEntryCategory, number> {
+async function sha256Hex(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function emptyCategoryCounts(): Record<ApkEntryCategory, number> {
   return {
     MANIFEST: 0,
     RESOURCES_ARSC: 0,
-    DEX: 0,
-    NATIVE_LIB: 0,
     RES_XML: 0,
     RES_ASSET: 0,
     ASSET: 0,
+    DEX: 0,
+    NATIVE_LIB: 0,
     SIGNATURE_META: 0,
     META_INF_OTHER: 0,
     KOTLIN_METADATA: 0,
-    OTHER: 0,
+    OPAQUE: 0,
   };
 }
 
 export async function extractApkInventory(
   apkBytes: Uint8Array,
-  options?: { targetApi?: number; limits?: SecurityLimits },
-): Promise<ApkInventoryReport | ApkInventoryFailure> {
-  const limits = options?.limits ?? createSecurityLimitsFromPreset('STANDARD');
+  options?: { targetApi?: number },
+): Promise<ApkInventoryResult> {
   const targetApi = options?.targetApi ?? 35;
-
-  const zipReport = inspectZipStructure(apkBytes, limits, 'apk_inventory');
-  if (!zipReport.ok) {
+  const zip = inspectZipStructure(apkBytes, createSecurityLimitsFromPreset('STANDARD'), 'apk-inventory');
+  if (!zip.ok) {
     return {
       ok: false,
-      category: zipReport.category,
-      code: zipReport.category,
-      message: zipReport.error.userMessage,
+      code: 'INVALID_ZIP_ARCHIVE',
+      message: zip.error.userMessage ?? 'Archive failed structural ZIP validation.',
     };
   }
 
-  const categoryCounts = createEmptyCategoryCounts();
-  const dexEntries: Array<{ path: string; index: number }> = [];
+  const categoryCounts = emptyCategoryCounts();
+  const entries: ApkInventoryEntry[] = [];
+  const dexPaths: string[] = [];
   const abiSet = new Set<string>();
   const signatureMetaPaths: string[] = [];
   const preservedMetaInfPaths: string[] = [];
-  const entries: ApkInventoryEntry[] = [];
 
-  let totalCompressedBytes = 0;
-  let totalUncompressedBytes = 0;
-
-  for (const meta of zipReport.entries) {
-    const normalizedPath = meta.normalizedPath;
-    const { category, disposition, abi, dexIndex } = classifyApkEntry(normalizedPath);
-    categoryCounts[category] += 1;
-    totalCompressedBytes += meta.compressedSize;
-    totalUncompressedBytes += meta.uncompressedSize;
-
-    if (category === 'DEX') {
-      dexEntries.push({ path: normalizedPath, index: dexIndex ?? 9999 });
-    }
-    if (abi) abiSet.add(abi);
-    if (category === 'SIGNATURE_META') signatureMetaPaths.push(normalizedPath);
-    if (category === 'META_INF_OTHER') preservedMetaInfPaths.push(normalizedPath);
+  for (const meta of zip.entries) {
+    const normalizedPath = meta.fileName.replace(/\\/g, '/');
+    const cls = classifyApkEntry(normalizedPath);
+    const isStored = meta.compressionMethod === 0;
+    const requiredAlignmentBytes = computeRequiredAlignmentBytes(
+      cls.category,
+      meta.compressionMethod,
+      targetApi,
+    );
+    categoryCounts[cls.category] += 1;
+    if (cls.category === 'DEX') dexPaths.push(normalizedPath);
+    if (cls.abi) abiSet.add(cls.abi);
+    if (cls.category === 'SIGNATURE_META') signatureMetaPaths.push(normalizedPath);
+    if (cls.category === 'META_INF_OTHER') preservedMetaInfPaths.push(normalizedPath);
 
     entries.push({
-      fileName: meta.fileName,
       normalizedPath,
-      category,
-      disposition,
+      category: cls.category,
+      dexIndex: cls.dexIndex,
+      abi: cls.abi,
       compressionMethod: meta.compressionMethod,
-      isStored: meta.compressionMethod === 0,
-      crc32: meta.crc32,
+      isStored,
       compressedSize: meta.compressedSize,
       uncompressedSize: meta.uncompressedSize,
-      localHeaderOffset: meta.localHeaderOffset,
-      requiredAlignmentBytes: computeRequiredAlignmentBytes(category, meta.compressionMethod, targetApi),
-      abi,
-      dexIndex,
+      crc32: meta.crc32,
+      requiredAlignmentBytes,
     });
   }
 
-  entries.sort((a, b) => a.normalizedPath.localeCompare(b.normalizedPath));
-  dexEntries.sort((a, b) => a.index - b.index || a.path.localeCompare(b.path));
+  entries.sort((a, b) => (a.normalizedPath < b.normalizedPath ? -1 : a.normalizedPath > b.normalizedPath ? 1 : 0));
+  dexPaths.sort((a, b) => {
+    const ia = classifyApkEntry(a).dexIndex ?? 0;
+    const ib = classifyApkEntry(b).dexIndex ?? 0;
+    return ia - ib;
+  });
+  signatureMetaPaths.sort();
+  preservedMetaInfPaths.sort();
+  const nativeAbis = [...abiSet].sort();
 
-  const apkSha256 = await sha256Hex(apkBytes);
-  const digestSource = entries.map(
-    (e) => `${e.normalizedPath}|${e.compressionMethod}|${e.crc32 >>> 0}|${e.uncompressedSize}`,
+  const inventoryDigestSha256 = await sha256Hex(
+    JSON.stringify(
+      entries.map((e) => [
+        e.normalizedPath,
+        e.category,
+        e.compressionMethod,
+        e.uncompressedSize,
+        e.crc32,
+      ]),
+    ),
   );
-  const inventoryDigestSha256 = await sha256HexString(digestSource.join('\n'));
 
   return {
     ok: true,
-    apkSha256,
-    totalBytes: apkBytes.byteLength,
     entryCount: entries.length,
-    totalCompressedBytes,
-    totalUncompressedBytes,
-    hasZip64Marker: zipReport.hasZip64Marker,
-    dexPaths: dexEntries.map((d) => d.path),
-    nativeAbis: Array.from(abiSet).sort(),
-    signatureMetaPaths: signatureMetaPaths.sort(),
-    preservedMetaInfPaths: preservedMetaInfPaths.sort(),
-    categoryCounts,
     entries,
-    warnings: zipReport.warnings,
+    dexPaths,
+    nativeAbis,
+    signatureMetaPaths,
+    preservedMetaInfPaths,
+    categoryCounts,
     inventoryDigestSha256,
   };
 }
 
 export function reconcileArchiveEntries(
-  baseline: ApkInventoryReport,
-  candidate: ApkInventoryReport,
-  options?: {
-    expectUnsignedCandidate?: boolean;
-    allowedRemovedPaths?: ReadonlySet<string>;
-  },
-): ArchiveReconciliationReport {
-  const baseMap = new Map(baseline.entries.map((e) => [e.normalizedPath, e]));
-  const candMap = new Map(candidate.entries.map((e) => [e.normalizedPath, e]));
-  const allowedRemoved = options?.allowedRemovedPaths ?? new Set<string>();
+  baseline: ApkInventory,
+  candidate: ApkInventory,
+  options?: { expectUnsignedCandidate?: boolean },
+): ReconciliationReport {
+  const baseByPath = new Map(baseline.entries.map((e) => [e.normalizedPath, e]));
+  const candByPath = new Map(candidate.entries.map((e) => [e.normalizedPath, e]));
 
+  const modifiedPaths: string[] = [];
   const addedPaths: string[] = [];
   const removedPaths: string[] = [];
-  const modifiedPaths: string[] = [];
   const unexpectedDroppedPaths: string[] = [];
+  const unstrippedSignaturePaths: string[] = [];
   const alignmentRegressedPaths: string[] = [];
 
-  for (const [path, cand] of candMap.entries()) {
-    const base = baseMap.get(path);
-    if (!base) {
-      addedPaths.push(path);
+  for (const [path, baseEntry] of baseByPath.entries()) {
+    const candEntry = candByPath.get(path);
+    if (!candEntry) {
+      removedPaths.push(path);
+      if (!isSignatureMetaEntry(path)) {
+        unexpectedDroppedPaths.push(path);
+      }
       continue;
     }
-    if (base.crc32 !== cand.crc32 || base.uncompressedSize !== cand.uncompressedSize) {
+    if (
+      candEntry.crc32 !== baseEntry.crc32 ||
+      candEntry.uncompressedSize !== baseEntry.uncompressedSize
+    ) {
       modifiedPaths.push(path);
     }
-    if (base.isStored && !cand.isStored && (base.category === 'NATIVE_LIB' || base.category === 'RESOURCES_ARSC')) {
+    if (
+      (baseEntry.category === 'NATIVE_LIB' || baseEntry.category === 'RESOURCES_ARSC') &&
+      baseEntry.isStored &&
+      !candEntry.isStored
+    ) {
       alignmentRegressedPaths.push(path);
     }
   }
 
-  for (const [path, base] of baseMap.entries()) {
-    if (!candMap.has(path)) {
-      removedPaths.push(path);
-      const expectedStrip = base.category === 'SIGNATURE_META' && options?.expectUnsignedCandidate;
-      if (!expectedStrip && !allowedRemoved.has(path)) {
-        unexpectedDroppedPaths.push(path);
-      }
+  for (const path of candByPath.keys()) {
+    if (!baseByPath.has(path)) {
+      addedPaths.push(path);
+    }
+    if (options?.expectUnsignedCandidate && isSignatureMetaEntry(path)) {
+      unstrippedSignaturePaths.push(path);
     }
   }
 
-  const unstrippedSignaturePaths = options?.expectUnsignedCandidate
-    ? candidate.signatureMetaPaths
-    : [];
-
+  modifiedPaths.sort();
   addedPaths.sort();
   removedPaths.sort();
-  modifiedPaths.sort();
   unexpectedDroppedPaths.sort();
+  unstrippedSignaturePaths.sort();
   alignmentRegressedPaths.sort();
 
   const reconciled =
@@ -330,74 +310,75 @@ export function reconcileArchiveEntries(
 
   return {
     reconciled,
+    modifiedPaths,
     addedPaths,
     removedPaths,
-    modifiedPaths,
     unexpectedDroppedPaths,
     unstrippedSignaturePaths,
     alignmentRegressedPaths,
-    summary: reconciled
-      ? `Reconciled (+${addedPaths.length} added, -${removedPaths.length} removed, ~${modifiedPaths.length} modified).`
-      : `Reconciliation failed (${unexpectedDroppedPaths.length} dropped, ${unstrippedSignaturePaths.length} unstripped sigs, ${alignmentRegressedPaths.length} alignment regressions).`,
   };
 }
 
 export function planRebuildEntryManifest(
-  baseline: ApkInventoryReport,
-  editedOrAddedPaths: ReadonlySet<string>,
+  baseline: ApkInventory,
+  editedPaths: ReadonlySet<string>,
   options?: { stripLegacySignatures?: boolean },
 ): RebuildEntryManifestPlan {
   const stripLegacy = options?.stripLegacySignatures ?? true;
-  const items: RebuildEntryPlanItem[] = [];
-  const basePaths = new Set<string>();
+  const items: RebuildEntryManifestItem[] = [];
+  const seen = new Set<string>();
   const newEntryPaths: string[] = [];
-
   let stripCount = 0;
   let rebuildCount = 0;
   let preserveCount = 0;
 
   for (const entry of baseline.entries) {
-    basePaths.add(entry.normalizedPath);
-    if (stripLegacy && entry.category === 'SIGNATURE_META') {
+    seen.add(entry.normalizedPath);
+    if (stripLegacy && isSignatureMetaEntry(entry.normalizedPath)) {
       items.push({
         normalizedPath: entry.normalizedPath,
         category: entry.category,
-        disposition: 'STRIP_AND_RESIGN',
-        isNew: false,
+        disposition: 'STRIP_SIGNATURE',
       });
       stripCount += 1;
-    } else if (editedOrAddedPaths.has(entry.normalizedPath)) {
+      continue;
+    }
+    if (editedPaths.has(entry.normalizedPath)) {
       items.push({
         normalizedPath: entry.normalizedPath,
         category: entry.category,
-        disposition: 'REBUILD_FROM_SOURCE',
-        isNew: false,
+        disposition: 'REBUILD',
       });
       rebuildCount += 1;
-    } else {
-      items.push({
-        normalizedPath: entry.normalizedPath,
-        category: entry.category,
-        disposition: 'PRESERVE_VERBATIM',
-        isNew: false,
-      });
-      preserveCount += 1;
+      continue;
     }
+    items.push({
+      normalizedPath: entry.normalizedPath,
+      category: entry.category,
+      disposition: 'PRESERVE_VERBATIM',
+    });
+    preserveCount += 1;
   }
 
-  for (const extraPath of editedOrAddedPaths) {
-    if (basePaths.has(extraPath)) continue;
-    const { category } = classifyApkEntry(extraPath);
+  for (const editedPath of editedPaths) {
+    const normalized = editedPath.replace(/\\/g, '/');
+    if (seen.has(normalized)) continue;
+    const cls = classifyApkEntry(normalized);
     items.push({
-      normalizedPath: extraPath,
-      category,
-      disposition: 'REBUILD_FROM_SOURCE',
-      isNew: true,
+      normalizedPath: normalized,
+      category: cls.category,
+      disposition: 'ADD_NEW',
     });
-    newEntryPaths.push(extraPath);
+    newEntryPaths.push(normalized);
     rebuildCount += 1;
   }
 
   newEntryPaths.sort();
-  return { items, stripCount, rebuildCount, preserveCount, newEntryPaths };
+  return {
+    items,
+    stripCount,
+    rebuildCount,
+    preserveCount,
+    newEntryPaths,
+  };
 }

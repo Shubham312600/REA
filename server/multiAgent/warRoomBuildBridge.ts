@@ -84,6 +84,7 @@ export function mapBuildFailureClassToAlertCategory(
     case 'aapt2_link':
     case 'smali_syntax':
     case 'dex_verification':
+    case 'd8_desugar':
     case 'zipalign':
     case 'manifest_invalid':
     case 'missing_resource':
@@ -114,6 +115,7 @@ export function recommendCoreAgentForBuildEvent(
     failureClass === 'aapt2_link' ||
     failureClass === 'smali_syntax' ||
     failureClass === 'dex_verification' ||
+    failureClass === 'd8_desugar' ||
     failureClass === 'zipalign' ||
     failureClass === 'manifest_invalid' ||
     failureClass === 'missing_resource' ||

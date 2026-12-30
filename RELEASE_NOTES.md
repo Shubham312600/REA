@@ -1,3 +1,14 @@
+# REA v2.0.106 (`versionCode: 208`, tag `v2.0.106`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Fix & Wiring Closure — Restore Build Subsystem & Close Host, D8, and War Room Gaps:**
+  - Recreated all 20 missing build modules across `src/features/build/` (18) and `src/components/build/` (2) matching every contract, security invariant, and dual-theme UI guideline, and aligned `inspectZipStructure`, `fflate` (`deflateSync`/`inflateSync`), `WorkspaceJournalEntry`, `RedactionResult`, `BuildStudioPanel` props, and `apkDigitalTwin` `resourceCount` against current repo signatures.
+  - Added dedicated `d8_desugar` failure classification, regex matching, and suggested remediation in `server/multiAgent/buildFailureInvestigator.ts`, and mapped it in `server/multiAgent/warRoomBuildBridge.ts` to `failed_build_or_test` / `developer`.
+  - Wired optional default `createHostStageExecutor` into `server/rebuild/hostServer.ts` when `workspaceRoot` / `REA_REBUILD_WORKSPACE_ROOT` is explicitly configured, while preserving fail-closed `503 TOOLCHAIN_NOT_DEPLOYED` behavior when unconfigured.
+  - Wired authenticated, CSRF-protected, secret-rejecting `POST /workforce/build/events` and `GET /workforce/build/summary` into `server/multiAgent/router.ts` (reusing `AlertAggregator` + `BuildFailureInvestigator` and preserving the 5 `CORE_AGENT_IDS`), and added a compact honest APK Build Pipeline summary bar inside the War Room Alerts panel (`src/components/ai/WarRoomPanelsPart2.tsx`).
+  - Bumped app version from `2.0.105` (`versionCode: 207`) to **`2.0.106` (`versionCode: 208`)** across all parity files.
+- **Git Note:** No `.git` directory exists inside the build container; push `v2.0.106` via the GitHub integration.
+
 # REA v2.0.105 (`versionCode: 207`, tag `v2.0.105`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

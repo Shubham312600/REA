@@ -11,6 +11,7 @@ import {
   createUnconfiguredToolchainRunner,
   verifyBearerTokenConstantTime,
 } from './jobQueue';
+import { createHostStageExecutor } from './stageExecutor';
 import { probeHostAndroidToolchain, type HostToolchainProbe } from './toolchainRunner';
 
 export const DEFAULT_MAX_REQUEST_BYTES = 2 * 1024 * 1024; // 2 MiB metadata envelope
@@ -54,6 +55,8 @@ export interface HostRebuildServerConfig {
   maxRequestBytes?: number;
   /** Optional custom toolchain probe (defaults to probeHostAndroidToolchain). */
   probeToolchain?: () => Promise<HostToolchainProbe>;
+  /** Optional confined workspace directory used to wire default allowlisted `createHostStageExecutor`. */
+  workspaceRoot?: string;
   /** Optional explicit stage executor for a real containerized Android build worker. */
   executeStage?: (params: {
     stage: string;
@@ -165,6 +168,15 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
   const queue = createRebuildJobQueue();
   const unconfigured = createUnconfiguredToolchainRunner();
   const allowedOrigin = config.allowedOrigin?.trim() || undefined;
+  const resolvedWorkspaceRoot = config.workspaceRoot?.trim() || undefined;
+  const stageExecutor =
+    config.executeStage ??
+    (resolvedWorkspaceRoot
+      ? createHostStageExecutor({
+          workspaceRoot: resolvedWorkspaceRoot,
+          probeToolchain,
+        })
+      : undefined);
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -257,14 +269,14 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           return;
         }
 
-        if (!config.executeStage) {
+        if (!stageExecutor) {
           const probe = await probeToolchain();
           const fail = unconfigured.execute();
           sendJson(res, fail.ok ? 200 : fail.status, {
             ok: false,
             code: fail.ok ? 'OK' : fail.code,
             message: probe.deployed
-              ? 'Build tools are installed, but no isolated stage runner is wired on this server.'
+              ? 'Build tools are installed, but no isolated stage runner workspaceRoot is configured on this server.'
               : fail.ok
                 ? 'OK'
                 : fail.message,
@@ -272,7 +284,7 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           return;
         }
 
-        const stageResult = await config.executeStage({
+        const stageResult = await stageExecutor({
           stage,
           projectId,
           sourceApkSha256,
@@ -362,7 +374,8 @@ if (isDirectMain) {
   const host = process.env.REA_REBUILD_HOST || '127.0.0.1';
   const bearerToken = process.env.REA_REBUILD_BEARER_TOKEN || '';
   const allowedOrigin = process.env.REA_REBUILD_ALLOWED_ORIGIN || '';
-  const { server } = createHostRebuildServer({ bearerToken, allowedOrigin });
+  const workspaceRoot = process.env.REA_REBUILD_WORKSPACE_ROOT || '';
+  const { server } = createHostRebuildServer({ bearerToken, allowedOrigin, workspaceRoot });
   server.listen(port, host, () => {
     // Print startup notice without ever logging secret token values.
     console.log(

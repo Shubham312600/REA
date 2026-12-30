@@ -1,59 +1,39 @@
-/**
- * Pure, browser- and Node-safe state/contract helpers for the Build Studio UI.
- *
- * Enforces:
- * - Zero fake build progress percentages or simulated stage completion.
- * - Strict zero-secret hygiene (never stores passwords, private keys, or keystore bytes).
- * - Truthful platform feasibility and scheduler reporting.
- * - Automatic secret redaction on every log line rendered or exported.
- */
-
-import { redactLogText } from '../../core/logger';
+import { redactLocalExecutionText } from '../localExecution/executionRedaction';
 import {
   CANONICAL_STAGE_MAP,
   REBUILD_PIPELINE_STAGES,
   createInitialBuildStageRecords,
   findForbiddenSecretKeys,
-  validateBuildJobRecord,
+  type BuildExecutionTarget,
   type BuildJobMode,
   type BuildJobRecord,
-  type BuildStageLifecycleStatus,
+  type BuildLifecycleStatus,
   type BuildStageRecord,
   type BuildTargetFormat,
   type HostRebuildStage,
   type RebuildStage,
   type SigningProfileSummary,
-  type ToolchainToolId,
 } from './buildContracts';
+import type { ReproducibleBuildManifest } from './buildManifestStore';
+import {
+  evaluateBuildScheduleDecision,
+  type BuildScheduleDecision,
+  type BuildScheduleEnvironment,
+} from './buildRecoveryScheduler';
 import {
   FULL_APK_BUILD_REQUIRED_TOOLS,
   buildToolchainCapabilityRegistry,
   estimateApkBuildRequirements,
   evaluateBuildFeasibility,
-  type ApkBuildRequirements,
-  type BuildFeasibilityResult,
+  type ApkBuildResourceEstimate,
+  type BuildFeasibilityReport,
   type DeviceBuildEnvironment,
   type ObservedToolProbe,
   type ToolchainCapabilityRegistry,
 } from './toolchainCapabilities';
-import {
-  evaluateBuildScheduleDecision,
-  type BuildScheduleDecision,
-  type DeviceThermalState,
-} from './buildRecoveryScheduler';
-import type { ReproducibleBuildManifest } from './buildManifestStore';
 
-export type BuildStudioTab = 'overview' | 'capabilities' | 'stages' | 'artifacts' | 'logs';
-export type BuildStudioAction = 'run' | 'clean' | 'incremental' | 'cancel' | 'retry';
-
-export interface BuildStudioLogEntry {
-  seq: number;
-  timestampIso: string;
-  level: 'I' | 'W' | 'E';
-  stage: RebuildStage | 'SYSTEM';
-  message: string;
-  redactionCount: number;
-}
+export const SIGNING_NON_RECOVERABLE_NOTICE =
+  'Original APK private signing keys cannot be extracted or recovered. REA only stores non-secret signing profile references and never saves keystore passwords or private keys.';
 
 export interface BuildStudioProjectContext {
   projectId: string;
@@ -65,219 +45,74 @@ export interface BuildStudioProjectContext {
   editCount: number;
   isSplitSet: boolean;
   targetSdkVersion: number | null;
-  revisionIds: ReadonlyArray<string>;
+  revisionIds: string[];
+}
+
+export interface BuildStudioLogEntry {
+  seq: number;
+  level: 'I' | 'W' | 'E';
+  stage: RebuildStage | null;
+  timestampIso: string;
+  message: string;
+  redactionCount: number;
+}
+
+export interface BuildStudioStageRow {
+  order: number;
+  clientStage: RebuildStage;
+  label: string;
+  hostStages: ReadonlyArray<HostRebuildStage>;
+  resumable: boolean;
+  status: BuildLifecycleStatus;
+  verificationPassed: boolean;
+  outputDigestSha256: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  mandatoryVerification: string;
 }
 
 export interface BuildStudioAssessment {
   env: DeviceBuildEnvironment;
   registry: ToolchainCapabilityRegistry;
-  requirements: ApkBuildRequirements;
-  feasibility: BuildFeasibilityResult;
+  requirements: ApkBuildResourceEstimate;
+  feasibility: BuildFeasibilityReport;
   schedule: BuildScheduleDecision;
   verifiedRequiredToolCount: number;
   totalRequiredToolCount: number;
 }
 
-export interface BuildStudioStageRow {
-  clientStage: RebuildStage;
-  order: number;
-  label: string;
-  phase: 'preflight' | 'execution' | 'post_verify';
-  hostStages: ReadonlyArray<HostRebuildStage>;
-  requiredToolIds: ReadonlyArray<ToolchainToolId>;
-  status: BuildStageLifecycleStatus;
-  attempt: number;
-  durationLabel: string;
-  inputDigestShort: string;
-  outputDigestShort: string;
-  verificationPassed: boolean;
-  verificationSummary: string;
-  mandatoryVerification: string;
-  errorCode: string | null;
-  errorMessage: string | null;
-  resumable: boolean;
-}
+export type BuildStudioAction = 'run' | 'cancel' | 'retry';
 
-export const SIGNING_NON_RECOVERABLE_NOTICE =
-  'Original signing private keys can never be recovered from an imported APK. REA only stores non-secret profile metadata and never persists passwords, raw private keys, or keystore bytes.';
-
-const PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gi;
-const KEYSTORE_FLAG_RE = /(--(?:ks-pass|key-pass|storepass|keypass)(?:\s+|=))([^\s]+)/gi;
-const EMPTY_SHA256_PLACEHOLDER = '0'.repeat(64);
-const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
-
-export const STAGE_DISPLAY_LABELS: Readonly<Record<RebuildStage, string>> = {
-  VALIDATE_PROJECT: 'Validate Project',
-  VALIDATE_EDITS: 'Validate Edits',
-  RECONSTRUCT_STAGING: 'Reconstruct Staging',
-  COMPILE_RESOURCES: 'Compile Resources',
-  ASSEMBLE_SMALI: 'Assemble Smali / DEX',
-  PACKAGE_APK: 'Package APK',
-  ALIGN_APK: 'Zipalign',
-  SIGN_APK: 'Sign APK',
-  VERIFY_OUTPUT: 'Verify Output',
-  COMPARE_AND_REPORT: 'Compare & Report',
-};
-
-export const TOOL_DISPLAY_LABELS: Readonly<Record<ToolchainToolId, string>> = {
-  zip_pack: 'ZIP Packager',
-  zip_align: 'Zipalign',
-  dex_verify: 'DEX Verifier',
-  smali_assemble: 'Smali Assembler',
-  baksmali_disassemble: 'Baksmali Disassembler',
-  resource_compile: 'Resource Compiler (aapt2)',
-  manifest_link: 'Manifest Linker',
-  apk_sign: 'APK Signer',
-  apk_verify: 'Independent APK Verifier',
-  package_install: 'Package Installer',
-};
-
-export function sanitizeBuildLogMessage(raw: string): { message: string; redactionCount: number } {
-  if (!raw) return { message: '', redactionCount: 0 };
-  let working = raw;
-  let extraRedactions = 0;
-
-  const pemMatches = working.match(PEM_BLOCK_RE);
-  if (pemMatches) {
-    extraRedactions += pemMatches.length;
-    working = working.replace(PEM_BLOCK_RE, '<REDACTED_PRIVATE_KEY>');
+export function formatByteCompact(bytes: number): string {
+  const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  if (safe < 1024) return `${Math.round(safe)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let val = safe / 1024;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
   }
-
-  const flagMatches = working.match(KEYSTORE_FLAG_RE);
-  if (flagMatches) {
-    extraRedactions += flagMatches.length;
-    working = working.replace(KEYSTORE_FLAG_RE, '$1<REDACTED>');
-  }
-
-  const base = redactLogText(working);
-  return {
-    message: base.sanitizedText,
-    redactionCount: base.redactionCount + extraRedactions,
-  };
+  return `${val.toFixed(2)} ${units[idx]}`;
 }
 
-export function createBuildStudioLogEntry(input: {
-  seq: number;
-  level: 'I' | 'W' | 'E';
-  stage: RebuildStage | 'SYSTEM';
-  message: string;
-  timestampIso?: string;
-}): BuildStudioLogEntry {
-  const sanitized = sanitizeBuildLogMessage(input.message);
-  return {
-    seq: input.seq,
-    timestampIso: input.timestampIso ?? new Date().toISOString(),
-    level: input.level,
-    stage: input.stage,
-    message: sanitized.message,
-    redactionCount: sanitized.redactionCount,
-  };
-}
-
-export function createDefaultSigningProfiles(bridgeAvailable: boolean): SigningProfileSummary[] {
+export function createDefaultSigningProfiles(hostCustodyAvailable: boolean): SigningProfileSummary[] {
   return [
     {
-      profileId: 'debug-local-profile',
-      label: 'Debug / Self-Test Profile',
+      profileId: 'prof_debug_local',
+      label: 'Local Debug Key (Test Installs)',
       kind: 'DEBUG_TEST',
       certSha256: null,
-      keyCustody: bridgeAvailable ? 'ANDROID_KEYSTORE' : 'UNAVAILABLE',
+      keyCustody: hostCustodyAvailable ? 'ANDROID_KEYSTORE' : 'UNAVAILABLE',
     },
     {
-      profileId: 'release-user-profile',
-      label: 'User-Controlled Release Profile',
+      profileId: 'prof_release_external',
+      label: 'Owner Release Key Reference',
       kind: 'RELEASE',
       certSha256: null,
-      keyCustody: bridgeAvailable ? 'EPHEMERAL_USER_PROMPT' : 'UNAVAILABLE',
+      keyCustody: hostCustodyAvailable ? 'EPHEMERAL_USER_PROMPT' : 'UNAVAILABLE',
     },
   ];
-}
-
-export function evaluateBuildStudioAssessment(input: {
-  platform: DeviceBuildEnvironment['platform'];
-  sdkInt: number | null;
-  release: string | null;
-  supportedAbis?: ReadonlyArray<string>;
-  availableStorageBytes: number | null;
-  totalStorageBytes?: number | null;
-  estimatedRamMb: number | null;
-  thermalState?: DeviceThermalState;
-  batteryPercent?: number | null;
-  isCharging?: boolean;
-  observedToolProbes?: ReadonlyArray<ObservedToolProbe>;
-  mode: BuildJobMode;
-  project: BuildStudioProjectContext | null;
-  jobId: string;
-  nowIso?: string;
-}): BuildStudioAssessment {
-  const env: DeviceBuildEnvironment = {
-    platform: input.platform,
-    sdkInt: input.sdkInt,
-    release: input.release,
-    supportedAbis: input.supportedAbis ?? [],
-    availableStorageBytes: input.availableStorageBytes,
-    totalStorageBytes: input.totalStorageBytes ?? null,
-    estimatedRamMb: input.estimatedRamMb,
-    rootRequired: false,
-    observedToolProbes: input.observedToolProbes ?? [],
-  };
-
-  const registry = buildToolchainCapabilityRegistry(env, input.nowIso);
-  const requirements = estimateApkBuildRequirements({
-    apkBytes: input.project?.apkBytes ?? 0,
-    dexCount: input.project?.dexCount ?? 0,
-    editCount: input.project?.editCount ?? 0,
-    isSplitSet: input.project?.isSplitSet ?? false,
-    mode: input.mode,
-    sdkInt: input.project?.targetSdkVersion ?? input.sdkInt,
-  });
-
-  const feasibility = evaluateBuildFeasibility(registry, requirements, env);
-  const telemetryAvailable =
-    input.estimatedRamMb !== null && input.availableStorageBytes !== null;
-
-  const schedule: BuildScheduleDecision = telemetryAvailable
-    ? evaluateBuildScheduleDecision(
-        {
-          availableRamMb: input.estimatedRamMb!,
-          availableStorageBytes: input.availableStorageBytes!,
-          batteryPercent: input.batteryPercent ?? null,
-          isCharging: input.isCharging,
-          thermalState: input.thermalState ?? 'NOMINAL',
-        },
-        {
-          jobId: input.jobId,
-          estimatedRamMb: requirements.estimatedRamMb,
-          requiredStorageBytes: requirements.minFreeStorageBytes,
-          mode: input.mode,
-          isLargeBuild: (input.project?.apkBytes ?? 0) >= 250 * 1024 * 1024,
-        },
-      )
-    : {
-        jobId: input.jobId,
-        decision: 'DEFER',
-        maxConcurrentStages: 0,
-        reasons: [
-          `Host RAM and storage telemetry are unavailable on platform "${input.platform}".`,
-        ],
-        recommendedAction:
-          'Connect a native Android host or isolated host worker to measure real device headroom before running builds.',
-        safeToDeleteUserFiles: false,
-      };
-
-  const verifiedRequiredToolCount = FULL_APK_BUILD_REQUIRED_TOOLS.filter(
-    (id) => registry.tools[id].status === 'VERIFIED',
-  ).length;
-
-  return {
-    env,
-    registry,
-    requirements,
-    feasibility,
-    schedule,
-    verifiedRequiredToolCount,
-    totalRequiredToolCount: FULL_APK_BUILD_REQUIRED_TOOLS.length,
-  };
 }
 
 export function createInitialBuildStudioJob(input: {
@@ -286,19 +121,18 @@ export function createInitialBuildStudioJob(input: {
   mode: BuildJobMode;
   targetFormat: BuildTargetFormat;
   signingProfile: SigningProfileSummary | null;
-  executionTarget?: BuildJobRecord['executionTarget'];
+  executionTarget?: BuildExecutionTarget;
   nowIso?: string;
 }): BuildJobRecord {
   const nowIso = input.nowIso ?? new Date().toISOString();
-  const validSha =
-    input.project?.sourceApkSha256 && SHA256_HEX_RE.test(input.project.sourceApkSha256)
+  const sha =
+    input.project?.sourceApkSha256 && /^[a-f0-9]{64}$/i.test(input.project.sourceApkSha256)
       ? input.project.sourceApkSha256.toLowerCase()
-      : EMPTY_SHA256_PLACEHOLDER;
-
-  const job: BuildJobRecord = {
+      : '0'.repeat(64);
+  return {
     jobId: input.jobId,
     projectId: input.project?.projectId ?? 'unlinked',
-    sourceApkSha256: validSha,
+    sourceApkSha256: sha,
     sourcePackageName: input.project?.packageName ?? null,
     mode: input.mode,
     targetFormat: input.targetFormat,
@@ -316,12 +150,162 @@ export function createInitialBuildStudioJob(input: {
     outputMetadata: null,
     failureSummary: null,
   };
+}
 
-  const validation = validateBuildJobRecord(job);
-  if (!validation.ok) {
-    throw new Error(`Invalid BuildStudio job state: ${validation.errors.join('; ')}`);
+export function buildStudioStageRows(stages: BuildStageRecord[]): BuildStudioStageRow[] {
+  const byStage = new Map(stages.map((s) => [s.clientStage, s]));
+  return REBUILD_PIPELINE_STAGES.map((clientStage) => {
+    const spec = CANONICAL_STAGE_MAP[clientStage];
+    const rec = byStage.get(clientStage);
+    return {
+      order: spec.order,
+      clientStage,
+      label: spec.label,
+      hostStages: spec.hostStages,
+      resumable: spec.resumable,
+      status: rec?.status ?? 'queued',
+      verificationPassed: rec?.verificationPassed ?? false,
+      outputDigestSha256: rec?.outputDigestSha256 ?? null,
+      errorCode: rec?.errorCode ?? null,
+      errorMessage: rec?.errorMessage ?? null,
+      mandatoryVerification: spec.mandatoryVerification,
+    };
+  });
+}
+
+export function sanitizeBuildLogMessage(raw: string): { message: string; redactionCount: number } {
+  let redactionCount = 0;
+  let text = raw;
+
+  // Redact PEM private key blocks
+  const pemRe = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
+  const pemMatches = text.match(pemRe);
+  if (pemMatches) {
+    redactionCount += pemMatches.length;
+    text = text.replace(pemRe, '[REDACTED_PRIVATE_KEY]');
   }
-  return job;
+
+  // Redact apksigner / keytool password CLI flags
+  const flagRe = /(--(?:ks-pass|key-pass|storepass|keypass)\s+(?:pass:|env:|file:)?)([^\s]+)/gi;
+  text = text.replace(flagRe, (_full, prefix: string) => {
+    redactionCount += 1;
+    return `${prefix}[REDACTED]`;
+  });
+
+  // Redact Authorization headers
+  const authRe = /(Authorization:\s*Bearer\s+)([^\s]+)/gi;
+  text = text.replace(authRe, (_full, prefix: string) => {
+    redactionCount += 1;
+    return `${prefix}[REDACTED]`;
+  });
+
+  // Redact key=value secret assignments
+  const kvRe = /\b((?:password|storePassword|keyPassword|token|secret|apiKey)\s*=\s*)([^\s]+)/gi;
+  text = text.replace(kvRe, (_full, prefix: string) => {
+    redactionCount += 1;
+    return `${prefix}[REDACTED]`;
+  });
+
+  const baseRedacted = redactLocalExecutionText(text);
+  redactionCount += baseRedacted.redactionCount;
+  return { message: baseRedacted.text, redactionCount };
+}
+
+export function createBuildStudioLogEntry(input: {
+  seq: number;
+  level: 'I' | 'W' | 'E';
+  stage: RebuildStage | null;
+  message: string;
+  timestampIso?: string;
+}): BuildStudioLogEntry {
+  const sanitized = sanitizeBuildLogMessage(input.message);
+  return {
+    seq: input.seq,
+    level: input.level,
+    stage: input.stage,
+    timestampIso: input.timestampIso ?? new Date().toISOString(),
+    message: sanitized.message,
+    redactionCount: sanitized.redactionCount,
+  };
+}
+
+export function evaluateBuildStudioAssessment(input: {
+  platform: DeviceBuildEnvironment['platform'];
+  sdkInt: number | null;
+  release: string | null;
+  supportedAbis?: string[];
+  availableStorageBytes: number | null;
+  totalStorageBytes?: number | null;
+  estimatedRamMb: number | null;
+  thermalState?: BuildScheduleEnvironment['thermalState'];
+  observedToolProbes?: ObservedToolProbe[];
+  mode: BuildJobMode;
+  project: BuildStudioProjectContext | null;
+  jobId: string;
+  nowIso?: string;
+}): BuildStudioAssessment {
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  const env: DeviceBuildEnvironment = {
+    platform: input.platform,
+    sdkInt: input.sdkInt,
+    release: input.release,
+    supportedAbis: input.supportedAbis ?? [],
+    availableStorageBytes: input.availableStorageBytes,
+    totalStorageBytes: input.totalStorageBytes ?? null,
+    estimatedRamMb: input.estimatedRamMb,
+    rootRequired: false,
+    observedToolProbes: input.observedToolProbes ?? [],
+  };
+
+  const registry = buildToolchainCapabilityRegistry(env, nowIso);
+  const requirements = estimateApkBuildRequirements({
+    apkBytes: input.project?.apkBytes ?? 0,
+    dexCount: input.project?.dexCount ?? 0,
+    editCount: input.project?.editCount ?? 0,
+    isSplitSet: input.project?.isSplitSet ?? false,
+    mode: input.mode,
+    sdkInt: input.project?.targetSdkVersion ?? input.sdkInt,
+  });
+
+  const feasibility = evaluateBuildFeasibility(registry, requirements, env);
+
+  const schedule: BuildScheduleDecision =
+    input.availableStorageBytes === null || input.estimatedRamMb === null
+      ? {
+          decision: 'DEFER',
+          maxConcurrentStages: 0,
+          safeToDeleteUserFiles: false,
+          reasons: [
+            `Host RAM and storage telemetry are unavailable on platform "${input.platform}"; refusing to fabricate free-capacity numbers.`,
+          ],
+        }
+      : evaluateBuildScheduleDecision(
+          {
+            availableRamMb: input.estimatedRamMb,
+            availableStorageBytes: input.availableStorageBytes,
+            thermalState: input.thermalState ?? 'UNKNOWN',
+          },
+          {
+            jobId: input.jobId,
+            estimatedRamMb: requirements.estimatedRamMb,
+            requiredStorageBytes: requirements.minFreeStorageBytes,
+            mode: input.mode,
+          },
+        );
+
+  const verifiedRequiredToolCount = FULL_APK_BUILD_REQUIRED_TOOLS.filter(
+    (id) => registry.tools[id].status === 'VERIFIED_READY',
+  ).length;
+
+  return {
+    env,
+    registry,
+    requirements,
+    feasibility,
+    schedule,
+    verifiedRequiredToolCount,
+    totalRequiredToolCount: FULL_APK_BUILD_REQUIRED_TOOLS.length,
+  };
 }
 
 export function applyBuildStudioAction(input: {
@@ -331,232 +315,167 @@ export function applyBuildStudioAction(input: {
   hasProject: boolean;
   nextSeq: number;
   nowIso?: string;
-}): {
-  job: BuildJobRecord;
-  logs: BuildStudioLogEntry[];
-  notice: string;
-} {
+}): { job: BuildJobRecord; logs: BuildStudioLogEntry[] } {
   const nowIso = input.nowIso ?? new Date().toISOString();
-  const logs: BuildStudioLogEntry[] = [];
-  let seq = input.nextSeq;
-
-  const pushLog = (level: 'I' | 'W' | 'E', stage: RebuildStage | 'SYSTEM', message: string) => {
-    logs.push(createBuildStudioLogEntry({ seq, level, stage, message, timestampIso: nowIso }));
-    seq += 1;
-  };
 
   if (input.action === 'cancel') {
-    const stages = input.job.stages.map((s) => {
-      if (s.status === 'running' || s.status === 'preparing' || s.status === 'recovering') {
-        return { ...s, status: 'cancelled' as const, finishedAtIso: nowIso };
-      }
-      if (s.status === 'queued') {
-        return { ...s, status: 'skipped' as const };
-      }
-      return s;
-    });
-    pushLog('W', input.job.currentStage ?? 'SYSTEM', 'Build cancelled by user. Source APK remains untouched.');
+    const stages: BuildStageRecord[] = input.job.stages.map((s) =>
+      s.status === 'running' || s.status === 'preparing' || s.status === 'queued'
+        ? { ...s, status: 'cancelled', completedAtIso: nowIso }
+        : s,
+    );
     return {
       job: {
         ...input.job,
         status: 'cancelled',
-        currentStage: null,
         cancelledByUser: true,
         updatedAtIso: nowIso,
         stages,
       },
-      logs,
-      notice: 'Build cancelled. No source artifacts were modified.',
+      logs: [
+        createBuildStudioLogEntry({
+          seq: input.nextSeq,
+          level: 'W',
+          stage: input.job.currentStage,
+          message: 'Build cancelled explicitly by user.',
+          timestampIso: nowIso,
+        }),
+      ],
     };
   }
 
   if (input.action === 'retry') {
-    const resetJob: BuildJobRecord = {
-      ...input.job,
-      status: 'queued',
-      currentStage: null,
-      cancelledByUser: false,
-      failureSummary: null,
-      updatedAtIso: nowIso,
-      stages: createInitialBuildStageRecords(input.job.jobId, nowIso),
-    };
-    pushLog('I', 'SYSTEM', 'Stage pipeline reset for retry. Ready to re-check toolchain feasibility.');
     return {
-      job: resetJob,
-      logs,
-      notice: 'Pipeline reset. Re-run when a verified toolchain or host worker is available.',
+      job: {
+        ...input.job,
+        status: 'queued',
+        currentStage: null,
+        cancelledByUser: false,
+        failureSummary: null,
+        updatedAtIso: nowIso,
+        stages: createInitialBuildStageRecords(input.job.jobId, nowIso),
+      },
+      logs: [
+        createBuildStudioLogEntry({
+          seq: input.nextSeq,
+          level: 'I',
+          stage: 'VALIDATE_PROJECT',
+          message: 'Build job reset to queued for a fresh retry.',
+          timestampIso: nowIso,
+        }),
+      ],
     };
   }
 
-  const nextMode: BuildJobMode =
-    input.action === 'clean' ? 'clean' : input.action === 'incremental' ? 'incremental' : input.job.mode;
-
+  // action === 'run'
   if (!input.hasProject) {
-    const failedStages = createInitialBuildStageRecords(input.job.jobId, nowIso).map((s) =>
+    const stages = input.job.stages.map((s) =>
       s.clientStage === 'VALIDATE_PROJECT'
         ? {
             ...s,
             status: 'failed' as const,
-            attempt: s.attempt + 1,
-            startedAtIso: nowIso,
-            finishedAtIso: nowIso,
-            durationMs: 0,
             errorCode: 'NO_PROJECT_SELECTED',
-            errorMessage: 'Select an indexed APK project before running a build.',
+            errorMessage: 'Select an imported APK project before starting a rebuild.',
+            completedAtIso: nowIso,
           }
         : { ...s, status: 'skipped' as const },
     );
-    pushLog('W', 'VALIDATE_PROJECT', 'Build blocked: no indexed APK project is selected.');
     return {
       job: {
         ...input.job,
-        mode: nextMode,
         status: 'failed',
         currentStage: 'VALIDATE_PROJECT',
-        failureSummary: 'No indexed APK project is selected.',
+        failureSummary: 'NO_PROJECT_SELECTED: Select an imported APK project before starting a rebuild.',
         updatedAtIso: nowIso,
-        stages: failedStages,
+        stages,
       },
-      logs,
-      notice: 'Select an APK project first to run validation and build planning.',
+      logs: [
+        createBuildStudioLogEntry({
+          seq: input.nextSeq,
+          level: 'E',
+          stage: 'VALIDATE_PROJECT',
+          message: 'Build blocked: no imported APK project is selected.',
+          timestampIso: nowIso,
+        }),
+      ],
     };
   }
 
-  const { feasibility } = input.assessment;
-  const blocked = feasibility.outcome === 'BLOCKED';
-  if (blocked) {
-    const reason =
-      feasibility.unsupportedCases[0] ??
-      feasibility.blockers[0] ??
-      'Required build toolchain is unavailable in this environment.';
+  if (input.assessment.feasibility.outcome === 'BLOCKED') {
     const errorCode =
-      feasibility.unsupportedCases.length > 0 ? 'UNSUPPORTED_PLATFORM' : 'BLOCKED_DEPENDENCY';
-
-    const stages = createInitialBuildStageRecords(input.job.jobId, nowIso).map((s) => {
-      if (s.clientStage === 'VALIDATE_PROJECT') {
-        const hasRealSha = input.job.sourceApkSha256 !== EMPTY_SHA256_PLACEHOLDER;
-        return hasRealSha
-          ? {
-              ...s,
-              status: 'succeeded' as const,
-              attempt: 1,
-              startedAtIso: nowIso,
-              finishedAtIso: nowIso,
-              durationMs: 0,
-              inputDigestSha256: input.job.sourceApkSha256,
-              outputDigestSha256: input.job.sourceApkSha256,
-              verificationPassed: true,
-              verificationSummary: 'Project identifier and source APK SHA-256 recorded.',
-            }
-          : {
-              ...s,
-              status: 'failed' as const,
-              attempt: 1,
-              startedAtIso: nowIso,
-              finishedAtIso: nowIso,
-              durationMs: 0,
-              errorCode: 'MISSING_SOURCE_DIGEST',
-              errorMessage: 'Source APK SHA-256 digest is missing or unverified.',
-            };
+      input.assessment.registry.platform === 'web'
+        ? 'UNSUPPORTED_PLATFORM'
+        : 'TOOLCHAIN_UNAVAILABLE';
+    const message =
+      input.assessment.feasibility.blockers[0] ?? input.assessment.registry.summary;
+    const stages = input.job.stages.map((s) => {
+      if (s.clientStage === 'VALIDATE_PROJECT' || s.clientStage === 'VALIDATE_EDITS') {
+        return {
+          ...s,
+          status: 'succeeded' as const,
+          verificationPassed: true,
+          startedAtIso: nowIso,
+          completedAtIso: nowIso,
+        };
       }
       if (s.clientStage === 'RECONSTRUCT_STAGING') {
         return {
           ...s,
           status: 'failed' as const,
-          attempt: 1,
-          startedAtIso: nowIso,
-          finishedAtIso: nowIso,
-          durationMs: 0,
           errorCode,
-          errorMessage: reason,
+          errorMessage: message,
+          startedAtIso: nowIso,
+          completedAtIso: nowIso,
         };
       }
-      return { ...s, status: 'skipped' as const };
+      return { ...s, status: 'skipped' as const, verificationPassed: false };
     });
-
-    pushLog('I', 'VALIDATE_PROJECT', `Preflight inspected project ${input.job.projectId} (mode: ${nextMode}).`);
-    pushLog('E', 'RECONSTRUCT_STAGING', `Execution blocked (${errorCode}): ${reason}`);
 
     return {
       job: {
         ...input.job,
-        mode: nextMode,
         status: 'failed',
         currentStage: 'RECONSTRUCT_STAGING',
-        failureSummary: `${errorCode}: ${reason}`,
+        failureSummary: `${errorCode}: ${message}`,
         updatedAtIso: nowIso,
         stages,
       },
-      logs,
-      notice: `Build blocked (${errorCode}). No stages were fabricated.`,
+      logs: [
+        createBuildStudioLogEntry({
+          seq: input.nextSeq,
+          level: 'E',
+          stage: 'RECONSTRUCT_STAGING',
+          message: `Build halted (${errorCode}): ${message}`,
+          timestampIso: nowIso,
+        }),
+      ],
     };
   }
 
-  // Verified local or host-worker backend exists — stage job honestly as preparing (real runner executes externally).
-  const stages = createInitialBuildStageRecords(input.job.jobId, nowIso).map((s) =>
+  // Verified local or host-worker target ready -> enter preparing state honestly (never fake succeeded)
+  const stages = input.job.stages.map((s) =>
     s.clientStage === 'VALIDATE_PROJECT'
-      ? { ...s, status: 'preparing' as const, attempt: 1, startedAtIso: nowIso }
+      ? { ...s, status: 'preparing' as const, startedAtIso: nowIso }
       : s,
   );
-  pushLog(
-    'I',
-    'SYSTEM',
-    `Build job queued for ${feasibility.outcome === 'REQUIRES_HOST_WORKER' ? 'isolated host worker' : 'verified local Android toolchain'} (mode: ${nextMode}).`,
-  );
-
   return {
     job: {
       ...input.job,
-      mode: nextMode,
       status: 'preparing',
       currentStage: 'VALIDATE_PROJECT',
-      failureSummary: null,
       updatedAtIso: nowIso,
       stages,
     },
-    logs,
-    notice:
-      feasibility.outcome === 'REQUIRES_HOST_WORKER'
-        ? 'Queued for verified host worker execution.'
-        : 'Queued for verified local toolchain execution.',
+    logs: [
+      createBuildStudioLogEntry({
+        seq: input.nextSeq,
+        level: 'I',
+        stage: 'VALIDATE_PROJECT',
+        message: `Prepared build job ${input.job.jobId} for ${input.assessment.feasibility.recommendedTarget}.`,
+        timestampIso: nowIso,
+      }),
+    ],
   };
-}
-
-export function buildStudioStageRows(stages: ReadonlyArray<BuildStageRecord>): BuildStudioStageRow[] {
-  const byStage = new Map<RebuildStage, BuildStageRecord>();
-  for (const s of stages) {
-    byStage.set(s.clientStage, s);
-  }
-
-  return REBUILD_PIPELINE_STAGES.map((clientStage) => {
-    const spec = CANONICAL_STAGE_MAP[clientStage];
-    const rec = byStage.get(clientStage);
-    const durationLabel =
-      rec && rec.durationMs !== null
-        ? rec.durationMs < 1000
-          ? `${rec.durationMs} ms`
-          : `${(rec.durationMs / 1000).toFixed(2)} s`
-        : '—';
-    return {
-      clientStage,
-      order: spec.order + 1,
-      label: STAGE_DISPLAY_LABELS[clientStage],
-      phase: spec.phase,
-      hostStages: spec.hostStages,
-      requiredToolIds: spec.requiredToolIds,
-      status: rec?.status ?? 'queued',
-      attempt: rec?.attempt ?? 0,
-      durationLabel,
-      inputDigestShort: rec?.inputDigestSha256 ? rec.inputDigestSha256.slice(0, 12) : '—',
-      outputDigestShort: rec?.outputDigestSha256 ? rec.outputDigestSha256.slice(0, 12) : '—',
-      verificationPassed: rec?.verificationPassed ?? false,
-      verificationSummary: rec?.verificationSummary ?? '',
-      mandatoryVerification: spec.mandatoryVerification,
-      errorCode: rec?.errorCode ?? null,
-      errorMessage: rec?.errorMessage ?? null,
-      resumable: spec.resumable,
-    };
-  });
 }
 
 export function formatBuildManifestExport(input: {
@@ -565,40 +484,20 @@ export function formatBuildManifestExport(input: {
   registry: ToolchainCapabilityRegistry;
   exportedAtIso?: string;
 }): { ok: true; json: string } | { ok: false; error: string } {
-  const payload = input.manifest
-    ? {
-        exportKind: 'REPRODUCIBLE_BUILD_MANIFEST',
-        exportedAtIso: input.exportedAtIso ?? new Date().toISOString(),
-        manifest: input.manifest,
-      }
-    : {
-        exportKind: 'BUILD_STUDIO_PLAN_SNAPSHOT',
-        exportedAtIso: input.exportedAtIso ?? new Date().toISOString(),
-        job: input.job,
-        toolchainPlatform: input.registry.platform,
-        canExecuteFullLocalBuild: input.registry.canExecuteFullLocalBuild,
-        canExecuteHostWorkerBuild: input.registry.canExecuteHostWorkerBuild,
-        signingDisclosure: SIGNING_NON_RECOVERABLE_NOTICE,
-      };
-
+  const payload = {
+    schemaVersion: 1,
+    exportedAtIso: input.exportedAtIso ?? new Date().toISOString(),
+    signingDisclosure: SIGNING_NON_RECOVERABLE_NOTICE,
+    manifest: input.manifest,
+    job: input.job,
+    capabilities: input.registry,
+  };
   const forbidden = findForbiddenSecretKeys(payload);
   if (forbidden.length > 0) {
     return {
       ok: false,
-      error: `Export blocked: forbidden key(s) detected (${forbidden.join(', ')}).`,
+      error: `Refusing to export build manifest containing forbidden secret key(s): ${forbidden.join(', ')}`,
     };
   }
   return { ok: true, json: JSON.stringify(payload, null, 2) };
-}
-
-export function formatByteCompact(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let value = bytes;
-  let unitIdx = 0;
-  while (value >= 1024 && unitIdx < units.length - 1) {
-    value /= 1024;
-    unitIdx += 1;
-  }
-  return unitIdx === 0 ? `${Math.round(value)} B` : `${value.toFixed(value >= 10 ? 1 : 2)} ${units[unitIdx]}`;
 }

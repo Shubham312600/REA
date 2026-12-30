@@ -16,6 +16,7 @@ export type BuildFailureClass =
   | 'manifest_invalid'
   | 'missing_resource'
   | 'oom_dex'
+  | 'd8_desugar'
   | 'unknown';
 
 export interface BuildFailureHypothesis {
@@ -56,10 +57,11 @@ export interface BuildInvestigationReport {
 }
 
 const ERROR_LINE_RE =
-  /(error TS\d+|SyntaxError|TypeError|ReferenceError|AssertionError|ERR_[A-Z_]+|FATAL|FAILURE:|BUILD FAILED|Cannot find module|ENOENT|ECONNREFUSED|ETIMEDOUT|keystore|signing|aapt2|failed linking|no viable alternative|mismatched input|DEX_(?:ADLER32|SHA1|INVALID|NUMBERING)|ALIGNMENT_VERIFICATION_FAILED|UNBALANCED_XML|OutOfMemoryError|No resource found)/i;
+  /(error TS\d+|SyntaxError|TypeError|ReferenceError|AssertionError|ERR_[A-Z_]+|FATAL|FAILURE:|BUILD FAILED|Cannot find module|ENOENT|ECONNREFUSED|ETIMEDOUT|keystore|signing|aapt2|failed linking|no viable alternative|mismatched input|DEX_(?:ADLER32|SHA1|INVALID|NUMBERING)|ALIGNMENT_VERIFICATION_FAILED|UNBALANCED_XML|OutOfMemoryError|No resource found|D8:|com\.android\.tools\.r8|desugar|Invoke-customs are only supported)/i;
 
 const CLASS_PATTERNS: Array<{ cls: BuildFailureClass; re: RegExp }> = [
   { cls: 'oom_dex', re: /(OutOfMemoryError|DEX.*heap|too many methods|65536|exceed.*method.*limit)/i },
+  { cls: 'd8_desugar', re: /(D8:|com\.android\.tools\.r8|desugar(?:ing)?\s*(?:fail|error)|Invoke-customs are only supported starting with Android O|Type .* was not found, it is required for default or static interface methods desugaring)/i },
   { cls: 'dex_verification', re: /(DEX_ADLER32_MISMATCH|DEX_SHA1_MISMATCH|DEX_INVALID_MAGIC|DEX_NUMBERING_GAP|DEX_SECTION_OUT_OF_BOUNDS|classes\d*\.dex.*invalid)/i },
   { cls: 'smali_syntax', re: /(no viable alternative|mismatched input|Register .* out of range|\.smali.*error|SMALI_PREVALIDATION_FAILED|SMALI_ASSEMBLY_FAILED)/i },
   { cls: 'zipalign', re: /(ALIGNMENT_VERIFICATION_FAILED|zipalign.*fail|16 KiB.*align|page alignment|misaligned entry)/i },
@@ -144,6 +146,7 @@ export class BuildFailureInvestigator {
         manifest_invalid: 'Validate AndroidManifest.xml element nesting, namespace declarations, and required attributes.',
         missing_resource: 'Restore the missing @string/@drawable/@layout reference or remove the dangling reference.',
         oom_dex: 'Split large DEX output across multi-DEX shards or run the build on a higher-memory host worker.',
+        d8_desugar: 'Raise minSdkVersion or enable core library desugaring / add missing classpath libraries for D8/R8.',
       };
       hypotheses.push({
         title: `Likely ${failureClass} failure at earliest causal line`,

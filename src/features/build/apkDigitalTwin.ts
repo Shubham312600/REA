@@ -1,16 +1,12 @@
-/**
- * APK Digital Twin extending the canonical `ProjectIntelligenceGraph`.
- */
-
 import {
   buildProjectIntelligenceGraph,
+  upsertIntelligenceNodesAndEdges,
   type IntelligenceEdge,
-  type IntelligenceGraphBuildInput,
+  type IntelligenceEdgeProvenance,
   type IntelligenceNode,
-  type IntelligenceNodeKind,
   type ProjectIntelligenceGraph,
 } from '../analysis/projectIntelligenceGraph';
-import type { ApkInventoryReport } from './apkInventory';
+import type { ApkInventory } from './apkInventory';
 
 export interface ApkDigitalTwinSummary {
   nodeCount: number;
@@ -21,132 +17,181 @@ export interface ApkDigitalTwinSummary {
   nativeAbiCount: number;
   resourceCount: number;
   manifestComponentCount: number;
-  countsByKind: Partial<Record<IntelligenceNodeKind, number>>;
+  totalUncompressedBytes: number;
 }
 
 export interface ApkDigitalTwin {
   projectId: string;
   packageName: string;
-  sourceApkSha256: string;
-  inventoryDigestSha256: string;
-  dexPaths: ReadonlyArray<string>;
-  nativeAbis: ReadonlyArray<string>;
-  buildEntryCount: number;
-  totalUncompressedBytes: number;
   graph: ProjectIntelligenceGraph;
+  inventoryDigestSha256: string;
+  nativeAbis: string[];
   entryNodeIdsByPath: Record<string, string>;
   summary: ApkDigitalTwinSummary;
-  createdAtIso: string;
-}
-
-export interface BuildApkDigitalTwinInput {
-  projectId: string;
-  packageName: string;
-  inventory: ApkInventoryReport;
-  classes?: IntelligenceGraphBuildInput['classes'];
-  methods?: IntelligenceGraphBuildInput['methods'];
-  calls?: IntelligenceGraphBuildInput['calls'];
-  manifestComponents?: IntelligenceGraphBuildInput['manifestComponents'];
-  permissions?: IntelligenceGraphBuildInput['permissions'];
-  intents?: IntelligenceGraphBuildInput['intents'];
-  apiReferences?: IntelligenceGraphBuildInput['apiReferences'];
-  dependencies?: IntelligenceGraphBuildInput['dependencies'];
-  findings?: IntelligenceGraphBuildInput['findings'];
-  nowIso?: string;
-}
-
-export interface DigitalTwinDependentHit {
-  node: IntelligenceNode;
-  hopDistance: number;
-  viaEdge: IntelligenceEdge;
+  builtAtIso: string;
 }
 
 export interface ApkDigitalTwinDiff {
   dexCountDelta: number;
+  uncompressedBytesDelta: number;
   addedAbis: string[];
   removedAbis: string[];
   addedNodeIds: string[];
   removedNodeIds: string[];
-  uncompressedBytesDelta: number;
 }
 
-export function buildApkDigitalTwin(input: BuildApkDigitalTwinInput): ApkDigitalTwin {
+export interface ApkDigitalTwinInput {
+  projectId: string;
+  packageName: string;
+  inventory: ApkInventory;
+  classes?: Array<{ name: string; dexName: string; sourceLocation: string }>;
+  methods?: Array<{ id: string; className: string; signature: string; sourceLocation: string }>;
+  calls?: Array<{
+    fromMethodId: string;
+    toMethodId: string;
+    provenance: IntelligenceEdgeProvenance;
+    sourceLocation: string;
+  }>;
+  manifestComponents?: Array<{
+    name: string;
+    componentType: 'activity' | 'service' | 'receiver' | 'provider';
+    exported: boolean;
+    sourceLocation: string;
+  }>;
+  nowIso?: string;
+}
+
+export function buildApkDigitalTwin(input: ApkDigitalTwinInput): ApkDigitalTwin {
   const nowIso = input.nowIso ?? new Date().toISOString();
+  const inv = input.inventory;
+  const dexModules = inv.dexPaths.map((p) => ({ name: p, sourceLocation: p }));
+  const layouts = inv.entries
+    .filter((e) => e.category === 'RES_XML' || e.category === 'RES_ASSET')
+    .map((e) => ({ name: e.normalizedPath, sourceLocation: e.normalizedPath }));
 
-  const dexModules = input.inventory.dexPaths.map((dexPath) => ({
-    name: dexPath,
-    sourceLocation: dexPath,
-  }));
-
-  const resources = input.inventory.entries
-    .filter((e) => e.category === 'RES_XML' || e.category === 'RES_ASSET' || e.category === 'ASSET')
-    .map((e) => ({
-      path: e.normalizedPath,
-      kind: e.category,
-    }));
-
-  const nativeDeps = input.inventory.entries
-    .filter((e) => e.category === 'NATIVE_LIB')
-    .map((e) => ({
-      name: e.normalizedPath,
-      version: e.abi ?? 'unknown-abi',
-      sourceLocation: e.normalizedPath,
-    }));
-
-  const mergedDeps = [...(input.dependencies ?? []), ...nativeDeps];
-
-  const graph = buildProjectIntelligenceGraph({
+  const baseGraph = buildProjectIntelligenceGraph({
     projectId: input.projectId,
     packageName: input.packageName,
     dexModules,
-    classes: input.classes,
-    methods: input.methods,
-    calls: input.calls,
-    resources,
-    manifestComponents: input.manifestComponents,
-    permissions: input.permissions,
-    intents: input.intents,
-    apiReferences: input.apiReferences,
-    dependencies: mergedDeps,
-    findings: input.findings,
+    classes: (input.classes ?? []).map((c) => ({
+      name: c.name,
+      dexName: c.dexName,
+      sourceLocation: c.sourceLocation,
+    })),
+    methods: (input.methods ?? []).map((m) => ({
+      id: m.id,
+      className: m.className,
+      signature: m.signature,
+      sourceLocation: m.sourceLocation,
+    })),
+    calls: (input.calls ?? []).map((c) => ({
+      fromMethodId: c.fromMethodId,
+      toMethodId: c.toMethodId,
+      provenance: c.provenance,
+      sourceLocation: c.sourceLocation,
+    })),
+    resources: layouts.map((l) => ({ path: l.sourceLocation, kind: 'layout' })),
+    manifestComponents: (input.manifestComponents ?? []).map((c) => ({
+      name: c.name,
+      componentType: c.componentType,
+      exported: c.exported,
+      sourceLocation: c.sourceLocation,
+    })),
     nowIso,
   });
 
+  const extraNodes: IntelligenceNode[] = [];
+  const extraEdges: IntelligenceEdge[] = [];
   const entryNodeIdsByPath: Record<string, string> = {};
-  for (const node of graph.nodes) {
-    if (node.sourceLocation) {
+  const pkgNodeId = `pkg:${input.packageName}`;
+
+  for (const node of baseGraph.nodes) {
+    if (node.kind === 'module_dex' && node.sourceLocation) {
+      entryNodeIdsByPath[node.sourceLocation] = node.id;
+    } else if (node.kind === 'resource_layout' && node.sourceLocation) {
       entryNodeIdsByPath[node.sourceLocation] = node.id;
     }
   }
 
-  const countsByKind: Partial<Record<IntelligenceNodeKind, number>> = {};
-  for (const node of graph.nodes) {
-    countsByKind[node.kind] = (countsByKind[node.kind] ?? 0) + 1;
+  for (const entry of inv.entries) {
+    if (entryNodeIdsByPath[entry.normalizedPath]) continue;
+    const nodeId = `entry:${entry.normalizedPath}`;
+    entryNodeIdsByPath[entry.normalizedPath] = nodeId;
+    const kind: IntelligenceNode['kind'] =
+      entry.category === 'DEX'
+        ? 'module_dex'
+        : entry.category === 'NATIVE_LIB' || entry.category === 'ASSET'
+          ? 'dependency'
+          : entry.category === 'MANIFEST'
+            ? 'manifest_component'
+            : 'resource_layout';
+
+    extraNodes.push({
+      id: nodeId,
+      kind,
+      label: entry.normalizedPath,
+      sourceLocation: entry.normalizedPath,
+      metadata: {
+        category: entry.category,
+        uncompressedSize: entry.uncompressedSize,
+        compressionMethod: entry.compressionMethod,
+        ...(entry.abi ? { abi: entry.abi } : {}),
+      },
+    });
+    extraEdges.push({
+      id: `edge:contains:${pkgNodeId}->${nodeId}`,
+      from: pkgNodeId,
+      to: nodeId,
+      relation: 'contains',
+      provenance: 'EXTRACTED',
+      sourceLocation: entry.normalizedPath,
+    });
   }
+
+  // Ensure class & method traversal edges link cleanly from DEX entry nodes.
+  for (const cls of input.classes ?? []) {
+    const dexId = entryNodeIdsByPath[cls.dexName];
+    const clsNode = baseGraph.nodes.find((n) => n.kind === 'class' && n.label === cls.name);
+    if (dexId && clsNode) {
+      extraEdges.push({
+        id: `edge:defines:${dexId}->${clsNode.id}`,
+        from: dexId,
+        to: clsNode.id,
+        relation: 'defines_class',
+        provenance: 'EXTRACTED',
+        sourceLocation: cls.sourceLocation,
+      });
+    }
+  }
+
+  const graph = upsertIntelligenceNodesAndEdges(baseGraph, extraNodes, extraEdges, nowIso);
+  const totalUncompressedBytes = inv.entries.reduce((sum, e) => sum + e.uncompressedSize, 0);
+  const resourceCount = inv.entries.filter(
+    (e) =>
+      e.category === 'RESOURCES_ARSC' ||
+      e.category === 'RES_XML' ||
+      e.category === 'RES_ASSET',
+  ).length;
 
   return {
     projectId: input.projectId,
     packageName: input.packageName,
-    sourceApkSha256: input.inventory.apkSha256,
-    inventoryDigestSha256: input.inventory.inventoryDigestSha256,
-    dexPaths: [...input.inventory.dexPaths],
-    nativeAbis: [...input.inventory.nativeAbis],
-    buildEntryCount: input.inventory.entryCount,
-    totalUncompressedBytes: input.inventory.totalUncompressedBytes,
     graph,
+    inventoryDigestSha256: inv.inventoryDigestSha256,
+    nativeAbis: [...inv.nativeAbis],
     entryNodeIdsByPath,
     summary: {
       nodeCount: graph.nodes.length,
       edgeCount: graph.edges.length,
       extractedEdgeCount: graph.extractedEdgeCount,
       inferredEdgeCount: graph.inferredEdgeCount,
-      dexCount: input.inventory.dexPaths.length,
-      nativeAbiCount: input.inventory.nativeAbis.length,
-      resourceCount: resources.length,
+      dexCount: inv.dexPaths.length,
+      nativeAbiCount: inv.nativeAbis.length,
+      resourceCount,
       manifestComponentCount: (input.manifestComponents ?? []).length,
-      countsByKind,
+      totalUncompressedBytes,
     },
-    createdAtIso: nowIso,
+    builtAtIso: nowIso,
   };
 }
 
@@ -154,34 +199,36 @@ export function queryDigitalTwinDependents(
   twin: ApkDigitalTwin,
   startNodeId: string,
   maxDepth = 3,
-): DigitalTwinDependentHit[] {
+): Array<{ node: IntelligenceNode; depth: number; provenance: IntelligenceEdgeProvenance }> {
   const nodeById = new Map(twin.graph.nodes.map((n) => [n.id, n]));
-  const adj = new Map<string, IntelligenceEdge[]>();
+  const outgoing = new Map<string, IntelligenceEdge[]>();
   for (const edge of twin.graph.edges) {
-    const list = adj.get(edge.from) ?? [];
-    list.push(edge);
-    adj.set(edge.from, list);
+    const bucket = outgoing.get(edge.from) ?? [];
+    bucket.push(edge);
+    outgoing.set(edge.from, bucket);
   }
 
   const visited = new Set<string>([startNodeId]);
-  const queue: Array<{ id: string; depth: number }> = [{ id: startNodeId, depth: 0 }];
-  const hits: DigitalTwinDependentHit[] = [];
+  const queue: Array<{ id: string; depth: number; provenance: IntelligenceEdgeProvenance }> = [
+    { id: startNodeId, depth: 0, provenance: 'EXTRACTED' },
+  ];
+  const results: Array<{ node: IntelligenceNode; depth: number; provenance: IntelligenceEdgeProvenance }> = [];
 
   while (queue.length > 0) {
-    const current = queue.shift()!;
-    if (current.depth >= maxDepth) continue;
-    for (const edge of adj.get(current.id) ?? []) {
+    const cur = queue.shift()!;
+    if (cur.depth >= maxDepth) continue;
+    for (const edge of outgoing.get(cur.id) ?? []) {
       if (visited.has(edge.to)) continue;
       visited.add(edge.to);
       const targetNode = nodeById.get(edge.to);
       if (targetNode) {
-        hits.push({ node: targetNode, hopDistance: current.depth + 1, viaEdge: edge });
+        results.push({ node: targetNode, depth: cur.depth + 1, provenance: edge.provenance });
       }
-      queue.push({ id: edge.to, depth: current.depth + 1 });
+      queue.push({ id: edge.to, depth: cur.depth + 1, provenance: edge.provenance });
     }
   }
 
-  return hits;
+  return results;
 }
 
 export function diffApkDigitalTwins(
@@ -190,8 +237,8 @@ export function diffApkDigitalTwins(
 ): ApkDigitalTwinDiff {
   const baseAbis = new Set(baseline.nativeAbis);
   const candAbis = new Set(candidate.nativeAbis);
-  const addedAbis = candidate.nativeAbis.filter((a) => !baseAbis.has(a)).sort();
-  const removedAbis = baseline.nativeAbis.filter((a) => !candAbis.has(a)).sort();
+  const addedAbis = [...candAbis].filter((a) => !baseAbis.has(a)).sort();
+  const removedAbis = [...baseAbis].filter((a) => !candAbis.has(a)).sort();
 
   const baseNodes = new Set(baseline.graph.nodes.map((n) => n.id));
   const candNodes = new Set(candidate.graph.nodes.map((n) => n.id));
@@ -200,10 +247,11 @@ export function diffApkDigitalTwins(
 
   return {
     dexCountDelta: candidate.summary.dexCount - baseline.summary.dexCount,
+    uncompressedBytesDelta:
+      candidate.summary.totalUncompressedBytes - baseline.summary.totalUncompressedBytes,
     addedAbis,
     removedAbis,
     addedNodeIds,
     removedNodeIds,
-    uncompressedBytesDelta: candidate.totalUncompressedBytes - baseline.totalUncompressedBytes,
   };
 }

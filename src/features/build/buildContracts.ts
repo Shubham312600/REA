@@ -1,33 +1,13 @@
-/**
- * Unified build contracts bridging the client 10-stage rebuild pipeline
- * (`src/engines/rebuildPipelineEngine.ts`) and the isolated host 8-stage worker
- * (`server/rebuild/hostServer.ts`).
- *
- * Pure, browser- and Node-safe module. Never imports Node built-ins, signing keys,
- * or shell execution primitives.
- */
-
 import {
   REBUILD_PIPELINE_STAGES,
   type RebuildArtifactMetadata,
   type RebuildStage,
   type RebuildStageStatus,
-  type RebuildVerificationCheck,
-  type RebuildVerificationReport,
-  type SigningProfileKind,
   type SigningProfileSummary,
 } from '../../engines/rebuildPipelineEngine';
 
-export {
-  REBUILD_PIPELINE_STAGES,
-  type RebuildArtifactMetadata,
-  type RebuildStage,
-  type RebuildStageStatus,
-  type RebuildVerificationCheck,
-  type RebuildVerificationReport,
-  type SigningProfileKind,
-  type SigningProfileSummary,
-};
+export { REBUILD_PIPELINE_STAGES };
+export type { RebuildArtifactMetadata, RebuildStage, RebuildStageStatus, SigningProfileSummary };
 
 export const HOST_REBUILD_STAGES = [
   'DECODE_AND_STAGE',
@@ -43,152 +23,132 @@ export const HOST_REBUILD_STAGES = [
 export type HostRebuildStage = (typeof HOST_REBUILD_STAGES)[number];
 
 export const TOOLCHAIN_TOOL_IDS = [
-  'zip_pack',
-  'zip_align',
-  'dex_verify',
+  'apk_decode',
   'smali_assemble',
-  'baksmali_disassemble',
+  'dex_verify',
   'resource_compile',
   'manifest_link',
+  'zip_pack',
+  'zip_align',
   'apk_sign',
-  'apk_verify',
+  'signature_verify',
   'package_install',
 ] as const;
 
 export type ToolchainToolId = (typeof TOOLCHAIN_TOOL_IDS)[number];
 
-export type BuildStagePhase = 'preflight' | 'execution' | 'post_verify';
+export type BuildExecutionTarget =
+  | 'IN_PROCESS_JS'
+  | 'NATIVE_ANDROID_JVM'
+  | 'NATIVE_ANDROID_NDK'
+  | 'OPTIONAL_HOST_WORKER';
+
 export type BuildJobMode = 'clean' | 'incremental';
 export type BuildTargetFormat = 'single_apk' | 'split_set';
 
-export const BUILD_STAGE_LIFECYCLE_STATUSES = [
-  'queued',
-  'preparing',
-  'running',
-  'succeeded',
-  'failed',
-  'cancelled',
-  'skipped',
-  'recovering',
-] as const;
+export type BuildLifecycleStatus =
+  | 'queued'
+  | 'preparing'
+  | 'running'
+  | 'recovering'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'skipped';
 
-export type BuildStageLifecycleStatus = (typeof BUILD_STAGE_LIFECYCLE_STATUSES)[number];
-
-export interface CanonicalStageMapping {
-  clientStage: RebuildStage;
+export interface CanonicalStageSpec {
   order: number;
-  phase: BuildStagePhase;
+  clientStage: RebuildStage;
+  label: string;
   hostStages: ReadonlyArray<HostRebuildStage>;
-  requiredToolIds: ReadonlyArray<ToolchainToolId>;
-  mandatoryVerification: string;
-  producesOutputArtifact: boolean;
   resumable: boolean;
+  mandatoryVerification: string;
 }
 
-export const CANONICAL_STAGE_MAP: Readonly<Record<RebuildStage, CanonicalStageMapping>> = {
+export const CANONICAL_STAGE_MAP: Record<RebuildStage, CanonicalStageSpec> = {
   VALIDATE_PROJECT: {
+    order: 1,
     clientStage: 'VALIDATE_PROJECT',
-    order: 0,
-    phase: 'preflight',
+    label: 'Validate Project',
     hostStages: [],
-    requiredToolIds: [],
-    mandatoryVerification: 'Source APK SHA-256, project id, and immutable input snapshot bounds verified.',
-    producesOutputArtifact: false,
     resumable: true,
+    mandatoryVerification: 'Confirm immutable source APK hash, package identity, and storage headroom.',
   },
   VALIDATE_EDITS: {
+    order: 2,
     clientStage: 'VALIDATE_EDITS',
-    order: 1,
-    phase: 'preflight',
+    label: 'Validate Edits',
     hostStages: [],
-    requiredToolIds: [],
-    mandatoryVerification: 'Every working-copy revision matches a supported editable format and passes hygiene checks.',
-    producesOutputArtifact: false,
     resumable: true,
+    mandatoryVerification: 'Validate working-copy revision syntax, paths, and secret hygiene before staging.',
   },
   RECONSTRUCT_STAGING: {
+    order: 3,
     clientStage: 'RECONSTRUCT_STAGING',
-    order: 2,
-    phase: 'execution',
+    label: 'Reconstruct Staging',
     hostStages: ['DECODE_AND_STAGE', 'APPLY_EDITS'],
-    requiredToolIds: ['baksmali_disassemble'],
-    mandatoryVerification: 'Isolated staging directory checksum matches base snapshot plus applied edit hashes.',
-    producesOutputArtifact: false,
     resumable: true,
+    mandatoryVerification: 'Materialize isolated build snapshot and verify SHA-256 of staged overlays.',
   },
   COMPILE_RESOURCES: {
+    order: 4,
     clientStage: 'COMPILE_RESOURCES',
-    order: 3,
-    phase: 'execution',
+    label: 'Compile Resources',
     hostStages: ['REBUILD_RESOURCES'],
-    requiredToolIds: ['resource_compile', 'manifest_link'],
-    mandatoryVerification: 'Compiled resources.arsc and binary AndroidManifest.xml parse cleanly with zero missing references.',
-    producesOutputArtifact: false,
     resumable: true,
+    mandatoryVerification: 'Compile/link XML & ARSC resources and independently validate AXML/ARSC headers.',
   },
   ASSEMBLE_SMALI: {
+    order: 5,
     clientStage: 'ASSEMBLE_SMALI',
-    order: 4,
-    phase: 'execution',
+    label: 'Assemble Smali',
     hostStages: ['ASSEMBLE_DEX'],
-    requiredToolIds: ['smali_assemble', 'dex_verify'],
-    mandatoryVerification: 'Every emitted classes*.dex passes header magic, checksum, SHA-1 signature, and size verification.',
-    producesOutputArtifact: false,
     resumable: true,
+    mandatoryVerification: 'Assemble modified Smali sources and verify DEX magic, size, Adler-32, and SHA-1.',
   },
   PACKAGE_APK: {
+    order: 6,
     clientStage: 'PACKAGE_APK',
-    order: 5,
-    phase: 'execution',
+    label: 'Package APK',
     hostStages: ['PACKAGE_APK'],
-    requiredToolIds: ['zip_pack'],
-    mandatoryVerification: 'ZIP central directory, entry CRCs, compression modes, and duplicate-entry checks pass.',
-    producesOutputArtifact: true,
     resumable: true,
+    mandatoryVerification: 'Reconstruct deterministic ZIP archive with stale signatures stripped and STORE rules enforced.',
   },
   ALIGN_APK: {
+    order: 7,
     clientStage: 'ALIGN_APK',
-    order: 6,
-    phase: 'execution',
+    label: 'Align APK',
     hostStages: ['ZIPALIGN'],
-    requiredToolIds: ['zip_align'],
-    mandatoryVerification: 'Uncompressed entries verified 4-byte aligned and native .so libraries 16 KiB aligned when targeted.',
-    producesOutputArtifact: true,
     resumable: true,
+    mandatoryVerification: 'Verify byte-exact 4-byte general and 4 KiB / 16 KiB native .so page alignment.',
   },
   SIGN_APK: {
+    order: 8,
     clientStage: 'SIGN_APK',
-    order: 7,
-    phase: 'execution',
+    label: 'Sign APK',
     hostStages: ['SIGN_APK'],
-    requiredToolIds: ['apk_sign'],
-    mandatoryVerification: 'APK Signature Scheme block written with user-controlled key custody; zero secret leakage.',
-    producesOutputArtifact: true,
     resumable: false,
+    mandatoryVerification: 'Sign using non-secret custody reference and verify archive signature schemes (v2/v3).',
   },
   VERIFY_OUTPUT: {
+    order: 9,
     clientStage: 'VERIFY_OUTPUT',
-    order: 8,
-    phase: 'execution',
+    label: 'Verify Output',
     hostStages: ['VERIFY_OUTPUT'],
-    requiredToolIds: ['apk_verify', 'dex_verify'],
-    mandatoryVerification: 'Independent verifier confirms ZIP integrity, alignment, DEX headers, manifest, and APK signature.',
-    producesOutputArtifact: true,
     resumable: true,
+    mandatoryVerification: 'Pass all independent archive, manifest, resource, DEX, alignment, inventory, and signature gates.',
   },
   COMPARE_AND_REPORT: {
+    order: 10,
     clientStage: 'COMPARE_AND_REPORT',
-    order: 9,
-    phase: 'post_verify',
+    label: 'Compare & Report',
     hostStages: [],
-    requiredToolIds: [],
-    mandatoryVerification: 'Output artifact diff and signer identity delta recorded against immutable baseline.',
-    producesOutputArtifact: false,
     resumable: true,
+    mandatoryVerification: 'Produce differential baseline-vs-candidate report and immutable build manifest.',
   },
 };
 
-const HOST_TO_CLIENT_STAGE: Readonly<Record<HostRebuildStage, RebuildStage>> = {
+const HOST_TO_CLIENT_STAGE: Record<HostRebuildStage, RebuildStage> = {
   DECODE_AND_STAGE: 'RECONSTRUCT_STAGING',
   APPLY_EDITS: 'RECONSTRUCT_STAGING',
   REBUILD_RESOURCES: 'COMPILE_RESOURCES',
@@ -199,7 +159,77 @@ const HOST_TO_CLIENT_STAGE: Readonly<Record<HostRebuildStage, RebuildStage>> = {
   VERIFY_OUTPUT: 'VERIFY_OUTPUT',
 };
 
-export function getCanonicalStageSpec(stage: RebuildStage): CanonicalStageMapping {
+export interface BuildStageRecord {
+  jobId: string;
+  clientStage: RebuildStage;
+  status: BuildLifecycleStatus;
+  verificationPassed: boolean;
+  outputDigestSha256: string | null;
+  startedAtIso: string | null;
+  completedAtIso: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  resumedFromCheckpoint: boolean;
+}
+
+export interface BuildArtifactRecord {
+  artifactId: string;
+  kind: 'signed_apk' | 'unsigned_apk' | 'aligned_apk' | 'split_apk' | 'dex' | 'arsc' | 'report' | 'manifest';
+  relativePath: string;
+  sha256Hex: string;
+  byteSize: number;
+  verified: boolean;
+}
+
+export interface BuildJobRecord {
+  jobId: string;
+  projectId: string;
+  sourceApkSha256: string;
+  sourcePackageName: string | null;
+  mode: BuildJobMode;
+  targetFormat: BuildTargetFormat;
+  revisionIds: string[];
+  signingProfile: SigningProfileSummary | null;
+  executionTarget: BuildExecutionTarget;
+  status: BuildLifecycleStatus;
+  currentStage: RebuildStage | null;
+  stages: BuildStageRecord[];
+  artifacts: BuildArtifactRecord[];
+  createdAtIso: string;
+  updatedAtIso: string;
+  cancelledByUser: boolean;
+  verificationReport: {
+    allChecksPassed: boolean;
+    installableCandidate: boolean;
+    signingIdentityChanged: boolean;
+    summary: string;
+  } | null;
+  outputMetadata: RebuildArtifactMetadata | null;
+  failureSummary: string | null;
+}
+
+const FORBIDDEN_SECRET_KEYS = new Set([
+  'password',
+  'storepassword',
+  'keypassword',
+  'kspass',
+  'keypass',
+  'privatekey',
+  'privatekeypem',
+  'keystore',
+  'keystorebytes',
+  'keystorebase64',
+  'secret',
+  'apitoken',
+  'authtoken',
+  'shell',
+  'command',
+  'exec',
+]);
+
+const SHA256_RE = /^[a-f0-9]{64}$/i;
+
+export function getCanonicalStageSpec(stage: RebuildStage): CanonicalStageSpec {
   return CANONICAL_STAGE_MAP[stage];
 }
 
@@ -212,25 +242,44 @@ export function mapHostStageToClientStage(hostStage: HostRebuildStage): RebuildS
 }
 
 export function listAllMappedHostStages(): HostRebuildStage[] {
-  const seen = new Set<HostRebuildStage>();
-  const ordered: HostRebuildStage[] = [];
-  for (const stage of REBUILD_PIPELINE_STAGES) {
-    for (const hostStage of CANONICAL_STAGE_MAP[stage].hostStages) {
-      if (!seen.has(hostStage)) {
-        seen.add(hostStage);
-        ordered.push(hostStage);
-      }
+  const out: HostRebuildStage[] = [];
+  for (const clientStage of REBUILD_PIPELINE_STAGES) {
+    for (const hs of CANONICAL_STAGE_MAP[clientStage].hostStages) {
+      if (!out.includes(hs)) out.push(hs);
     }
   }
-  return ordered;
+  return out;
 }
 
-export function isTerminalBuildStageStatus(status: BuildStageLifecycleStatus): boolean {
-  return status === 'succeeded' || status === 'failed' || status === 'cancelled' || status === 'skipped';
+export function createInitialBuildStageRecords(
+  jobId: string,
+  _nowIso?: string,
+): BuildStageRecord[] {
+  return REBUILD_PIPELINE_STAGES.map((clientStage) => ({
+    jobId,
+    clientStage,
+    status: 'queued',
+    verificationPassed: false,
+    outputDigestSha256: null,
+    startedAtIso: null,
+    completedAtIso: null,
+    errorCode: null,
+    errorMessage: null,
+    resumedFromCheckpoint: false,
+  }));
+}
+
+export function isTerminalBuildStageStatus(status: BuildLifecycleStatus): boolean {
+  return (
+    status === 'succeeded' ||
+    status === 'failed' ||
+    status === 'cancelled' ||
+    status === 'skipped'
+  );
 }
 
 export function mapLifecycleStatusToLegacyStageStatus(
-  status: BuildStageLifecycleStatus,
+  status: BuildLifecycleStatus,
 ): RebuildStageStatus {
   switch (status) {
     case 'queued':
@@ -250,216 +299,71 @@ export function mapLifecycleStatusToLegacyStageStatus(
   }
 }
 
-export interface BuildArtifactRecord {
-  artifactId: string;
-  jobId: string;
-  kind: 'base_apk' | 'split_apk' | 'aligned_apk' | 'signed_apk' | 'dex' | 'arsc' | 'manifest' | 'report';
-  relativePath: string;
-  sha256Hex: string;
-  byteSize: number;
-  verified: boolean;
-  verificationNote: string;
-  createdAtIso: string;
-}
+export function findForbiddenSecretKeys(
+  value: unknown,
+  path = '$',
+  visited = new Set<unknown>(),
+): string[] {
+  if (value === null || typeof value !== 'object') return [];
+  if (visited.has(value)) return [];
+  visited.add(value);
 
-export interface BuildStageRecord {
-  jobId: string;
-  clientStage: RebuildStage;
-  hostStages: ReadonlyArray<HostRebuildStage>;
-  status: BuildStageLifecycleStatus;
-  attempt: number;
-  startedAtIso: string | null;
-  finishedAtIso: string | null;
-  durationMs: number | null;
-  inputDigestSha256: string | null;
-  outputDigestSha256: string | null;
-  verificationPassed: boolean;
-  verificationSummary: string;
-  errorCode: string | null;
-  errorMessage: string | null;
-  checkpointRef: string | null;
-}
-
-export interface BuildJobRecord {
-  jobId: string;
-  projectId: string;
-  sourceApkSha256: string;
-  sourcePackageName: string | null;
-  mode: BuildJobMode;
-  targetFormat: BuildTargetFormat;
-  revisionIds: string[];
-  signingProfile: SigningProfileSummary | null;
-  executionTarget: 'IN_PROCESS_JS' | 'NATIVE_ANDROID_JVM' | 'NATIVE_ANDROID_NDK' | 'OPTIONAL_HOST_WORKER';
-  status: BuildStageLifecycleStatus;
-  currentStage: RebuildStage | null;
-  stages: BuildStageRecord[];
-  artifacts: BuildArtifactRecord[];
-  createdAtIso: string;
-  updatedAtIso: string;
-  cancelledByUser: boolean;
-  verificationReport: RebuildVerificationReport | null;
-  outputMetadata: RebuildArtifactMetadata | null;
-  failureSummary: string | null;
-}
-
-export interface ToolchainStageExecutionRequest {
-  jobId: string;
-  projectId: string;
-  stage: RebuildStage;
-  mode: BuildJobMode;
-  targetFormat: BuildTargetFormat;
-  sourceApkSha256: string;
-  stagingRootRef: string;
-  revisionIds: ReadonlyArray<string>;
-  signingProfile: SigningProfileSummary | null;
-}
-
-export type ToolchainStageExecutionResult =
-  | {
-      ok: true;
-      outputDigestSha256: string;
-      verificationPassed: boolean;
-      verificationSummary: string;
-      artifacts: BuildArtifactRecord[];
-    }
-  | {
-      ok: false;
-      code: string;
-      message: string;
-      retryable: boolean;
-    };
-
-export interface ToolchainAdapterContract {
-  readonly adapterId: string;
-  readonly label: string;
-  readonly executionTarget: BuildJobRecord['executionTarget'];
-  readonly supportedTools: ReadonlyArray<ToolchainToolId>;
-  readonly rootRequired: false;
-  runStage(
-    request: ToolchainStageExecutionRequest,
-    signal?: AbortSignal,
-  ): Promise<ToolchainStageExecutionResult>;
-}
-
-export const FORBIDDEN_BUILD_SECRET_KEYS: ReadonlySet<string> = new Set([
-  'password',
-  'storepassword',
-  'keypassword',
-  'privatekey',
-  'privatekeypem',
-  'keystore',
-  'keystorebytes',
-  'keystorebase64',
-  'secret',
-  'shell',
-  'command',
-  'cmd',
-  'exec',
-  'args',
-]);
-
-export function findForbiddenSecretKeys(value: unknown, path = '$', depth = 0): string[] {
-  if (depth > 8 || value === null || typeof value !== 'object') {
-    return [];
-  }
-  const found: string[] = [];
+  const hits: string[] = [];
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i += 1) {
-      found.push(...findForbiddenSecretKeys(value[i], `${path}[${i}]`, depth + 1));
+      hits.push(...findForbiddenSecretKeys(value[i], `${path}[${i}]`, visited));
     }
-    return found;
+    return hits;
   }
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (FORBIDDEN_BUILD_SECRET_KEYS.has(key.toLowerCase())) {
-      found.push(`${path}.${key}`);
+
+  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+    const normalized = key.replace(/[-_]/g, '').toLowerCase();
+    const nextPath = `${path}.${key}`;
+    if (FORBIDDEN_SECRET_KEYS.has(normalized)) {
+      hits.push(nextPath);
     }
-    found.push(...findForbiddenSecretKeys(entry, `${path}.${key}`, depth + 1));
+    hits.push(...findForbiddenSecretKeys(nested, nextPath, visited));
   }
-  return found;
+  return hits;
 }
 
-const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
-
-export function createInitialBuildStageRecords(
-  jobId: string,
-  _nowIso: string = new Date().toISOString(),
-): BuildStageRecord[] {
-  return REBUILD_PIPELINE_STAGES.map((clientStage) => ({
-    jobId,
-    clientStage,
-    hostStages: CANONICAL_STAGE_MAP[clientStage].hostStages,
-    status: 'queued',
-    attempt: 0,
-    startedAtIso: null,
-    finishedAtIso: null,
-    durationMs: null,
-    inputDigestSha256: null,
-    outputDigestSha256: null,
-    verificationPassed: false,
-    verificationSummary: '',
-    errorCode: null,
-    errorMessage: null,
-    checkpointRef: null,
-  }));
-}
-
-export interface BuildJobValidationResult {
+export function validateBuildJobRecord(job: BuildJobRecord): {
   ok: boolean;
   errors: string[];
   forbiddenKeyPaths: string[];
-}
-
-export function validateBuildJobRecord(record: BuildJobRecord): BuildJobValidationResult {
+} {
   const errors: string[] = [];
-  const forbiddenKeyPaths = findForbiddenSecretKeys(record);
-
+  const forbiddenKeyPaths = findForbiddenSecretKeys(job);
   if (forbiddenKeyPaths.length > 0) {
-    errors.push(`Forbidden secret or shell key(s) detected: ${forbiddenKeyPaths.join(', ')}`);
-  }
-  if (!record.jobId || record.jobId.trim().length === 0) {
-    errors.push('jobId is required.');
-  }
-  if (!record.projectId || record.projectId.trim().length === 0) {
-    errors.push('projectId is required.');
-  }
-  if (!SHA256_HEX_RE.test(record.sourceApkSha256)) {
-    errors.push('sourceApkSha256 must be a valid 64-character hex SHA-256 digest.');
-  }
-  if (record.mode !== 'clean' && record.mode !== 'incremental') {
-    errors.push(`Unsupported build mode: ${String(record.mode)}`);
-  }
-  if (record.targetFormat !== 'single_apk' && record.targetFormat !== 'split_set') {
-    errors.push(`Unsupported targetFormat: ${String(record.targetFormat)}`);
-  }
-  if (!BUILD_STAGE_LIFECYCLE_STATUSES.includes(record.status)) {
-    errors.push(`Invalid job status: ${String(record.status)}`);
+    errors.push(`Forbidden secret/shell key(s) detected: ${forbiddenKeyPaths.join(', ')}`);
   }
 
-  const stageNamesSeen = new Set<RebuildStage>();
-  for (const stage of record.stages) {
-    if (stageNamesSeen.has(stage.clientStage)) {
-      errors.push(`Duplicate stage record for ${stage.clientStage}.`);
-    }
-    stageNamesSeen.add(stage.clientStage);
+  if (!job.jobId.trim()) errors.push('jobId is required.');
+  if (!job.projectId.trim()) errors.push('projectId is required.');
+  if (!SHA256_RE.test(job.sourceApkSha256)) {
+    errors.push('sourceApkSha256 must be a valid 64-character hex digest.');
+  }
 
-    if (!BUILD_STAGE_LIFECYCLE_STATUSES.includes(stage.status)) {
-      errors.push(`Invalid lifecycle status '${String(stage.status)}' for stage ${stage.clientStage}.`);
+  const expectedStages = new Set<string>(REBUILD_PIPELINE_STAGES);
+  if (job.stages.length !== REBUILD_PIPELINE_STAGES.length) {
+    errors.push(`stages must contain exactly ${REBUILD_PIPELINE_STAGES.length} canonical stages.`);
+  }
+  for (const stage of job.stages) {
+    if (!expectedStages.has(stage.clientStage)) {
+      errors.push(`Unknown stage "${stage.clientStage}".`);
     }
     if (stage.status === 'succeeded' && !stage.verificationPassed) {
-      errors.push(`Stage ${stage.clientStage} is marked succeeded without verificationPassed=true.`);
+      errors.push(
+        `Stage "${stage.clientStage}" cannot be marked succeeded without verificationPassed=true.`,
+      );
     }
-    if (stage.outputDigestSha256 !== null && !SHA256_HEX_RE.test(stage.outputDigestSha256)) {
-      errors.push(`Stage ${stage.clientStage} has invalid outputDigestSha256.`);
+    if (stage.outputDigestSha256 !== null && !SHA256_RE.test(stage.outputDigestSha256)) {
+      errors.push(`Stage "${stage.clientStage}" has invalid outputDigestSha256.`);
     }
   }
 
-  for (const artifact of record.artifacts) {
-    if (!SHA256_HEX_RE.test(artifact.sha256Hex)) {
-      errors.push(`Artifact ${artifact.artifactId} has invalid sha256Hex.`);
-    }
-    if (!Number.isFinite(artifact.byteSize) || artifact.byteSize < 0) {
-      errors.push(`Artifact ${artifact.artifactId} has invalid byteSize.`);
-    }
+  if (job.status === 'succeeded' && !job.verificationReport?.allChecksPassed) {
+    errors.push('Build job cannot be marked succeeded without verified allChecksPassed=true.');
   }
 
   return {

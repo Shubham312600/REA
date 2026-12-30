@@ -460,6 +460,22 @@ export function WarRoomPanelsPart2({
             </div>
           </div>
 
+          {(() => {
+            const openBuildAlertCount = (snapshot?.alerts ?? []).filter(
+              (a) => a.sourceType === 'apk_build_job' && a.status === 'open',
+            ).length;
+            return (
+              <div className="px-4 py-2 border-b border-outline-variant bg-surface-container/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-ink-secondary">
+                  APK Build Pipeline: <span className="font-mono-code text-ink-primary tabular-nums">{openBuildAlertCount} open</span> · Routed to existing 5 core roles
+                </span>
+                <span className="font-mono-code text-caution">
+                  Release: NO-GO (CI + Android 12–16 hardware matrix pending)
+                </span>
+              </div>
+            );
+          })()}
+
           {filteredAlerts.length === 0 ? (
             <div className="p-8 text-center text-xs text-ink-secondary">
               No alerts match the current filter. Deduplicated alerts appear automatically on failures, lease expiries, or dead-lettered jobs.
