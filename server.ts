@@ -1308,6 +1308,30 @@ async function startServer() {
     res.status(500).json({ ok: false, code: 'WORKER_ERROR', message: safeMsg.slice(0, 320) });
   }
 
+  app.get('/api/github/codespaces/worker/status', async (req, res) => {
+    if (!isTrustedCodespacesReadOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const workerUrl = process.env['REA_REBUILD_WORKER_URL']?.trim() ?? '';
+    if (!workerUrl) {
+      res.json({ ok: true, configured: false, online: false, deployed: false, tools: [] });
+      return;
+    }
+    try {
+      const health = await probeCodespaceWorkerHealth(workerUrl, { timeoutMs: 4_000 });
+      res.json({
+        ok: true,
+        configured: true,
+        online: true,
+        deployed: health.deployed,
+        tools: health.tools,
+      });
+    } catch {
+      res.json({ ok: true, configured: true, online: false, deployed: false, tools: [] });
+    }
+  });
+
   app.get('/api/github/codespaces/worker/health', async (req, res) => {
     if (!isTrustedCodespacesReadOrigin(req)) {
       res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });

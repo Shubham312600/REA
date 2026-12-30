@@ -286,4 +286,29 @@ describe('GitHub Codespaces AI control & server proxy safeguards', () => {
     assert.equal(missingHash.ok, false);
     assert.match(missingHash.summary, /sourceApkSha256/i);
   });
+
+  it('reports runtime-aware rebuild and actual-preview capability states truthfully', async () => {
+    const { inspectCapabilities } = await import('../core/capabilities.ts');
+
+    const browserCaps = inspectCapabilities();
+    assert.equal(browserCaps.find((c) => c.id === 'cap_rebuild_sign_pipeline')?.status, 'UNAVAILABLE');
+    assert.equal(browserCaps.find((c) => c.id === 'cap_actual_preview')?.status, 'UNAVAILABLE');
+
+    const androidOnly = inspectCapabilities({ isNativeAndroid: true, hostWorkerReady: false });
+    assert.equal(androidOnly.find((c) => c.id === 'cap_actual_preview')?.status, 'READY');
+    assert.equal(androidOnly.find((c) => c.id === 'cap_rebuild_sign_pipeline')?.status, 'UNAVAILABLE');
+
+    const workerReady = inspectCapabilities({
+      isNativeAndroid: true,
+      hostWorkerReady: true,
+      hostWorkerTools: ['java', 'aapt2', 'zipalign', 'apksigner'],
+    });
+    assert.equal(workerReady.find((c) => c.id === 'cap_actual_preview')?.status, 'READY');
+    const rebuildCap = workerReady.find((c) => c.id === 'cap_rebuild_sign_pipeline');
+    assert.equal(rebuildCap?.status, 'READY');
+    assert.match(rebuildCap?.summary ?? '', /aapt2, zipalign, apksigner/);
+
+    const serverSrc = readFileSync('server.ts', 'utf8');
+    assert.match(serverSrc, /app\.get\('\/api\/github\/codespaces\/worker\/status'/);
+  });
 });

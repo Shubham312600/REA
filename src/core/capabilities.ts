@@ -1,9 +1,24 @@
 import type { CapabilityItem, PermissionAuditRecord } from './models';
 import { SECURITY_POLICY } from './security';
 
-export function inspectCapabilities(): CapabilityItem[] {
+export interface CapabilityRuntimeOptions {
+  /** True when running inside the installed Capacitor Android APK host (not a web browser). */
+  isNativeAndroid?: boolean;
+  /** True when a live isolated Codespace/Docker rebuild worker reported deployed: true. */
+  hostWorkerReady?: boolean;
+  /** Optional list of verified tool names reported by the connected rebuild worker. */
+  hostWorkerTools?: readonly string[];
+}
+
+export function inspectCapabilities(options?: CapabilityRuntimeOptions): CapabilityItem[] {
   const hasCrypto = typeof crypto !== 'undefined' && typeof crypto.subtle !== 'undefined';
   const hasIdb = typeof indexedDB !== 'undefined';
+  const isNativeAndroid = Boolean(options?.isNativeAndroid);
+  const hostWorkerReady = Boolean(options?.hostWorkerReady);
+  const workerToolsLabel =
+    options?.hostWorkerTools && options.hostWorkerTools.length > 0
+      ? ` (${options.hostWorkerTools.join(', ')})`
+      : '';
 
   return [
     {
@@ -131,14 +146,25 @@ export function inspectCapabilities(): CapabilityItem[] {
     {
       id: 'cap_rebuild_sign_pipeline',
       title: 'APK Rebuild, Signing & Install Pipeline',
-      summary:
-        '10-stage preflight contract and secret-hygiene validation are active. Actual APK compilation, alignment, signing, and PackageInstaller deployment require an isolated JVM/Android host and remain unavailable in this browser-only build.',
+      summary: hostWorkerReady
+        ? `Connected Codespace/Docker host rebuild worker is online${workerToolsLabel}. Run allowlisted APK decode, edit, resource rebuild, DEX assemble, zipalign, sign, and verify stages via Build Studio or AI.`
+        : isNativeAndroid
+          ? '10-stage preflight contract is active on this Android APK. Connect your Codespace/Docker Host Rebuild Worker in Build Studio (or configure REA_REBUILD_WORKER_URL on the backend) to run full APK compilation, alignment, and signing.'
+          : '10-stage preflight contract and secret-hygiene validation are active. Actual APK compilation, alignment, signing, and PackageInstaller deployment require an isolated JVM/Android host (connect Codespaces/Docker in Build Studio) and remain unavailable in this browser-only build.',
       category: 'RUNTIME_ISOLATION',
-      status: 'UNAVAILABLE',
-      readinessStatus: 'BLOCKED_BY_PLATFORM',
-      platform: 'Requires isolated JVM / Android build toolchain',
-      limitations: 'Cannot run aapt2, apktool, zipalign, apksigner, or PackageInstaller in a browser.',
-      evidence: 'rebuildPipelineEngine.test.ts (fail-closed verified)',
+      status: hostWorkerReady ? 'READY' : 'UNAVAILABLE',
+      readinessStatus: hostWorkerReady ? 'IMPLEMENTED_LIMITED' : 'BLOCKED_BY_PLATFORM',
+      platform: hostWorkerReady
+        ? 'Isolated Host Rebuild Worker (Codespaces / Docker)'
+        : isNativeAndroid
+          ? 'Android APK (connect Host Rebuild Worker for full rebuilds)'
+          : 'Requires isolated JVM / Android build toolchain',
+      limitations: hostWorkerReady
+        ? 'Uses allowlisted rebuild stages only; signing keys stay strictly server-side.'
+        : 'Cannot run aapt2, apktool, zipalign, or apksigner locally without a connected host worker.',
+      evidence: hostWorkerReady
+        ? 'Live /api/github/codespaces/worker/status probe'
+        : 'rebuildPipelineEngine.test.ts (fail-closed verified)',
     },
     {
       id: 'cap_static_engine',
@@ -155,14 +181,21 @@ export function inspectCapabilities(): CapabilityItem[] {
     {
       id: 'cap_actual_preview',
       title: 'Actual App Preview Engine',
-      summary:
-        'Pre-launch signing/ABI/SDK compatibility checks and user-attached screenshots are active. Nine reproducible Kotlin Capacitor plugins (including PackageInstaller sessions, Shizuku, and on-device zipalign builder) live in native/android/plugins/ for CI Android APK builds; native install remains unavailable inside a web browser sandbox.',
+      summary: isNativeAndroid
+        ? 'Native Capacitor Android host is active with PackageInstaller, Shizuku, and compatibility-check plugin bridges. Open Local Execution to probe live plugin readiness and permissions on this device.'
+        : 'Pre-launch signing/ABI/SDK compatibility checks and user-attached screenshots are active. Nine reproducible Kotlin Capacitor plugins (including PackageInstaller sessions, Shizuku, and on-device zipalign builder) live in native/android/plugins/ for CI Android APK builds; native install remains unavailable inside a web browser sandbox.',
       category: 'RUNTIME_ISOLATION',
-      status: 'UNAVAILABLE',
-      readinessStatus: 'BLOCKED_BY_PLATFORM',
-      platform: 'Browser: unavailable • Android APK: Kotlin plugin source staged for CI/device verification',
-      limitations: 'Cannot install or launch APKs from the browser; physical Android device testing pending.',
-      evidence: 'native/android/plugins/ + batch7NativeFoundation.test.ts',
+      status: isNativeAndroid ? 'READY' : 'UNAVAILABLE',
+      readinessStatus: isNativeAndroid ? 'IMPLEMENTED_LIMITED' : 'BLOCKED_BY_PLATFORM',
+      platform: isNativeAndroid
+        ? 'Android APK (Capacitor native host)'
+        : 'Browser: unavailable • Android APK: Kotlin plugin source staged for CI/device verification',
+      limitations: isNativeAndroid
+        ? 'Actual install/launch still requires per-device user confirmation, install permission, and plugin probe verification.'
+        : 'Cannot install or launch APKs from the browser; physical Android device testing pending.',
+      evidence: isNativeAndroid
+        ? 'Capacitor Android origin detected (probe plugins in Local Execution)'
+        : 'native/android/plugins/ + batch7NativeFoundation.test.ts',
     },
     {
       id: 'cap_runtime_instrumentation',

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Cpu,
@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { inspectCapabilities } from '../core/capabilities';
 import { formatByteSize, formatTimestamp } from '../core/format';
+import { getCodespaceWorkerStatusClient } from '../features/github/codespacesClient';
+import { isCapacitorAndroidOrigin } from '../lib/firebase';
 import { useAppState } from '../state/AppStateContext';
 import {
   EmptyState,
@@ -35,7 +37,30 @@ export function HomeScreen() {
     selectProject,
   } = useAppState();
 
-  const capabilities = inspectCapabilities();
+  const isNativeAndroid = isCapacitorAndroidOrigin();
+  const [workerStatus, setWorkerStatus] = useState<{ deployed: boolean; tools: string[] }>({
+    deployed: false,
+    tools: [],
+  });
+
+  useEffect(() => {
+    let active = true;
+    void getCodespaceWorkerStatusClient().then((status) => {
+      if (!active) return;
+      if (status.online && status.deployed) {
+        setWorkerStatus({ deployed: true, tools: status.tools });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const capabilities = inspectCapabilities({
+    isNativeAndroid,
+    hostWorkerReady: workerStatus.deployed,
+    hostWorkerTools: workerStatus.tools,
+  });
   const recentProjects = [...projects]
     .sort((a, b) => b.lastOpenedAtEpochMs - a.lastOpenedAtEpochMs)
     .slice(0, 4);

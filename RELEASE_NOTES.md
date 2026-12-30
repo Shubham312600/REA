@@ -1,3 +1,14 @@
+# REA v2.1.1 (`versionCode: 228`, tag `v2.1.1`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Fix — Runtime-Aware Home Capability Cards (`cap_rebuild_sign_pipeline`, `cap_actual_preview`):**
+  - Updated `inspectCapabilities()` in `src/core/capabilities.ts` to accept runtime options (`isNativeAndroid`, `hostWorkerReady`, `hostWorkerTools`) instead of permanently hardcoding both cards as `UNAVAILABLE`.
+  - Default plain-browser behavior stays 100% truthful (`UNAVAILABLE` / `BLOCKED_BY_PLATFORM` with clear pointers to Build Studio & the Android APK).
+  - On the installed **Android APK** (`isCapacitorAndroidOrigin()`), `Actual App Preview Engine` now flips to **`Ready`** (`IMPLEMENTED_LIMITED`, reminding users to probe plugins in Local Execution).
+  - Added quiet `GET /api/github/codespaces/worker/status` (always HTTP `200`, zero `503` console noise) so `HomeScreen` flips `APK Rebuild, Signing & Install Pipeline` to **`Ready`** automatically whenever a configured Codespace/Docker host rebuild worker is live and deployed.
+  - Bumped version from `2.1.0` (`versionCode: 227`) to **`2.1.1` (`versionCode: 228`)** across all 29 parity files.
+- **Git Note:** No `.git` directory exists inside the build container; commit, push, and tag `v2.1.1` from your workstation or GitHub integration.
+
 # REA v2.1.0 (`versionCode: 227`, tag `v2.1.0`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*

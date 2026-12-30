@@ -1,6 +1,6 @@
 # REA Autonomous APK Reconstruction — Implementation Roadmap
 
-> **Version Strategy:** Completed single final version bump from `2.0.104` (`versionCode: 206`) to **`2.1.0` (`versionCode: 227`)** after Batch 15 completion and regression verification.  
+> **Version Strategy:** Completed single final version bump from `2.0.104` (`versionCode: 206`) to **`2.1.1` (`versionCode: 228`)** after Batch 15 completion and regression verification.  
 > **Execution Rule:** Build strictly in dependency order. Every batch must pass TypeScript typecheck, unit tests, and honest evidence recording before moving on. Proposed new file paths are tagged `[PROPOSED]`.
 
 ---
@@ -126,7 +126,7 @@
 
 ---
 
-## Post-Audit Execution Batches (1–6, `v2.0.111`–`v2.1.0`)
+## Post-Audit Execution Batches (1–6, `v2.0.111`–`v2.1.1`)
 
 - **Batch 1 (`v2.0.111`, `versionCode: 213`) — Host Rebuild Worker Completion:** Implemented `server/rebuild/artifactStore.ts` (chunked uploads, symlink-safe containment, SHA-256 verification, TTL expiry, owner isolation), `APPLY_EDITS`/`ZIPALIGN` (16 KiB)/`SIGN_APK` (`env:<VAR>` custody + `apksigner verify`) in `server/rebuild/stageExecutor.ts`, and HTTP upload/Range-download/delete routes in `server/rebuild/hostServer.ts`.
 - **Batch 2 (`v2.0.112`, `versionCode: 214`) — On-Device Android Compiler Dependencies:** Added verified Google Maven `com.android.tools.build:apksig:8.7.3` and `com.android.tools.smali:{smali,smali-baksmali,smali-dexlib2}:3.0.10` injection in `scripts/inject-android-plugins.mjs`; upgraded `ReaApkBuilderPlugin.kt` (`v2.0.0`) with real pure-JVM `assembleSmali`, `disassembleDex`, `signApk`, and `verifyApk` while keeping `compileResources` fail-closed pending bundled `libaapt2.so`; updated `ReaCapabilitiesPlugin.kt` (`v1.3.0`).

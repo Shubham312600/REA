@@ -198,6 +198,32 @@ const ALLOWED_WORKER_STAGES = new Set([
   'VERIFY_OUTPUT',
 ]);
 
+export interface CodespaceWorkerQuietStatus {
+  configured: boolean;
+  online: boolean;
+  deployed: boolean;
+  tools: string[];
+}
+
+export async function getCodespaceWorkerStatusClient(): Promise<CodespaceWorkerQuietStatus> {
+  const res = await callCodespacesApi(
+    '/api/github/codespaces/worker/status',
+    { method: 'GET' },
+    (json) => ({
+      configured: Boolean(json.configured),
+      online: Boolean(json.online),
+      deployed: Boolean(json.deployed),
+      tools: Array.isArray(json.tools)
+        ? json.tools.filter((t): t is string => typeof t === 'string').slice(0, 32)
+        : [],
+    }),
+  );
+  if (!res.ok) {
+    return { configured: false, online: false, deployed: false, tools: [] };
+  }
+  return res.data;
+}
+
 export async function getCodespaceWorkerHealthClient(): Promise<
   CodespacesApiResult<CodespaceWorkerHealthSummary> | CodespacesApiFailure
 > {
