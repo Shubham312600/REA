@@ -11,9 +11,11 @@ import {
   type ReaToolExecutionResult,
 } from './reaToolExecutor';
 import {
+  DEFAULT_MAX_RESPONSE_PART_CHARS,
   buildCheckpointSummary,
   compactStepsForRateLimit,
   sanitizeReplayStepsForThoughtSignatures,
+  splitLongTextIntoChunks,
 } from './reaAgentMemory';
 import { safeJsonStringify } from './messageActions';
 
@@ -69,11 +71,12 @@ export interface AiChatMessage {
   thoughts?: string[];
   toolCalls?: AiToolCallTrace[];
   canContinue?: boolean;
-  pauseReason?: 'RATE_LIMITED' | 'ROUND_LIMIT' | 'ERROR';
+  pauseReason?: 'RATE_LIMITED' | 'ROUND_LIMIT' | 'RESPONSE_LIMIT' | 'INTERRUPTED' | 'ERROR';
   errorBanner?: string;
   retryAfterSeconds?: number;
   pausedAtEpochMs?: number;
   remainingChunks?: string[];
+  remainingResponseChunks?: string[];
   timestampEpochMs: number;
 }
 
@@ -402,6 +405,8 @@ export interface RunAgentTurnParams {
     thoughts: string[];
     toolCalls: AiToolCallTrace[];
     text?: string;
+    partialSteps?: unknown[];
+    roundComplete?: boolean;
   }) => void;
   onRequestApproval: (pending: PendingEditApproval) => void;
 }
@@ -414,9 +419,10 @@ export interface RunAgentTurnResult {
   aborted?: boolean;
   rateLimited?: boolean;
   canContinue?: boolean;
-  pauseReason?: 'RATE_LIMITED' | 'ROUND_LIMIT' | 'ERROR';
+  pauseReason?: 'RATE_LIMITED' | 'ROUND_LIMIT' | 'RESPONSE_LIMIT' | 'INTERRUPTED' | 'ERROR';
   errorBanner?: string;
   retryAfterSeconds?: number;
+  remainingResponseChunks?: string[];
   deferredRoute?: ReaToolExecutionResult['deferredRoute'];
 }
 
@@ -514,7 +520,9 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
             type: 'text',
             text:
               params.userText.trim() ||
-              'Continue right where you paused. Do not repeat already-completed tool calls or working-copy edits.',
+              (lastPriorStep?.type === 'model_output'
+                ? 'Continue your previous response right where you paused. Do not repeat text already written or re-run completed tool calls.'
+                : 'Continue right where you paused. Do not repeat already-completed tool calls or working-copy edits.'),
           },
         ],
       });
@@ -540,12 +548,15 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
 
   for (let round = 0; round < maxRounds; round += 1) {
     if (params.signal.aborted) {
+      const hasProgress = allToolCalls.length > 0 || allThoughts.length > 0 || Boolean(finalText);
       return {
         finalText,
         thoughts: allThoughts,
         toolCalls: allToolCalls,
         nextSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
         aborted: true,
+        canContinue: hasProgress,
+        pauseReason: hasProgress ? 'INTERRUPTED' : undefined,
       };
     }
 
@@ -559,6 +570,7 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
       );
     } catch (err) {
       if (params.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        const hasProgress = allToolCalls.length > 0 || allThoughts.length > 0 || Boolean(finalText);
         return {
           finalText:
             finalText ||
@@ -569,6 +581,8 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
           toolCalls: allToolCalls,
           nextSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
           aborted: true,
+          canContinue: hasProgress,
+          pauseReason: hasProgress ? 'INTERRUPTED' : undefined,
           deferredRoute,
         };
       }
@@ -596,7 +610,6 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
       const errMsg = redactPotentialSecrets(
         err instanceof Error ? err.message : 'Unable to reach Gemini AI service.',
       );
-      const hasProgress = allToolCalls.length > 0 || allThoughts.length > 0 || Boolean(finalText);
       return {
         finalText:
           finalText ||
@@ -607,18 +620,20 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
         toolCalls: allToolCalls,
         nextSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
         errorBanner: errMsg,
-        canContinue: hasProgress,
-        pauseReason: hasProgress ? 'ERROR' : undefined,
+        canContinue: true,
+        pauseReason: 'ERROR',
         deferredRoute,
       };
     }
 
-    const emitProgress = (text?: string) => {
+    const emitProgress = (text?: string, extra?: { partialSteps?: unknown[]; roundComplete?: boolean }) => {
       try {
         params.onProgress({
           thoughts: [...allThoughts],
           toolCalls: allToolCalls.map((tc) => ({ ...tc })),
           ...(text !== undefined ? { text } : {}),
+          ...(extra?.partialSteps ? { partialSteps: extra.partialSteps } : {}),
+          ...(extra?.roundComplete ? { roundComplete: true } : {}),
         });
       } catch {
         // Never allow a UI progress callback failure to abort an active agent turn
@@ -645,6 +660,38 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
         typeof response.output_text === 'string' && response.output_text.trim().length > 0
           ? response.output_text.trim()
           : finalText;
+
+      const isIncompleteResponse =
+        typeof response.status === 'string' && /incomplete|truncated|max_tokens/i.test(response.status);
+      if (isIncompleteResponse) {
+        return {
+          finalText: finalText || 'Response paused partway through before finishing.',
+          thoughts: allThoughts,
+          toolCalls: allToolCalls,
+          nextSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
+          canContinue: true,
+          pauseReason: 'RESPONSE_LIMIT',
+          deferredRoute,
+        };
+      }
+
+      const responseParts = splitLongTextIntoChunks(finalText, DEFAULT_MAX_RESPONSE_PART_CHARS);
+      if (responseParts.length > 1) {
+        const firstPart = responseParts[0] ?? finalText;
+        const restParts = responseParts.slice(1);
+        emitProgress(firstPart);
+        return {
+          finalText: firstPart,
+          thoughts: allThoughts,
+          toolCalls: allToolCalls,
+          nextSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
+          canContinue: true,
+          pauseReason: 'RESPONSE_LIMIT',
+          remainingResponseChunks: restParts,
+          deferredRoute,
+        };
+      }
+
       completedNormally = true;
       emitProgress(finalText);
       break;
@@ -756,6 +803,12 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
     }
 
     workingSteps.push(...resultSteps);
+    // Persist sanitized partial steps immediately after each completed tool round so a mid-reply
+    // crash or WebView reload during the next network request still resumes cleanly.
+    emitProgress(undefined, {
+      partialSteps: sanitizeReplayStepsForThoughtSignatures(workingSteps),
+      roundComplete: true,
+    });
   }
 
   if (!completedNormally && allToolCalls.length > 0) {

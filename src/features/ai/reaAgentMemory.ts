@@ -6,6 +6,7 @@ export const DEFAULT_MAX_STEP_PAYLOAD_BYTES = 48_000;
 export const DEFAULT_MAX_COMPACT_STEPS = 36;
 export const DEFAULT_CROSS_CHAT_MEMORY_MAX_CHARS = 1_900;
 export const DEFAULT_LONG_PROMPT_SPLIT_CHARS = 4_500;
+export const DEFAULT_MAX_RESPONSE_PART_CHARS = 3_600;
 
 interface GenericStep {
   type?: string;
@@ -520,16 +521,52 @@ export function compactStepsForRateLimit(
   return sanitizeReplayStepsForThoughtSignatures(flat);
 }
 
+export function normalizeRestoredAiMessages(messages: AiChatMessage[]): AiChatMessage[] {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+  return messages.map((msg) => {
+    if (!msg || typeof msg !== 'object' || msg.role !== 'assistant') return msg;
+    const rawToolCalls = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
+    let hadRunningTool = false;
+    const toolCalls = rawToolCalls.map((tc) => {
+      if (tc && tc.status === 'running') {
+        hadRunningTool = true;
+        return {
+          ...tc,
+          status: 'error' as const,
+          summary: tc.summary || 'Interrupted before completion.',
+        };
+      }
+      return tc;
+    });
+    const text = typeof msg.text === 'string' ? msg.text : String(msg.text ?? '');
+    const orphanedMidReply = !msg.canContinue && !text.trim() && toolCalls.length > 0;
+    const hasPendingResponseParts =
+      Array.isArray(msg.remainingResponseChunks) && msg.remainingResponseChunks.length > 0;
+    if (hadRunningTool || orphanedMidReply || hasPendingResponseParts) {
+      return {
+        ...msg,
+        text,
+        toolCalls: rawToolCalls.length > 0 ? toolCalls : undefined,
+        canContinue: true,
+        pauseReason: hasPendingResponseParts ? 'RESPONSE_LIMIT' : (msg.pauseReason ?? 'INTERRUPTED'),
+        pausedAtEpochMs: msg.pausedAtEpochMs ?? msg.timestampEpochMs,
+      };
+    }
+    return msg;
+  });
+}
+
 /**
  * Extracts a concise, human-readable checkpoint summary when an agent turn
- * pauses mid-task (e.g. Gemini API 429 rate limit or round cap).
+ * pauses mid-task (e.g. Gemini API 429 rate limit, response part limit, interruption, or round cap).
  */
 export function buildCheckpointSummary(params: {
   toolCalls: AiToolCallTrace[];
   partialText?: string;
-  reason: 'RATE_LIMITED' | 'ROUND_LIMIT';
+  reason: 'RATE_LIMITED' | 'ROUND_LIMIT' | 'RESPONSE_LIMIT' | 'INTERRUPTED';
   retryAfterSeconds?: number;
   remainingChunks?: number;
+  remainingResponseChunks?: number;
 }): string {
   const completedTools = params.toolCalls.filter((t) => t.status === 'done');
   const editedTools = completedTools.filter((t) => isEditToolName(t.name));
@@ -548,6 +585,18 @@ export function buildCheckpointSummary(params: {
         : '';
     lines.push(
       `**Paused due to Gemini API rate limit${waitHint}.** Progress has been saved so nothing fetched or edited is lost.`,
+    );
+  } else if (params.reason === 'RESPONSE_LIMIT') {
+    const leftCount =
+      params.remainingResponseChunks && params.remainingResponseChunks > 0
+        ? ` (${params.remainingResponseChunks} more part${params.remainingResponseChunks === 1 ? '' : 's'} ready)`
+        : '';
+    lines.push(
+      `**Paused response partway through${leftCount}** to keep the app smooth and prevent mobile crashes.`,
+    );
+  } else if (params.reason === 'INTERRUPTED') {
+    lines.push(
+      '**Response was interrupted — progress saved.** Completed tool calls and edits above are kept.',
     );
   } else {
     lines.push(

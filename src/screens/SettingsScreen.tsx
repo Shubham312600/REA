@@ -82,6 +82,7 @@ export function SettingsScreen() {
     updateLoggingEnabled,
     updateMinLogLevel,
     updateAiAutoContinue,
+    updateAiAutoContinueResponses,
     updateAiAutoContinueMaxBatches,
     updateAiAutoContinueMaxMinutes,
     updateAiAutoContinueIntervalSeconds,
@@ -285,7 +286,33 @@ export function SettingsScreen() {
               />
             </button>
           </div>
-          {settings.aiAutoContinue && (
+          <div className="flex items-center justify-between gap-3 pt-3 border-t border-outline-variant/60">
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-ink-primary">Auto-Continue Long Responses</div>
+              <div className="text-xs text-ink-secondary leading-snug">
+                Automatically continue long or incomplete AI replies part-by-part instead of pausing for a Continue tap. Helps prevent crashes and cut-off replies on mobile.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="Toggle AI auto-continue responses"
+              aria-checked={settings.aiAutoContinueResponses}
+              onClick={() => updateAiAutoContinueResponses(!settings.aiAutoContinueResponses)}
+              className={`h-6 w-11 rounded-full transition-colors p-0.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                settings.aiAutoContinueResponses
+                  ? 'bg-primary'
+                  : 'bg-surface-container border border-outline-variant'
+              }`}
+            >
+              <span
+                className={`block h-5 w-5 rounded-full bg-white transition-transform ${
+                  settings.aiAutoContinueResponses ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+          {(settings.aiAutoContinue || settings.aiAutoContinueResponses) && (
             <div className="flex flex-col gap-3 pt-2 border-t border-outline-variant/60">
               {/* Max auto batches */}
               <div className="flex flex-col gap-2">

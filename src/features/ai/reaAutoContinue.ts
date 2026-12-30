@@ -91,7 +91,8 @@ export function formatAutoContinueTimeLeft(ms: number): string {
  */
 export function decideAutoContinue(input: {
   enabled: boolean;
-  pauseReason?: 'RATE_LIMITED' | 'ROUND_LIMIT' | 'ERROR';
+  autoContinueResponses?: boolean;
+  pauseReason?: 'RATE_LIMITED' | 'ROUND_LIMIT' | 'RESPONSE_LIMIT' | 'INTERRUPTED' | 'ERROR';
   aborted?: boolean;
   errorBanner?: string;
   retryAfterSeconds?: number;
@@ -102,13 +103,14 @@ export function decideAutoContinue(input: {
   autoStartedAtEpochMs?: number | null;
   nowEpochMs?: number;
 }): AiAutoContinueDecision {
-  if (!input.enabled) {
+  const isResponseLimit = input.pauseReason === 'RESPONSE_LIMIT';
+  if (isResponseLimit ? !input.autoContinueResponses : !input.enabled) {
     return { shouldAutoContinue: false, delaySeconds: 0, reason: 'DISABLED' };
   }
   if (input.aborted) {
     return { shouldAutoContinue: false, delaySeconds: 0, reason: 'ABORTED' };
   }
-  if (input.pauseReason === 'ERROR') {
+  if (input.pauseReason === 'ERROR' || input.pauseReason === 'INTERRUPTED') {
     return { shouldAutoContinue: false, delaySeconds: 0, reason: 'HARD_ERROR' };
   }
   if (input.errorBanner && input.pauseReason !== 'RATE_LIMITED') {
@@ -124,7 +126,7 @@ export function decideAutoContinue(input: {
     input.intervalSeconds ?? DEFAULT_AI_AUTO_CONTINUE_INTERVAL_SECONDS,
   );
   let delaySeconds = 0;
-  if (input.pauseReason === 'ROUND_LIMIT') {
+  if (input.pauseReason === 'ROUND_LIMIT' || input.pauseReason === 'RESPONSE_LIMIT') {
     delaySeconds = safeInterval;
   } else if (input.pauseReason === 'RATE_LIMITED') {
     const rawWait =

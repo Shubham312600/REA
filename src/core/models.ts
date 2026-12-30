@@ -65,6 +65,7 @@ export interface AppSettings {
   securityLimitPreset: SecurityLimitPreset;
   securityLimits: SecurityLimits;
   aiAutoContinue: boolean;
+  aiAutoContinueResponses: boolean;
   aiAutoContinueMaxBatches: number;
   aiAutoContinueMaxMinutes: number;
   aiAutoContinueIntervalSeconds: number;

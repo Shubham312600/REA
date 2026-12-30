@@ -86,6 +86,7 @@ import {
   buildCheckpointSummary,
   buildCrossChatMemoryContext,
   compactStepsForRateLimit,
+  normalizeRestoredAiMessages,
   splitLongTextIntoChunks,
 } from '../features/ai/reaAgentMemory';
 import {
@@ -351,7 +352,9 @@ export function AiScreen({
       ? { id: initialSession.projectId, name: initialSession.projectName }
       : { id: selectedProjectId, name: selectedProject?.name ?? null },
   );
-  const [messages, setMessages] = useState<AiChatMessage[]>(() => initialSession?.messages ?? []);
+  const [messages, setMessages] = useState<AiChatMessage[]>(() =>
+    normalizeRestoredAiMessages(initialSession?.messages ?? []),
+  );
   const [input, setInput] = useState('');
   const [thinkingLevel, setThinkingLevel] = useState<ReaAiThinkingLevel>(
     () => initialSession?.thinkingLevel ?? 'medium',
@@ -495,7 +498,8 @@ export function AiScreen({
       return;
     }
     const tokens = splitRevealTokens(fullText);
-    if (tokens.length <= 1 || tokens.length > MAX_REVEAL_TOKENS) {
+    // Skip per-token animation for long replies so mobile WebViews never thrash markdown re-parsing
+    if (fullText.length > 2_500 || tokens.length <= 1 || tokens.length > Math.min(MAX_REVEAL_TOKENS, 450)) {
       revealedIdsRef.current.add(messageId);
       return;
     }
@@ -593,7 +597,7 @@ export function AiScreen({
     project: { id: string | null; name: string | null },
     msgs: AiChatMessage[],
   ) =>
-    `${id}|${level}|${project.id ?? ''}|${project.name ?? ''}|${msgs.length}|${msgs.map((m) => `${m.id}:${(typeof m.text === 'string' ? m.text : '').length}:${m.errorBanner?.length ?? 0}:${m.canContinue ? 1 : 0}:${m.remainingChunks?.length ?? 0}:${m.toolCalls?.length ?? 0}:${Array.isArray(m.toolCalls) ? m.toolCalls.map((t) => t.status).join(',') : ''}`).join(';')}`;
+    `${id}|${level}|${project.id ?? ''}|${project.name ?? ''}|${msgs.length}|${msgs.map((m) => `${m.id}:${(typeof m.text === 'string' ? m.text : '').length}:${m.errorBanner?.length ?? 0}:${m.canContinue ? 1 : 0}:${m.pauseReason ?? ''}:${m.remainingChunks?.length ?? 0}:${m.remainingResponseChunks?.length ?? 0}:${m.toolCalls?.length ?? 0}:${Array.isArray(m.toolCalls) ? m.toolCalls.map((t) => t.status).join(',') : ''}`).join(';')}`;
   const lastSavedKeyRef = useRef<string>(
     initialSession
       ? buildSessionSaveKey(
@@ -736,8 +740,9 @@ export function AiScreen({
     scrollReasonRef.current = 'session_switch';
     shouldFollowRef.current = true;
     setShowJumpToLatest(false);
-    markMessagesRevealed(target.messages);
-    setMessages(target.messages);
+    const restoredMessages = normalizeRestoredAiMessages(target.messages);
+    markMessagesRevealed(restoredMessages);
+    setMessages(restoredMessages);
     setThinkingLevel(target.thinkingLevel);
     priorStepsRef.current = target.priorSteps ?? [];
     setActiveAiSessionId(target.id);
@@ -838,17 +843,26 @@ export function AiScreen({
       createdAtEpochMs: activeSessionCreatedAt,
       updatedAtEpochMs: Date.now(),
     };
-    try {
-      const updated = upsertAiChatSession(savedSession);
-      setSessions(updated);
-      setActiveAiSessionId(activeSessionId);
-    } catch {
-      // Never crash the AI screen if localStorage is temporarily full or blocked
+    const saveNow = () => {
+      try {
+        const updated = upsertAiChatSession(savedSession);
+        setSessions(updated);
+        setActiveAiSessionId(activeSessionId);
+      } catch {
+        // Never crash the AI screen if localStorage is temporarily full or blocked
+      }
+    };
+    const localSaveTimer = isRunning
+      ? window.setTimeout(saveNow, 300)
+      : undefined;
+    if (!isRunning) {
+      saveNow();
     }
     const cloudPushTimer = window.setTimeout(() => {
       void pushChatSessionToCloud(savedSession).catch(() => undefined);
     }, 1500);
     return () => {
+      if (localSaveTimer !== undefined) window.clearTimeout(localSaveTimer);
       window.clearTimeout(cloudPushTimer);
     };
   }, [
@@ -989,8 +1003,9 @@ export function AiScreen({
     scrollReasonRef.current = 'session_switch';
     shouldFollowRef.current = true;
     setShowJumpToLatest(false);
-    markMessagesRevealed(session.messages);
-    setMessages(session.messages);
+    const restoredMessages = normalizeRestoredAiMessages(session.messages);
+    markMessagesRevealed(restoredMessages);
+    setMessages(restoredMessages);
     setThinkingLevel(session.thinkingLevel);
     priorStepsRef.current = session.priorSteps ?? [];
     setActiveAiSessionId(session.id);
@@ -1213,6 +1228,7 @@ export function AiScreen({
     resumeMode: boolean;
     existingThoughts?: string[];
     existingToolCalls?: AiToolCallTrace[];
+    existingPartialText?: string;
     remainingChunks?: string[];
   }) => {
     const remaining = opts.remainingChunks ?? [];
@@ -1251,8 +1267,11 @@ export function AiScreen({
           teamRunProvider,
         },
         onProgress: (update) => {
-          setMessages((prev) =>
-            prev.map((m) =>
+          if (update.partialSteps && update.partialSteps.length > 0) {
+            priorStepsRef.current = compactStepsForRateLimit(update.partialSteps, 120_000, 60);
+          }
+          setMessages((prev) => {
+            const nextMsgs = prev.map((m) =>
               m.id === opts.assistantId
                 ? {
                     ...m,
@@ -1261,8 +1280,31 @@ export function AiScreen({
                     text: update.text ?? m.text,
                   }
                 : m,
-            ),
-          );
+            );
+            if (update.roundComplete) {
+              try {
+                const firstUser = nextMsgs.find((m) => m.role === 'user');
+                const title =
+                  activeSessionTitle && activeSessionTitle !== 'New AI Chat'
+                    ? activeSessionTitle
+                    : deriveSessionTitle(firstUser?.text ?? 'AI Chat');
+                upsertAiChatSession({
+                  id: activeSessionId,
+                  title,
+                  projectId: activeSessionProject.id,
+                  projectName: activeSessionProject.name,
+                  thinkingLevel,
+                  messages: nextMsgs,
+                  priorSteps: priorStepsRef.current,
+                  createdAtEpochMs: activeSessionCreatedAt,
+                  updatedAtEpochMs: Date.now(),
+                });
+              } catch {
+                // Non-fatal persistence guard
+              }
+            }
+            return nextMsgs;
+          });
         },
         onRequestApproval: (pending) => {
           setPendingApproval(pending);
@@ -1275,22 +1317,31 @@ export function AiScreen({
       setNowEpochMs(pausedAt);
 
       // If this chunk succeeded normally but there are more queued prompt chunks, pause and ask to continue
+      const remainingResponseParts = result.remainingResponseChunks ?? [];
       const hasMoreChunks = !result.aborted && !result.canContinue && !result.errorBanner && remaining.length > 0;
       const finalCanContinue = Boolean(result.canContinue || hasMoreChunks);
       const finalPauseReason = result.pauseReason ?? (hasMoreChunks ? 'ROUND_LIMIT' : undefined);
+      const mergedResponseText =
+        opts.existingPartialText && opts.existingPartialText.trim() && result.finalText && result.finalText.trim()
+          ? `${opts.existingPartialText.trim()}\n\n${result.finalText.trim()}`
+          : result.finalText || opts.existingPartialText || '';
       const finalText = result.aborted
-        ? result.finalText || 'Stopped by user.'
+        ? result.finalText || opts.existingPartialText || 'Stopped by user.'
         : hasMoreChunks
           ? buildCheckpointSummary({
               toolCalls: result.toolCalls,
-              partialText: result.finalText,
+              partialText: mergedResponseText,
               reason: 'ROUND_LIMIT',
               remainingChunks: remaining.length,
             })
-          : result.finalText;
+          : mergedResponseText;
 
       if (!result.aborted && finalText) {
-        triggerWordReveal(opts.assistantId, finalText);
+        triggerWordReveal(opts.assistantId, result.finalText || finalText);
+        if (opts.existingPartialText) {
+          revealedIdsRef.current.add(opts.assistantId);
+          setRevealState((prev) => (prev?.messageId === opts.assistantId ? null : prev));
+        }
       } else {
         revealedIdsRef.current.add(opts.assistantId);
       }
@@ -1310,6 +1361,10 @@ export function AiScreen({
                 retryAfterSeconds: result.retryAfterSeconds,
                 pausedAtEpochMs: finalCanContinue ? pausedAt : undefined,
                 remainingChunks: finalCanContinue ? remaining : undefined,
+                remainingResponseChunks:
+                  finalCanContinue && remainingResponseParts.length > 0
+                    ? remainingResponseParts
+                    : undefined,
               }
             : m,
         ),
@@ -1322,6 +1377,7 @@ export function AiScreen({
       if (finalCanContinue) {
         const autoDecision = decideAutoContinue({
           enabled: settings.aiAutoContinue,
+          autoContinueResponses: settings.aiAutoContinueResponses,
           pauseReason: finalPauseReason,
           aborted: result.aborted,
           errorBanner: result.errorBanner,
@@ -1357,6 +1413,8 @@ export function AiScreen({
             retryAfterSeconds: result.retryAfterSeconds,
             pausedAtEpochMs: pausedAt,
             remainingChunks: remaining,
+            remainingResponseChunks:
+              remainingResponseParts.length > 0 ? remainingResponseParts : undefined,
             timestampEpochMs: pausedAt,
           };
           const delayMs = autoDecision.delaySeconds * 1000;
@@ -1397,11 +1455,8 @@ export function AiScreen({
                 ...m,
                 role: 'assistant',
                 errorBanner: msg,
-                canContinue: Boolean((m.toolCalls?.length ?? 0) > 0 || (m.thoughts?.length ?? 0) > 0),
-                pauseReason:
-                  (m.toolCalls?.length ?? 0) > 0 || (m.thoughts?.length ?? 0) > 0
-                    ? 'ERROR'
-                    : undefined,
+                canContinue: true,
+                pauseReason: 'ERROR',
                 pausedAtEpochMs: Date.now(),
               }
             : m,
@@ -1458,7 +1513,11 @@ export function AiScreen({
 
     // Clear stale continue flags on older messages once user starts a fresh message
     setMessages((prev) => [
-      ...prev.map((m) => (m.canContinue ? { ...m, canContinue: false } : m)),
+      ...prev.map((m) =>
+        m.canContinue
+          ? { ...m, canContinue: false, remainingResponseChunks: undefined }
+          : m,
+      ),
       userMsg,
       placeholder,
     ]);
@@ -1481,11 +1540,89 @@ export function AiScreen({
       autoStartedAtEpochMsRef.current = null;
       setAutoStopNote(null);
     }
+
+    // Fast path: reveal next locally-buffered long-response chunk without an extra API call
+    const queuedResponseParts = msg.remainingResponseChunks ?? [];
+    if (queuedResponseParts.length > 0) {
+      const nextPart = queuedResponseParts[0] ?? '';
+      const restParts = queuedResponseParts.slice(1);
+      const nextText = msg.text.trim() ? `${msg.text.trim()}\n\n${nextPart}` : nextPart;
+      const hasMoreParts = restParts.length > 0;
+      const pausedAt = Date.now();
+      setNowEpochMs(pausedAt);
+      revealedIdsRef.current.add(msg.id);
+      setRevealState((prev) => (prev?.messageId === msg.id ? null : prev));
+
+      const nextSnapshot: AiChatMessage = {
+        ...msg,
+        text: nextText,
+        canContinue: hasMoreParts,
+        pauseReason: hasMoreParts ? 'RESPONSE_LIMIT' : undefined,
+        pausedAtEpochMs: hasMoreParts ? pausedAt : undefined,
+        remainingResponseChunks: hasMoreParts ? restParts : undefined,
+      };
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? nextSnapshot : m)));
+
+      if (hasMoreParts) {
+        const autoDecision = decideAutoContinue({
+          enabled: settings.aiAutoContinue,
+          autoContinueResponses: settings.aiAutoContinueResponses,
+          pauseReason: 'RESPONSE_LIMIT',
+          autoBatchesUsed: autoBatchesUsedRef.current,
+          maxBatches: settings.aiAutoContinueMaxBatches,
+          maxMinutes: settings.aiAutoContinueMaxMinutes,
+          intervalSeconds: settings.aiAutoContinueIntervalSeconds,
+          autoStartedAtEpochMs: autoStartedAtEpochMsRef.current,
+          nowEpochMs: pausedAt,
+        });
+        if (autoDecision.shouldAutoContinue) {
+          if (autoStartedAtEpochMsRef.current === null) {
+            autoStartedAtEpochMsRef.current = pausedAt;
+          }
+          const deadlineEpochMs =
+            settings.aiAutoContinueMaxMinutes > 0
+              ? autoStartedAtEpochMsRef.current + settings.aiAutoContinueMaxMinutes * 60_000
+              : null;
+          setAutoStopNote(null);
+          const nextBatchNumber = autoBatchesUsedRef.current + 1;
+          autoBatchesUsedRef.current = nextBatchNumber;
+          const delayMs = autoDecision.delaySeconds * 1000;
+          setAutoResume({
+            msgId: msg.id,
+            resumeAtEpochMs: pausedAt + delayMs,
+            batchNumber: nextBatchNumber,
+            maxBatches: settings.aiAutoContinueMaxBatches,
+            deadlineEpochMs,
+          });
+          if (autoResumeTimerRef.current !== null) {
+            window.clearTimeout(autoResumeTimerRef.current);
+          }
+          autoResumeTimerRef.current = window.setTimeout(() => {
+            autoResumeTimerRef.current = null;
+            setAutoResume(null);
+            void continueCheckpointRef.current?.(nextSnapshot, true);
+          }, delayMs);
+        } else if (
+          autoDecision.reason === 'CAP_REACHED' ||
+          autoDecision.reason === 'TIME_LIMIT_REACHED'
+        ) {
+          setAutoStopNote({ msgId: msg.id, reason: autoDecision.reason });
+        }
+      }
+      return;
+    }
+
     const remaining = msg.remainingChunks ?? [];
-    const isRateOrErrorResume = msg.pauseReason === 'RATE_LIMITED' || msg.pauseReason === 'ERROR';
-    const nextChunk = isRateOrErrorResume ? '' : remaining[0] ?? '';
-    const nextQueue = isRateOrErrorResume ? remaining : remaining.slice(1);
+    const isResumeSameTurn =
+      msg.pauseReason === 'RATE_LIMITED' ||
+      msg.pauseReason === 'ERROR' ||
+      msg.pauseReason === 'RESPONSE_LIMIT' ||
+      msg.pauseReason === 'INTERRUPTED';
+    const nextChunk = isResumeSameTurn ? '' : remaining[0] ?? '';
+    const nextQueue = isResumeSameTurn ? remaining : remaining.slice(1);
     const isFreshChunk = Boolean(nextChunk);
+    const preservePartialText =
+      msg.pauseReason === 'RESPONSE_LIMIT' || msg.pauseReason === 'INTERRUPTED';
 
     setMessages((prev) =>
       prev.map((m) =>
@@ -1497,6 +1634,7 @@ export function AiScreen({
               pauseReason: undefined,
               retryAfterSeconds: undefined,
               pausedAtEpochMs: undefined,
+              remainingResponseChunks: undefined,
             }
           : m,
       ),
@@ -1508,6 +1646,7 @@ export function AiScreen({
       resumeMode: !isFreshChunk,
       existingThoughts: msg.thoughts ?? [],
       existingToolCalls: msg.toolCalls ?? [],
+      existingPartialText: preservePartialText ? msg.text : undefined,
       remainingChunks: nextQueue,
     });
   };
@@ -1528,6 +1667,7 @@ export function AiScreen({
               retryAfterSeconds: undefined,
               pausedAtEpochMs: undefined,
               remainingChunks: undefined,
+              remainingResponseChunks: undefined,
             }
           : m,
       ),
@@ -2115,7 +2255,10 @@ export function AiScreen({
                       ? Math.max(0, Math.ceil((cooldownEnd - nowEpochMs) / 1000))
                       : 0;
                     const isRatePause = msg.pauseReason === 'RATE_LIMITED';
+                    const isResponsePause = msg.pauseReason === 'RESPONSE_LIMIT';
+                    const isInterruptedPause = msg.pauseReason === 'INTERRUPTED';
                     const isErrorPause = msg.pauseReason === 'ERROR';
+                    const moreResponseParts = msg.remainingResponseChunks?.length ?? 0;
                     const isAutoPending = autoResume?.msgId === msg.id;
                     const autoSecondsLeft = isAutoPending
                       ? Math.max(0, Math.ceil((autoResume.resumeAtEpochMs - nowEpochMs) / 1000))
@@ -2139,16 +2282,24 @@ export function AiScreen({
                               {isAutoPending
                                 ? isRatePause
                                   ? `Rate limit cooldown — auto-resuming (${autoStatusSuffix})`
-                                  : `Auto-continuing (${autoStatusSuffix})…`
+                                  : isResponsePause
+                                    ? `Auto-continuing response (${autoStatusSuffix})…`
+                                    : `Auto-continuing (${autoStatusSuffix})…`
                                 : stopNoteForMsg === 'TIME_LIMIT_REACHED'
                                   ? 'Auto-continue paused — time limit reached'
                                   : stopNoteForMsg === 'CAP_REACHED'
                                     ? 'Auto-continue paused — batch limit reached'
                                     : isRatePause
                                       ? 'Rate limit reached — progress saved'
-                                      : isErrorPause
-                                        ? 'Paused after warning — progress saved'
-                                        : 'Batch checkpoint — ready to continue'}
+                                      : isResponsePause
+                                        ? moreResponseParts > 0
+                                          ? `Response paused — ${moreResponseParts} more part${moreResponseParts === 1 ? '' : 's'} ready`
+                                          : 'Response paused — ready to continue'
+                                        : isInterruptedPause
+                                          ? 'Response interrupted — progress saved'
+                                          : isErrorPause
+                                            ? 'Paused after warning — progress saved'
+                                            : 'Batch checkpoint — ready to continue'}
                             </div>
                             <div className="text-[11px] text-ink-secondary leading-snug mt-0.5">
                               {isAutoPending
@@ -2159,9 +2310,15 @@ export function AiScreen({
                                     ? 'Your configured batch cap was reached. Tap Continue to resume manually.'
                                     : secondsLeft > 0
                                       ? `Suggested wait: ~${secondsLeft}s before continuing.`
-                                      : isErrorPause
-                                        ? 'Your completed tool calls are saved above. Retry resumes safely.'
-                                        : 'Continue picks up right from your last completed step.'}
+                                      : isResponsePause
+                                        ? moreResponseParts > 0
+                                          ? 'Split into smaller parts to avoid mobile crashes. Tap Continue to show the next part.'
+                                          : 'Tap Continue to let the AI finish its reply right where it stopped.'
+                                        : isInterruptedPause
+                                          ? 'Completed tool calls are saved above. Tap Continue to resume safely.'
+                                          : isErrorPause
+                                            ? 'Your completed tool calls are saved above. Retry resumes safely.'
+                                            : 'Continue picks up right from your last completed step.'}
                             </div>
                           </div>
                         </div>
@@ -2183,9 +2340,11 @@ export function AiScreen({
                               ? 'Continue now'
                               : secondsLeft > 0
                                 ? `Continue (${secondsLeft}s)`
-                                : isErrorPause
-                                  ? 'Retry from checkpoint'
-                                  : 'Continue'}
+                                : isResponsePause
+                                  ? 'Continue response'
+                                  : isErrorPause
+                                    ? 'Retry from checkpoint'
+                                    : 'Continue'}
                           </button>
                         </div>
                       </div>

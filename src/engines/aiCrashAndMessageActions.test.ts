@@ -12,7 +12,13 @@ import {
   safeJsonStringify,
 } from '../features/ai/messageActions';
 import { redactPotentialSecrets } from '../features/ai/reaAgentTools';
-import { compactStepsForRateLimit } from '../features/ai/reaAgentMemory';
+import {
+  DEFAULT_MAX_RESPONSE_PART_CHARS,
+  buildCheckpointSummary,
+  compactStepsForRateLimit,
+  normalizeRestoredAiMessages,
+} from '../features/ai/reaAgentMemory';
+import { decideAutoContinue } from '../features/ai/reaAutoContinue';
 import { compactSessionForStorage } from '../features/ai/aiChatHistoryStore';
 import { extractThoughtTexts, runReaAgentTurn, type AiChatMessage } from '../features/ai/reaAgentClient';
 
@@ -247,5 +253,236 @@ describe('AI mid-reply crash fixes & long-press message actions', () => {
     assert.match(src, /onContextMenu:/);
     assert.match(src, /onPointerDown:/);
     assert.doesNotMatch(src, /\[initialSessionId,\s*projects,\s*selectProject\]/);
+  });
+
+  it('normalizeRestoredAiMessages recovers crashed mid-reply and running tool calls with Continue', () => {
+    const restored = normalizeRestoredAiMessages([
+      {
+        id: 'u1',
+        role: 'user',
+        text: 'Is app completely build and ready to use',
+        timestampEpochMs: 1_000,
+      },
+      {
+        id: 'a1',
+        role: 'assistant',
+        text: '',
+        toolCalls: [
+          { id: 't1', name: 'codespace_list', arguments: {}, status: 'done', summary: 'Found 1 Codespace' },
+          { id: 't2', name: 'codespace_worker_health', arguments: {}, status: 'error', summary: 'NOT_CONFIGURED' },
+        ],
+        timestampEpochMs: 2_000,
+      },
+      {
+        id: 'a2',
+        role: 'assistant',
+        text: 'Checking...',
+        toolCalls: [{ id: 't3', name: 'list_projects', arguments: {}, status: 'running' }],
+        timestampEpochMs: 3_000,
+      },
+      {
+        id: 'a3',
+        role: 'assistant',
+        text: 'Part 1',
+        remainingResponseChunks: ['Part 2'],
+        timestampEpochMs: 4_000,
+      },
+    ]);
+
+    assert.equal(restored[1]?.canContinue, true);
+    assert.equal(restored[1]?.pauseReason, 'INTERRUPTED');
+
+    assert.equal(restored[2]?.canContinue, true);
+    assert.equal(restored[2]?.pauseReason, 'INTERRUPTED');
+    assert.equal(restored[2]?.toolCalls?.[0]?.status, 'error');
+
+    assert.equal(restored[3]?.canContinue, true);
+    assert.equal(restored[3]?.pauseReason, 'RESPONSE_LIMIT');
+  });
+
+  it('decideAutoContinue handles RESPONSE_LIMIT independently and keeps INTERRUPTED manual', () => {
+    assert.deepEqual(
+      decideAutoContinue({
+        enabled: true,
+        autoContinueResponses: false,
+        pauseReason: 'RESPONSE_LIMIT',
+        autoBatchesUsed: 0,
+        maxBatches: 5,
+      }),
+      { shouldAutoContinue: false, delaySeconds: 0, reason: 'DISABLED' },
+    );
+
+    assert.deepEqual(
+      decideAutoContinue({
+        enabled: false,
+        autoContinueResponses: true,
+        pauseReason: 'RESPONSE_LIMIT',
+        autoBatchesUsed: 0,
+        maxBatches: 5,
+        intervalSeconds: 2,
+      }),
+      { shouldAutoContinue: true, delaySeconds: 2, reason: 'ENABLED', remainingMs: null },
+    );
+
+    assert.deepEqual(
+      decideAutoContinue({
+        enabled: true,
+        autoContinueResponses: true,
+        pauseReason: 'INTERRUPTED',
+        autoBatchesUsed: 0,
+        maxBatches: 5,
+      }),
+      { shouldAutoContinue: false, delaySeconds: 0, reason: 'HARD_ERROR' },
+    );
+  });
+
+  it('runReaAgentTurn splits oversized responses, handles incomplete status, emits partialSteps, and allows retry on round-0 error', async () => {
+    const originalFetch = globalThis.fetch;
+    const baseToolContext = {
+      projects: [],
+      selectedProjectId: null,
+      logs: [],
+      navigate: () => undefined,
+      selectProject: () => undefined,
+      recordActivity: () => undefined,
+      appendLog: () => null,
+      showSnackbar: () => undefined,
+    };
+
+    try {
+      // 1) Long response split into Continue parts
+      const longReply = `${'Paragraph line. '.repeat(260)}\n\n${'Second section. '.repeat(260)}`;
+      assert.ok(longReply.length > DEFAULT_MAX_RESPONSE_PART_CHARS);
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ ok: true, status: 'completed', steps: [], output_text: longReply }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )) as typeof fetch;
+
+      const splitRes = await runReaAgentTurn({
+        userText: 'Explain everything',
+        priorSteps: [],
+        thinkingLevel: 'medium',
+        activeProjectContext: '',
+        requireEditApproval: true,
+        signal: new AbortController().signal,
+        toolContext: baseToolContext,
+        onProgress: () => undefined,
+        onRequestApproval: () => undefined,
+      });
+      assert.equal(splitRes.canContinue, true);
+      assert.equal(splitRes.pauseReason, 'RESPONSE_LIMIT');
+      assert.ok((splitRes.remainingResponseChunks?.length ?? 0) >= 1);
+
+      // 2) Upstream incomplete status
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ ok: true, status: 'incomplete', steps: [], output_text: 'Half reply' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )) as typeof fetch;
+
+      const incRes = await runReaAgentTurn({
+        userText: 'Write full report',
+        priorSteps: [],
+        thinkingLevel: 'medium',
+        activeProjectContext: '',
+        requireEditApproval: true,
+        signal: new AbortController().signal,
+        toolContext: baseToolContext,
+        onProgress: () => undefined,
+        onRequestApproval: () => undefined,
+      });
+      assert.equal(incRes.canContinue, true);
+      assert.equal(incRes.pauseReason, 'RESPONSE_LIMIT');
+      assert.equal(incRes.finalText, 'Half reply');
+
+      // 3) Round-0 error exposes Retry/Continue
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ ok: false, code: 'UPSTREAM_502', message: 'Temporary error' }),
+          { status: 502, headers: { 'Content-Type': 'application/json' } },
+        )) as typeof fetch;
+
+      const errRes = await runReaAgentTurn({
+        userText: 'Ping',
+        priorSteps: [],
+        thinkingLevel: 'medium',
+        activeProjectContext: '',
+        requireEditApproval: true,
+        signal: new AbortController().signal,
+        toolContext: baseToolContext,
+        onProgress: () => undefined,
+        onRequestApproval: () => undefined,
+      });
+      assert.equal(errRes.canContinue, true);
+      assert.equal(errRes.pauseReason, 'ERROR');
+
+      // 4) Emits roundComplete + partialSteps after each completed tool round
+      let sawRoundComplete = false;
+      let callIdx = 0;
+      globalThis.fetch = (async () => {
+        callIdx += 1;
+        if (callIdx === 1) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              steps: [
+                { type: 'thought', signature: 'sig-r', summary: [{ type: 'text', text: 'check' }] },
+                { type: 'function_call', id: 'c1', name: 'list_projects', arguments: {} },
+              ],
+              output_text: '',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ ok: true, status: 'completed', steps: [], output_text: 'Done.' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      await runReaAgentTurn({
+        userText: 'List',
+        priorSteps: [],
+        thinkingLevel: 'medium',
+        activeProjectContext: '',
+        requireEditApproval: true,
+        signal: new AbortController().signal,
+        toolContext: baseToolContext,
+        onProgress: (u) => {
+          if (u.roundComplete && Array.isArray(u.partialSteps) && u.partialSteps.length > 0) {
+            sawRoundComplete = true;
+          }
+        },
+        onRequestApproval: () => undefined,
+      });
+      assert.equal(sawRoundComplete, true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('documents RESPONSE_LIMIT/INTERRUPTED summaries and wires Auto-Continue Long Responses in SettingsScreen', () => {
+    const respSummary = buildCheckpointSummary({
+      toolCalls: [],
+      reason: 'RESPONSE_LIMIT',
+      remainingResponseChunks: 2,
+    });
+    assert.match(respSummary, /2 more parts ready/);
+
+    const intSummary = buildCheckpointSummary({
+      toolCalls: [],
+      reason: 'INTERRUPTED',
+    });
+    assert.match(intSummary, /interrupted/i);
+
+    const settingsSrc = fs.readFileSync('src/screens/SettingsScreen.tsx', 'utf8');
+    assert.match(settingsSrc, /Auto-Continue Long Responses/);
+    assert.match(settingsSrc, /aiAutoContinueResponses/);
+
+    const aiSrc = fs.readFileSync('src/screens/AiScreen.tsx', 'utf8');
+    assert.match(aiSrc, /normalizeRestoredAiMessages/);
+    assert.match(aiSrc, /remainingResponseChunks/);
+    assert.match(aiSrc, /aiAutoContinueResponses/);
   });
 });

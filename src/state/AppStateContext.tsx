@@ -98,6 +98,7 @@ interface AppStateContextValue {
   updateLoggingEnabled: (enabled: boolean) => void;
   updateMinLogLevel: (level: LogLevel) => void;
   updateAiAutoContinue: (enabled: boolean) => void;
+  updateAiAutoContinueResponses: (enabled: boolean) => void;
   updateAiAutoContinueMaxBatches: (maxBatches: number) => void;
   updateAiAutoContinueMaxMinutes: (maxMinutes: number) => void;
   updateAiAutoContinueIntervalSeconds: (intervalSeconds: number) => void;
@@ -463,6 +464,18 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     [updateSettings],
   );
 
+  const updateAiAutoContinueResponses = useCallback(
+    (enabled: boolean) =>
+      updateSettings(
+        { aiAutoContinueResponses: enabled },
+        'AI Auto-Continue Responses Toggled',
+        enabled
+          ? 'AI will automatically continue long or incomplete responses.'
+          : 'AI will pause long responses and show a Continue button.',
+      ),
+    [updateSettings],
+  );
+
   const updateAiAutoContinueMaxBatches = useCallback(
     (maxBatches: number) => {
       const clamped = clampAutoContinueMaxBatches(maxBatches);
@@ -677,6 +690,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       updateLoggingEnabled,
       updateMinLogLevel,
       updateAiAutoContinue,
+      updateAiAutoContinueResponses,
       updateAiAutoContinueMaxBatches,
       updateAiAutoContinueMaxMinutes,
       updateAiAutoContinueIntervalSeconds,
@@ -727,6 +741,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       updateLoggingEnabled,
       updateMinLogLevel,
       updateAiAutoContinue,
+      updateAiAutoContinueResponses,
       updateAiAutoContinueMaxBatches,
       updateAiAutoContinueMaxMinutes,
       updateAiAutoContinueIntervalSeconds,

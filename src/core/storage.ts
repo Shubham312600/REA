@@ -214,6 +214,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   securityLimitPreset: 'STANDARD',
   securityLimits: createSecurityLimitsFromPreset('STANDARD'),
   aiAutoContinue: false,
+  aiAutoContinueResponses: false,
   aiAutoContinueMaxBatches: DEFAULT_AI_AUTO_CONTINUE_MAX_BATCHES,
   aiAutoContinueMaxMinutes: DEFAULT_AI_AUTO_CONTINUE_MAX_MINUTES,
   aiAutoContinueIntervalSeconds: DEFAULT_AI_AUTO_CONTINUE_INTERVAL_SECONDS,
@@ -247,6 +248,7 @@ export const localStore = {
       securityLimitPreset: preset,
       securityLimits: createSecurityLimitsFromPreset(preset),
       aiAutoContinue: Boolean(stored.aiAutoContinue),
+      aiAutoContinueResponses: Boolean(stored.aiAutoContinueResponses),
       aiAutoContinueMaxBatches: clampAutoContinueMaxBatches(stored.aiAutoContinueMaxBatches),
       aiAutoContinueMaxMinutes: clampAutoContinueMaxMinutes(stored.aiAutoContinueMaxMinutes),
       aiAutoContinueIntervalSeconds: clampAutoContinueIntervalSeconds(
