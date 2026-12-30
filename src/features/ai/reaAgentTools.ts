@@ -845,7 +845,8 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         },
         options: {
           type: 'object',
-          description: 'Optional non-secret stage parameters (must not include shell, command, cmd, exec, args, password, keystore, or secret keys).',
+          description:
+            'Stage-specific non-secret parameters (must not include shell, command, cmd, exec, args, password, keystore, or secret keys). Exact keys per stage: DECODE_AND_STAGE: { inputApkRelativePath, stagingDirRelativePath }; APPLY_EDITS: { stagingDirRelativePath, edits: [{ targetPath, mode: "write"|"delete", contentUtf8 (or contentBase64), expectedSha256 (64-char hex) }] }; ASSEMBLE_DEX: { smaliDirRelativePath, outputDexRelativePath }; REBUILD_RESOURCES / PACKAGE_APK: { stagingDirRelativePath, outputApkRelativePath }; ZIPALIGN: { inputApkRelativePath, outputApkRelativePath, alignNative16Kb?: boolean }; SIGN_APK: { inputApkRelativePath, outputApkRelativePath, signingProfileId }; VERIFY_OUTPUT: { targetApkRelativePath, checkAlignment?: boolean, alignNative16Kb?: boolean }.',
         },
       },
       required: ['stage'],

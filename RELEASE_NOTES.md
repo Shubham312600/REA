@@ -1,3 +1,11 @@
+# REA v2.1.5 (`versionCode: 232`, tag `v2.1.5`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Fix — Document Exact `codespace_run_rebuild_stage` Option Keys:**
+  - Updated the `codespace_run_rebuild_stage` tool schema description in `src/features/ai/reaAgentTools.ts` with the exact non-secret `options` keys required by every rebuild stage (`DECODE_AND_STAGE`, `APPLY_EDITS`, `ASSEMBLE_DEX`, `REBUILD_RESOURCES`, `PACKAGE_APK`, `ZIPALIGN`, `SIGN_APK`, and `VERIFY_OUTPUT`) so the AI stops guessing wrong fields like `targetPath` instead of `stagingDirRelativePath` + `edits`.
+  - Bumped version from `2.1.4` (`versionCode: 231`) to **`2.1.5` (`versionCode: 232`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.5`) via the GitHub panel to trigger the **Public Android Release** workflow.
+
 # REA v2.1.4 (`versionCode: 231`, tag `v2.1.4`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
