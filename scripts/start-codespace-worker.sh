@@ -9,6 +9,18 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+AUTO_MODE=0
+if [[ "${1:-}" == "--auto" ]]; then
+  AUTO_MODE=1
+fi
+
+if [[ "$AUTO_MODE" -eq 1 && -z "${REA_REBUILD_BEARER_TOKEN:-}" ]]; then
+  echo "INFO: Skipping automatic worker start because REA_REBUILD_BEARER_TOKEN is not set in Codespaces Secrets."
+  echo "      Add REA_REBUILD_BEARER_TOKEN in GitHub -> Settings -> Secrets -> Codespaces for auto-start,"
+  echo "      or run 'bash scripts/start-codespace-worker.sh' manually."
+  exit 0
+fi
+
 if ! command -v docker >/dev/null 2>&1; then
   echo "ERROR: docker is not installed or not ready yet. Wait a few seconds and retry." >&2
   exit 1
@@ -38,11 +50,16 @@ cat /tmp/rea-health.json
 rm -f /tmp/rea-health.json
 echo ""
 echo "Allowed Origin : ${REA_REBUILD_ALLOWED_ORIGIN}"
-echo "Session Token  : ${REA_REBUILD_BEARER_TOKEN}"
-echo ""
-echo "Next steps in GitHub Codespaces:"
-echo "1. Open the Ports panel, verify port 4100 is forwarded, and copy its HTTPS URL."
-echo "   (Note: set visibility to Public ONLY temporarily while actively testing with"
-echo "    your phone/browser — Bearer auth still blocks unauthenticated requests with 401.)"
-echo "2. In REA Build Studio -> Host Worker Session, paste the HTTPS URL + Session Token."
-echo "3. Click Probe Toolchain, then stop the Codespace when finished to save free hours."
+if [[ "$AUTO_MODE" -eq 1 ]]; then
+  echo "Session Token  : [CONFIGURED_FROM_SECRET]"
+  echo "Worker started automatically in --auto mode with allowlisted stages only."
+else
+  echo "Session Token  : ${REA_REBUILD_BEARER_TOKEN}"
+  echo ""
+  echo "Next steps in GitHub Codespaces:"
+  echo "1. Open the Ports panel, verify port 4100 is forwarded, and copy its HTTPS URL."
+  echo "   (Note: set visibility to Public ONLY temporarily while actively testing with"
+  echo "    your phone/browser — Bearer auth still blocks unauthenticated requests with 401.)"
+  echo "2. In REA Build Studio -> Host Worker Session, paste the HTTPS URL + Session Token."
+  echo "3. Click Probe Toolchain, then stop the Codespace when finished to save free hours."
+fi

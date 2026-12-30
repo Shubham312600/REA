@@ -13,5 +13,6 @@
       "onAutoForward": "notify"
     }
   },
-  "postCreateCommand": "chmod +x scripts/start-codespace-worker.sh"
+  "postCreateCommand": "chmod +x scripts/start-codespace-worker.sh",
+  "postStartCommand": "bash scripts/start-codespace-worker.sh --auto"
 }

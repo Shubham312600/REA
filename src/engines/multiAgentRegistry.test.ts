@@ -33,17 +33,17 @@ describe('Multi-Agent Batch 2: Shared Types, Schemas & 5-Agent Registry', () => 
     assert.equal(envVars.size, 5);
   });
 
-  it('maps all 42 live REA_AGENT_TOOL_DECLARATIONS 1:1 with execution targets', () => {
+  it('maps all 48 live REA_AGENT_TOOL_DECLARATIONS 1:1 with execution targets', () => {
     const liveNames = REA_AGENT_TOOL_DECLARATIONS.map((t) => t.name).sort();
     const catalogNames = REA_TOOL_CATALOG.map((t) => t.name).sort();
 
-    assert.equal(liveNames.length, 42);
+    assert.equal(liveNames.length, 48);
     assert.deepEqual(catalogNames, liveNames);
 
     const clientTools = REA_TOOL_CATALOG.filter((t) => t.executionTarget === 'client_indexeddb');
     const serverTools = REA_TOOL_CATALOG.filter((t) => t.executionTarget === 'server_git_proxy');
     assert.equal(clientTools.length, 33);
-    assert.equal(serverTools.length, 9);
+    assert.equal(serverTools.length, 15);
   });
 
   it('enforces read-only boundaries for reviewer, research, lead, and testing agents', () => {
@@ -54,6 +54,9 @@ describe('Multi-Agent Batch 2: Shared Types, Schemas & 5-Agent Registry', () => 
       'git_write_cloned_file',
       'git_push_changes',
       'git_export_project_to_repo',
+      'codespace_start',
+      'codespace_stop',
+      'codespace_run_rebuild_stage',
     ];
 
     for (const tool of mutatingTools) {

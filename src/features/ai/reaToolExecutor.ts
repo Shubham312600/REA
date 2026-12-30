@@ -71,6 +71,14 @@ import {
 } from '../github/githubExportBuilder';
 import { collectGitHubExportExtras } from '../github/githubExportExtras';
 import {
+  getCodespaceStatusClient,
+  getCodespaceWorkerHealthClient,
+  listCodespacesClient,
+  runCodespaceWorkerStageClient,
+  startCodespaceClient,
+  stopCodespaceClient,
+} from '../github/codespacesClient';
+import {
   buildTeamRunHistoryEntry,
   loadTeamRunHistory,
   upsertTeamRunHistory,
@@ -2385,6 +2393,182 @@ export async function executeReaTool(
             agents: targetEntry.agents,
             reportMarkdown: mdInfo?.text ?? null,
             reportTruncated: mdInfo?.truncated ?? false,
+          },
+        };
+      }
+
+      case 'codespace_list': {
+        const repoFilter = asString(args.repo).trim() || undefined;
+        const res = await listCodespacesClient(repoFilter);
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `Could not list GitHub Codespaces (${res.code}).`,
+            data: { code: res.code, error: res.message, status: res.status },
+          };
+        }
+        return {
+          ok: true,
+          summary:
+            res.data.length === 0
+              ? `No GitHub Codespaces found${repoFilter ? ` for ${repoFilter}` : ''}.`
+              : `Found ${res.data.length} GitHub Codespace(s)${repoFilter ? ` for ${repoFilter}` : ''}.`,
+          data: {
+            authSource: res.authSource,
+            repoFilter: repoFilter ?? null,
+            codespaces: res.data,
+          },
+        };
+      }
+
+      case 'codespace_status': {
+        const codespaceName = asString(args.codespaceName).trim();
+        if (!codespaceName) {
+          return {
+            ok: false,
+            summary: 'Missing codespaceName.',
+            data: { error: 'Provide the exact Codespace name from codespace_list.' },
+          };
+        }
+        const res = await getCodespaceStatusClient(codespaceName);
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `Could not fetch status for "${codespaceName}" (${res.code}).`,
+            data: { code: res.code, error: res.message, status: res.status },
+          };
+        }
+        return {
+          ok: true,
+          summary: `Codespace "${res.data.name}" is currently ${res.data.state}.`,
+          data: { authSource: res.authSource, codespace: res.data },
+        };
+      }
+
+      case 'codespace_start': {
+        const codespaceName = asString(args.codespaceName).trim();
+        if (!codespaceName) {
+          return {
+            ok: false,
+            summary: 'Missing codespaceName.',
+            data: { error: 'Provide the exact Codespace name from codespace_list.' },
+          };
+        }
+        ctx.onToolProgress?.(`Starting Codespace ${codespaceName}…`);
+        const res = await startCodespaceClient(codespaceName);
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `Could not start Codespace "${codespaceName}" (${res.code}).`,
+            data: { code: res.code, error: res.message, status: res.status },
+          };
+        }
+        ctx.recordActivity('AI Started Codespace', `${res.data.name} → ${res.data.state}`);
+        return {
+          ok: true,
+          summary: `Requested start for Codespace "${res.data.name}" (state: ${res.data.state}).`,
+          data: {
+            authSource: res.authSource,
+            codespace: res.data,
+            note:
+              res.note ??
+              'GitHub REST API starts the Codespace VM itself. Inside the Codespace, run `bash scripts/start-codespace-worker.sh` (or use a preconfigured startup hook) to start the Docker rebuild worker on port 4100.',
+          },
+        };
+      }
+
+      case 'codespace_stop': {
+        const codespaceName = asString(args.codespaceName).trim();
+        if (!codespaceName) {
+          return {
+            ok: false,
+            summary: 'Missing codespaceName.',
+            data: { error: 'Provide the exact Codespace name from codespace_list.' },
+          };
+        }
+        ctx.onToolProgress?.(`Stopping Codespace ${codespaceName}…`);
+        const res = await stopCodespaceClient(codespaceName);
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `Could not stop Codespace "${codespaceName}" (${res.code}).`,
+            data: { code: res.code, error: res.message, status: res.status },
+          };
+        }
+        ctx.recordActivity('AI Stopped Codespace', `${res.data.name} → ${res.data.state}`);
+        return {
+          ok: true,
+          summary: `Requested stop for Codespace "${res.data.name}" (state: ${res.data.state}).`,
+          data: { authSource: res.authSource, codespace: res.data },
+        };
+      }
+
+      case 'codespace_worker_health': {
+        const res = await getCodespaceWorkerHealthClient();
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `Could not reach Codespace rebuild worker (${res.code}).`,
+            data: { code: res.code, error: res.message, status: res.status },
+          };
+        }
+        return {
+          ok: true,
+          summary: res.data.deployed
+            ? `Codespace rebuild worker is online with tools: ${res.data.tools.join(', ') || 'ready'}.`
+            : 'Codespace rebuild worker responded, but Android build tools are not deployed yet.',
+          data: { health: res.data },
+        };
+      }
+
+      case 'codespace_run_rebuild_stage': {
+        const stage = asString(args.stage).trim().toUpperCase();
+        if (!stage) {
+          return {
+            ok: false,
+            summary: 'Missing rebuild stage.',
+            data: { error: 'Provide an allowlisted stage name (for example DECODE_AND_STAGE or VERIFY_OUTPUT).' },
+          };
+        }
+        const project = resolveProject(ctx, args.projectId);
+        const projectId = asString(args.projectId).trim() || project?.id || '';
+        const sourceApkSha256 =
+          asString(args.sourceApkSha256).trim() || project?.fileMetadata.sha256Hex || '';
+        if (!projectId || !/^[a-f0-9]{64}$/.test(sourceApkSha256)) {
+          return {
+            ok: false,
+            summary: 'Missing projectId or valid 64-char SHA-256 sourceApkSha256.',
+            data: {
+              error: 'Select an imported APK project or provide both projectId and a 64-character lowercase hex sourceApkSha256.',
+            },
+          };
+        }
+        const stageOptions =
+          args.options && typeof args.options === 'object' && !Array.isArray(args.options)
+            ? (args.options as Record<string, unknown>)
+            : {};
+        ctx.onToolProgress?.(`Running Codespace rebuild stage ${stage}…`);
+        const res = await runCodespaceWorkerStageClient({
+          stage,
+          projectId,
+          sourceApkSha256,
+          options: stageOptions,
+        });
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `Rebuild stage "${stage}" failed (${res.code}).`,
+            data: { code: res.code, error: res.message, status: res.status },
+          };
+        }
+        ctx.recordActivity('AI Ran Worker Rebuild Stage', `${res.data.stage} (${projectId})`);
+        return {
+          ok: true,
+          summary: `Completed Codespace rebuild stage "${res.data.stage}": ${res.data.detail}`,
+          data: {
+            stage: res.data.stage,
+            detail: res.data.detail,
+            output: res.data.output,
           },
         };
       }

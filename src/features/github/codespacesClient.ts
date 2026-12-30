@@ -1,0 +1,247 @@
+import { resolveAiApiUrl } from '../ai/reaAgentClient';
+import { getStoredNativeSessionToken } from './githubClient';
+
+export interface CodespaceSummary {
+  name: string;
+  displayName: string;
+  state: string;
+  repositoryFullName: string | null;
+  machineDisplayName: string | null;
+  webUrl: string | null;
+  lastUsedAt: string | null;
+}
+
+export type CodespacesAuthSource = 'github_oauth' | 'git_session' | 'server_env';
+
+export interface CodespacesApiResult<T> {
+  ok: true;
+  data: T;
+  authSource: CodespacesAuthSource;
+  note?: string;
+}
+
+export interface CodespacesApiFailure {
+  ok: false;
+  code: string;
+  message: string;
+  status: number;
+}
+
+const HEX64_RE = /^[a-f0-9]{64}$/;
+const CODESPACE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9-]{2,100}$/;
+const REPO_FULL_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/[A-Za-z0-9._-]{1,100}$/;
+
+function buildHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const token = getStoredNativeSessionToken();
+  if (token && HEX64_RE.test(token)) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+async function callCodespacesApi<T>(
+  path: string,
+  init: RequestInit,
+  extract: (json: Record<string, unknown>) => T,
+): Promise<CodespacesApiResult<T> | CodespacesApiFailure> {
+  const url = resolveAiApiUrl(path);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      credentials: 'include',
+      headers: buildHeaders(init.headers as Record<string, string> | undefined),
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      message: err instanceof Error ? err.message : 'Unable to reach REA backend.',
+      status: 0,
+    };
+  }
+
+  let json: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = await res.json();
+    if (parsed && typeof parsed === 'object') {
+      json = parsed as Record<string, unknown>;
+    }
+  } catch {
+    json = {};
+  }
+
+  if (!res.ok || json.ok === false) {
+    return {
+      ok: false,
+      code: typeof json.code === 'string' ? json.code : `HTTP_${res.status}`,
+      message: typeof json.message === 'string' ? json.message : `Codespaces request failed (HTTP ${res.status}).`,
+      status: res.status,
+    };
+  }
+
+  const authSource =
+    json.authSource === 'github_oauth' || json.authSource === 'git_session' || json.authSource === 'server_env'
+      ? json.authSource
+      : 'github_oauth';
+
+  return {
+    ok: true,
+    data: extract(json),
+    authSource,
+    note: typeof json.note === 'string' ? json.note : undefined,
+  };
+}
+
+export async function listCodespacesClient(
+  repoFullName?: string,
+): Promise<CodespacesApiResult<CodespaceSummary[]> | CodespacesApiFailure> {
+  const trimmed = (repoFullName ?? '').trim();
+  if (trimmed && !REPO_FULL_NAME_RE.test(trimmed)) {
+    return {
+      ok: false,
+      code: 'INVALID_INPUT',
+      message: 'Invalid repository filter. Expected owner/repo.',
+      status: 400,
+    };
+  }
+  const qs = trimmed ? `?repo=${encodeURIComponent(trimmed)}` : '';
+  return callCodespacesApi(
+    `/api/github/codespaces${qs}`,
+    { method: 'GET' },
+    (json) => (Array.isArray(json.codespaces) ? (json.codespaces as CodespaceSummary[]) : []),
+  );
+}
+
+export async function getCodespaceStatusClient(
+  codespaceName: string,
+): Promise<CodespacesApiResult<CodespaceSummary> | CodespacesApiFailure> {
+  const trimmed = codespaceName.trim();
+  if (!CODESPACE_NAME_RE.test(trimmed)) {
+    return {
+      ok: false,
+      code: 'INVALID_INPUT',
+      message: 'Invalid Codespace name.',
+      status: 400,
+    };
+  }
+  return callCodespacesApi(
+    `/api/github/codespaces/${encodeURIComponent(trimmed)}`,
+    { method: 'GET' },
+    (json) => json.codespace as CodespaceSummary,
+  );
+}
+
+export async function startCodespaceClient(
+  codespaceName: string,
+): Promise<CodespacesApiResult<CodespaceSummary> | CodespacesApiFailure> {
+  const trimmed = codespaceName.trim();
+  if (!CODESPACE_NAME_RE.test(trimmed)) {
+    return {
+      ok: false,
+      code: 'INVALID_INPUT',
+      message: 'Invalid Codespace name.',
+      status: 400,
+    };
+  }
+  return callCodespacesApi(
+    `/api/github/codespaces/${encodeURIComponent(trimmed)}/start`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    (json) => json.codespace as CodespaceSummary,
+  );
+}
+
+export async function stopCodespaceClient(
+  codespaceName: string,
+): Promise<CodespacesApiResult<CodespaceSummary> | CodespacesApiFailure> {
+  const trimmed = codespaceName.trim();
+  if (!CODESPACE_NAME_RE.test(trimmed)) {
+    return {
+      ok: false,
+      code: 'INVALID_INPUT',
+      message: 'Invalid Codespace name.',
+      status: 400,
+    };
+  }
+  return callCodespacesApi(
+    `/api/github/codespaces/${encodeURIComponent(trimmed)}/stop`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    (json) => json.codespace as CodespaceSummary,
+  );
+}
+
+export interface CodespaceWorkerHealthSummary {
+  ok: boolean;
+  deployed: boolean;
+  toolchainVersion: string;
+  tools: string[];
+  operations: string[];
+  artifactTransferEnabled: boolean;
+  signingProfilesConfigured: boolean;
+}
+
+export interface CodespaceWorkerStageResult {
+  stage: string;
+  detail: string;
+  output?: Record<string, unknown>;
+}
+
+const ALLOWED_WORKER_STAGES = new Set([
+  'DECODE_AND_STAGE',
+  'APPLY_EDITS',
+  'REBUILD_RESOURCES',
+  'ASSEMBLE_DEX',
+  'PACKAGE_APK',
+  'ZIPALIGN',
+  'SIGN_APK',
+  'VERIFY_OUTPUT',
+]);
+
+export async function getCodespaceWorkerHealthClient(): Promise<
+  CodespacesApiResult<CodespaceWorkerHealthSummary> | CodespacesApiFailure
+> {
+  return callCodespacesApi(
+    '/api/github/codespaces/worker/health',
+    { method: 'GET' },
+    (json) => json.health as CodespaceWorkerHealthSummary,
+  );
+}
+
+export async function runCodespaceWorkerStageClient(params: {
+  stage: string;
+  projectId: string;
+  sourceApkSha256: string;
+  options?: Record<string, unknown>;
+}): Promise<CodespacesApiResult<CodespaceWorkerStageResult> | CodespacesApiFailure> {
+  const stage = params.stage.trim().toUpperCase();
+  if (!ALLOWED_WORKER_STAGES.has(stage)) {
+    return {
+      ok: false,
+      code: 'INVALID_INPUT',
+      message: 'Unsupported rebuild stage. Only allowlisted Android rebuild stages are permitted.',
+      status: 400,
+    };
+  }
+  return callCodespacesApi(
+    '/api/github/codespaces/worker/stage',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stage,
+        projectId: params.projectId.trim(),
+        sourceApkSha256: params.sourceApkSha256.trim(),
+        options: params.options ?? {},
+      }),
+    },
+    (json) => ({
+      stage: typeof json.stage === 'string' ? json.stage : stage,
+      detail: typeof json.detail === 'string' ? json.detail : `Stage ${stage} completed.`,
+      output:
+        json.output && typeof json.output === 'object' && !Array.isArray(json.output)
+          ? (json.output as Record<string, unknown>)
+          : undefined,
+    }),
+  );
+}

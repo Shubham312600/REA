@@ -45,6 +45,21 @@ import {
   type GitHubPushFile,
 } from './server/githubService.ts';
 import {
+  CodespacesApiError,
+  getCodespace,
+  isValidCodespaceName,
+  isValidRepoFullName,
+  listCodespaces,
+  startCodespace,
+  stopCodespace,
+} from './server/codespacesClient.ts';
+import {
+  CodespaceWorkerError,
+  isValidWorkerStage,
+  probeCodespaceWorkerHealth,
+  runCodespaceWorkerStage,
+} from './server/codespaceWorkerClient.ts';
+import {
   GIT_PROVIDERS,
   buildWorkspaceChangesetPreview,
   cloneRepository,
@@ -96,7 +111,7 @@ import { pruneExpiredSessionsDb } from './server/sessionPersistence.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
-const GITHUB_OAUTH_SCOPE = 'repo read:user';
+const GITHUB_OAUTH_SCOPE = 'repo read:user codespace';
 const MAX_PUSH_FILES_PER_CHUNK = 150;
 const MAX_PUSH_FILE_BYTES = 1_500_000;
 const MAX_PUSH_CHUNK_BYTES = 3_000_000;
@@ -1186,6 +1201,264 @@ async function startServer() {
     }
     return null;
   }
+
+  // Server-side GitHub Codespaces control proxy routes (never expose tokens to clients)
+  function resolveCodespacesTokenCandidates(sid: string | undefined): Array<{ token: string; source: 'github_oauth' | 'git_session' | 'server_env' }> {
+    const candidates: Array<{ token: string; source: 'github_oauth' | 'git_session' | 'server_env' }> = [];
+    const ghSession = resolveGitProviderAuth(sid, 'github');
+    if (ghSession) {
+      candidates.push({ token: ghSession.token, source: ghSession.source });
+    }
+    const envToken = process.env['GITHUB_CODESPACES_TOKEN']?.trim();
+    if (envToken) {
+      candidates.push({ token: envToken, source: 'server_env' });
+    }
+    return candidates;
+  }
+
+  async function runCodespacesRequest<T>(
+    sid: string | undefined,
+    fn: (token: string) => Promise<T>,
+  ): Promise<{ data: T; source: 'github_oauth' | 'git_session' | 'server_env' }> {
+    const candidates = resolveCodespacesTokenCandidates(sid);
+    if (candidates.length === 0) {
+      throw new CodespacesApiError(
+        'UNAUTHORIZED',
+        401,
+        'Connect GitHub in Settings → Git Repositories (with codespace permission) or set GITHUB_CODESPACES_TOKEN on the backend server.',
+      );
+    }
+
+    let lastError: unknown;
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i]!;
+      try {
+        const data = await fn(candidate.token);
+        return { data, source: candidate.source };
+      } catch (err) {
+        lastError = err;
+        // Fall back to server-configured GITHUB_CODESPACES_TOKEN only if the session token lacks codespace scope
+        const canFallback =
+          i + 1 < candidates.length &&
+          err instanceof CodespacesApiError &&
+          err.code === 'MISSING_CODESPACE_SCOPE' &&
+          candidates[i + 1]?.source === 'server_env';
+        if (!canFallback) {
+          throw err;
+        }
+      }
+    }
+    throw lastError;
+  }
+
+  function handleCodespacesError(res: express.Response, err: unknown): void {
+    if (err instanceof CodespacesApiError) {
+      res.status(err.status).json({
+        ok: false,
+        code: err.code,
+        message: err.message,
+      });
+      return;
+    }
+    const safeMsg = redactPotentialSecrets(err instanceof Error ? err.message : 'Codespaces request failed.');
+    res.status(500).json({ ok: false, code: 'GITHUB_API_ERROR', message: safeMsg.slice(0, 320) });
+  }
+
+  function isTrustedCodespacesReadOrigin(req: express.Request): boolean {
+    const origin = req.headers.origin;
+    if (!origin) return true;
+    return isTrustedMutationOrigin(req);
+  }
+
+  app.get('/api/github/codespaces', async (req, res) => {
+    if (!isTrustedCodespacesReadOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const repoParam = typeof req.query['repo'] === 'string' ? req.query['repo'].trim() : '';
+    if (repoParam && !isValidRepoFullName(repoParam)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_INPUT',
+        message: 'Invalid repo filter. Expected owner/repo.',
+      });
+      return;
+    }
+    try {
+      const sid = extractSessionId(req);
+      const { data: codespaces, source } = await runCodespacesRequest(sid, (token) =>
+        listCodespaces(token, repoParam ? { repoFullName: repoParam } : undefined),
+      );
+      res.json({ ok: true, codespaces, authSource: source });
+    } catch (err) {
+      handleCodespacesError(res, err);
+    }
+  });
+
+  function handleCodespaceWorkerError(res: express.Response, err: unknown): void {
+    if (err instanceof CodespaceWorkerError) {
+      res.status(err.status).json({
+        ok: false,
+        code: err.code,
+        message: err.message,
+      });
+      return;
+    }
+    const safeMsg = redactPotentialSecrets(err instanceof Error ? err.message : 'Worker request failed.');
+    res.status(500).json({ ok: false, code: 'WORKER_ERROR', message: safeMsg.slice(0, 320) });
+  }
+
+  app.get('/api/github/codespaces/worker/health', async (req, res) => {
+    if (!isTrustedCodespacesReadOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const workerUrl = process.env['REA_REBUILD_WORKER_URL']?.trim() ?? '';
+    if (!workerUrl) {
+      res.status(503).json({
+        ok: false,
+        code: 'NOT_CONFIGURED',
+        message: 'Set REA_REBUILD_WORKER_URL and REA_REBUILD_BEARER_TOKEN on the backend server to let the AI talk to your Codespace worker.',
+      });
+      return;
+    }
+    try {
+      const health = await probeCodespaceWorkerHealth(workerUrl);
+      res.json({ ok: true, health });
+    } catch (err) {
+      handleCodespaceWorkerError(res, err);
+    }
+  });
+
+  app.post('/api/github/codespaces/worker/stage', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const workerUrl = process.env['REA_REBUILD_WORKER_URL']?.trim() ?? '';
+    const bearerToken = process.env['REA_REBUILD_BEARER_TOKEN']?.trim() ?? '';
+    if (!workerUrl || !bearerToken) {
+      res.status(503).json({
+        ok: false,
+        code: 'NOT_CONFIGURED',
+        message: 'Set REA_REBUILD_WORKER_URL and REA_REBUILD_BEARER_TOKEN on the backend server before running worker rebuild stages.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      stage?: unknown;
+      projectId?: unknown;
+      sourceApkSha256?: unknown;
+      options?: unknown;
+    };
+    if (!isValidWorkerStage(body.stage)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_INPUT',
+        message: 'Unsupported rebuild stage. Only allowlisted Android rebuild stages are permitted.',
+      });
+      return;
+    }
+    try {
+      const result = await runCodespaceWorkerStage(workerUrl, bearerToken, {
+        stage: body.stage,
+        projectId: typeof body.projectId === 'string' ? body.projectId.trim() : '',
+        sourceApkSha256: typeof body.sourceApkSha256 === 'string' ? body.sourceApkSha256.trim() : '',
+        options:
+          body.options && typeof body.options === 'object' && !Array.isArray(body.options)
+            ? (body.options as Record<string, unknown>)
+            : {},
+      });
+      res.json({
+        ok: true,
+        stage: result.stage,
+        detail: result.detail,
+        output: result.output,
+      });
+    } catch (err) {
+      handleCodespaceWorkerError(res, err);
+    }
+  });
+
+  app.get('/api/github/codespaces/:name', async (req, res) => {
+    if (!isTrustedCodespacesReadOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const name = String(req.params['name'] ?? '').trim();
+    if (!isValidCodespaceName(name)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_INPUT',
+        message: 'Invalid Codespace name.',
+      });
+      return;
+    }
+    try {
+      const sid = extractSessionId(req);
+      const { data: codespace, source } = await runCodespacesRequest(sid, (token) =>
+        getCodespace(token, name),
+      );
+      res.json({ ok: true, codespace, authSource: source });
+    } catch (err) {
+      handleCodespacesError(res, err);
+    }
+  });
+
+  app.post('/api/github/codespaces/:name/start', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const name = String(req.params['name'] ?? '').trim();
+    if (!isValidCodespaceName(name)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_INPUT',
+        message: 'Invalid Codespace name.',
+      });
+      return;
+    }
+    try {
+      const sid = extractSessionId(req);
+      const { data: codespace, source } = await runCodespacesRequest(sid, (token) =>
+        startCodespace(token, name),
+      );
+      res.json({
+        ok: true,
+        codespace,
+        authSource: source,
+        note: 'GitHub REST API starts the Codespace VM itself. Inside the Codespace, run `bash scripts/start-codespace-worker.sh` (or use a preconfigured startup hook) to start the Docker rebuild worker on port 4100 and connect its URL and ephemeral token in Build Studio.',
+      });
+    } catch (err) {
+      handleCodespacesError(res, err);
+    }
+  });
+
+  app.post('/api/github/codespaces/:name/stop', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const name = String(req.params['name'] ?? '').trim();
+    if (!isValidCodespaceName(name)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_INPUT',
+        message: 'Invalid Codespace name.',
+      });
+      return;
+    }
+    try {
+      const sid = extractSessionId(req);
+      const { data: codespace, source } = await runCodespacesRequest(sid, (token) =>
+        stopCodespace(token, name),
+      );
+      res.json({ ok: true, codespace, authSource: source });
+    } catch (err) {
+      handleCodespacesError(res, err);
+    }
+  });
 
   function ensureGitSessionId(req: express.Request, res: express.Response): string {
     const existing = extractSessionId(req);

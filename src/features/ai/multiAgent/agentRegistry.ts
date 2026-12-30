@@ -11,9 +11,9 @@ import {
 import { MAX_EVIDENCE_SUMMARY_BYTES, MAX_MESSAGE_PAYLOAD_BYTES } from './schemas.ts';
 
 /**
- * Exhaustive catalog of all 40 live REA AI workstation tools.
+ * Exhaustive catalog of all 48 live REA AI workstation tools.
  * Matches REA_AGENT_TOOL_DECLARATIONS in reaAgentTools.ts 1:1.
- * Note: 31 tools run client-side against IndexedDB; 9 Git tools run on the server proxy.
+ * Note: 33 tools run client-side against IndexedDB; 15 Git/Codespaces tools run on the server proxy.
  */
 export const REA_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   // Client IndexedDB / Workstation Tools (31)
@@ -51,7 +51,7 @@ export const REA_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   { name: 'list_team_runs', category: 'diagnostics', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'List separate Team AI runs with agent verdicts, task counts, and timings.' },
   { name: 'get_team_run_report', category: 'diagnostics', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Load full Team AI run report with every agent task output, evidence, and errors.' },
 
-  // Server-Side Git Proxy Tools (9)
+  // Server-Side Git & Codespaces Proxy Tools (15)
   { name: 'git_get_status', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: true, alwaysRequiresApproval: false, summary: 'Read connected Git provider and cloned workspace status.' },
   { name: 'git_list_repos', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: true, alwaysRequiresApproval: false, summary: 'List accessible repositories from connected Git provider.' },
   { name: 'git_clone_repo', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: false, summary: 'Clone an allowed HTTPS repository into server workspace.' },
@@ -61,6 +61,12 @@ export const REA_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   { name: 'git_write_cloned_file', category: 'git_write', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: true, summary: 'Stage an edited file in a cloned Git workspace.' },
   { name: 'git_push_changes', category: 'git_write', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: true, summary: 'Push staged commits to a remote branch (always requires approval).' },
   { name: 'git_export_project_to_repo', category: 'git_export', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: true, summary: 'Bulk-export active APK analysis bundle to a Git repo (always requires approval).' },
+  { name: 'codespace_list', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: true, alwaysRequiresApproval: false, summary: 'List accessible GitHub Codespaces and their states.' },
+  { name: 'codespace_status', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: true, alwaysRequiresApproval: false, summary: 'Inspect status and metadata of a GitHub Codespace.' },
+  { name: 'codespace_start', category: 'git_write', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: true, summary: 'Start a stopped GitHub Codespace VM (always requires approval in Team AI).' },
+  { name: 'codespace_stop', category: 'git_write', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: true, summary: 'Stop a running GitHub Codespace VM to save hours (always requires approval in Team AI).' },
+  { name: 'codespace_worker_health', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: true, alwaysRequiresApproval: false, summary: 'Probe the configured Codespace rebuild worker /health status and Android tools.' },
+  { name: 'codespace_run_rebuild_stage', category: 'git_write', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: true, summary: 'Run one allowlisted Android rebuild stage on the Codespace worker (always requires approval in Team AI).' },
 ] as const;
 
 const TOOL_CATALOG_MAP = new Map<string, ToolCatalogEntry>(
@@ -96,6 +102,9 @@ const GIT_READ_INSPECT_TOOLS = [
   'git_list_repos',
   'git_list_cloned_files',
   'git_read_cloned_file',
+  'codespace_list',
+  'codespace_status',
+  'codespace_worker_health',
 ] as const;
 
 /**
@@ -175,6 +184,9 @@ export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
       'git_write_cloned_file',
       'git_push_changes',
       'git_export_project_to_repo',
+      'codespace_start',
+      'codespace_stop',
+      'codespace_run_rebuild_stage',
     ],
     contextBudgetChars: 40_000,
     maxToolRounds: 14,

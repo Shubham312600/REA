@@ -1,3 +1,25 @@
+# REA v2.0.124 (`versionCode: 226`, tag `v2.0.124`)
+
+- **Promotion Decision:** `NO-GO` *(Batch 7 CI passed on `v2.0.117`; Batch 8 Docker worker verified live in GitHub Codespaces; overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Feature — Auto-Start Codespace Worker & AI Allowlisted Stage Control (`codespace_worker_health`, `codespace_run_rebuild_stage`):**
+  - Added safe `--auto` startup mode to `scripts/start-codespace-worker.sh` and wired `postStartCommand` in `.devcontainer/devcontainer.json` so the authenticated Docker rebuild worker auto-starts ONLY when `REA_REBUILD_BEARER_TOKEN` is set in GitHub Codespaces Secrets (without logging the token).
+  - Added hardened server-side client `server/codespaceWorkerClient.ts` and proxy routes `/api/github/codespaces/worker/health` and `/api/github/codespaces/worker/stage` in `server.ts` (HTTPS-only except loopback, blocks metadata IPs/credentials/redirects, rejects `shell`/`command`/`cmd`/`exec`/`args`/secret fields, enforces the 8 allowlisted Android rebuild stages, redacts outputs/errors).
+  - Added `REA_REBUILD_WORKER_URL=` placeholder in `.env.example` (never `VITE_`-prefixed) and registered the 2 new AI tools (`46 → 48` total; `15` server proxy tools) in `reaAgentTools.ts`, `reaToolExecutor.ts`, and `multiAgent/agentRegistry.ts` (`alwaysRequiresApproval: true` for stage runs in Team AI).
+  - **Honesty & security boundary:** Unrestricted arbitrary shell execution from the AI is intentionally NOT enabled; the AI works autonomously inside the Codespace strictly through authenticated, allowlisted rebuild stages.
+  - Bumped app version from `2.0.123` (`versionCode: 225`) to **`2.0.124` (`versionCode: 226`)** across all 29 parity files.
+- **Git Note:** No `.git` directory exists inside the build container; commit, push, and tag `v2.0.124` from your workstation or GitHub integration.
+
+# REA v2.0.123 (`versionCode: 225`, tag `v2.0.123`)
+
+- **Promotion Decision:** `NO-GO` *(Batch 7 CI passed on `v2.0.117`; Batch 8 Docker worker verified live in GitHub Codespaces; overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Feature — AI GitHub Codespaces Control (`codespace_list`, `codespace_status`, `codespace_start`, `codespace_stop`):**
+  - Added hardened server-side client `server/codespacesClient.ts` and `/api/github/codespaces*` proxy routes in `server.ts` (fixed `https://api.github.com` host allowlist, `redirect: 'error'`, strict Codespace name & `owner/repo` regex validation, secret-free DTO mapping, `codespace` OAuth scope detection, and secret redaction).
+  - Updated GitHub OAuth scope to `'repo read:user codespace'` and added optional server-side `GITHUB_CODESPACES_TOKEN=` fallback placeholder in `.env.example` (never `VITE_`-prefixed, never exposed to clients or APKs).
+  - Added client helper `src/features/github/codespacesClient.ts`, registered the 4 AI tools (`42 → 46` total; `13` server proxy tools) in `reaAgentTools.ts`, `reaToolExecutor.ts`, and `multiAgent/agentRegistry.ts` (`alwaysRequiresApproval: true` for start/stop in Team AI), and added unit/wiring tests in `src/engines/codespacesAiControl.test.ts`.
+  - **Honesty boundary:** GitHub's REST API starts/stops the Codespace VM itself; starting `scripts/start-codespace-worker.sh` inside the VM to expose port `4100` with its ephemeral token still runs inside the Codespace (manually via SSH/terminal or a preconfigured startup hook).
+  - Bumped app version from `2.0.122` (`versionCode: 224`) to **`2.0.123` (`versionCode: 225`)** across all 29 parity files.
+- **Git Note:** No `.git` directory exists inside the build container; commit, push, and tag `v2.0.123` from your workstation or GitHub integration.
+
 # REA v2.0.122 (`versionCode: 224`, tag `v2.0.122`)
 
 - **Promotion Decision:** `NO-GO` *(Batch 7 CI passed on `v2.0.117`; Batch 8 Docker worker verified live in GitHub Codespaces on `crispy memory`; overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
