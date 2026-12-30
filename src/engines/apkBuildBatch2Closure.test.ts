@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { CORE_AGENT_IDS } from '../features/ai/multiAgent/types';
-import { createInitialBuildStageRecords, type BuildJobRecord } from '../features/build/buildContracts';
+import { createInitialBuildStageRecords, type BuildJobRecord } from '../features/apkBuild/buildContracts';
 import { WarRoomApiClient } from '../features/ai/multiAgent/warRoomClient';
 import { AlertAggregator } from '../../server/multiAgent/alertAggregator';
 import { BlackboardService } from '../../server/multiAgent/blackboardService';

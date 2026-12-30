@@ -1,3 +1,13 @@
+# REA v2.0.110 (`versionCode: 212`, tag `v2.0.110`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation passes on `v2.0.110`, bundling `smali`/`aapt2`/`apksig` or deploying the external host worker, external security/dependency audits, and physical Android 12–16 device acceptance tests pass; note that Shizuku `13.1.5` Maven resolution passed in CI on `v2.0.108`).*
+- **Fix — Permanently Resolve Missing Build Modules in CI (`TS2307` on `features/build/*` and `components/build`):**
+  - Recreated all 20 missing build subsystem modules under **`src/features/apkBuild/`** (18 modules) and **`src/components/apkBuild/`** (2 modules: `BuildStudioPanel.tsx` and `index.ts`) instead of `build/` so generic build-directory exclusion filters during sync/export can no longer drop these source files.
+  - Updated all imports across callers (`src/core/editorStorage.ts`, `src/engines/apkCompareEngine.ts`, `src/engines/apkEngine.ts`, `src/engines/extractionWorkerHelpers.ts`, `src/screens/ApkCompareScreen.tsx`, `src/screens/LiveUpdateScreen.tsx`, `src/screens/LocalExecutionScreen.tsx`, `server/multiAgent/router.ts`, `server/multiAgent/warRoomBuildBridge.ts`) and all `apkBuildBatch*.test.ts` suites.
+  - Aligned canonical 8th host rebuild stage name in `buildContracts.ts` (`VERIFY_OUTPUT`) to match `server/rebuild/hostServer.ts`.
+  - Bumped app version from `2.0.109` (`versionCode: 211`) to **`2.0.110` (`versionCode: 212`)** across all parity files and synced `package-lock.json` (`2.0.110`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.110` from your workstation or GitHub integration.
+
 # REA v2.0.109 (`versionCode: 211`, tag `v2.0.109`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation passes on `v2.0.109`, bundling `smali`/`aapt2`/`apksig` or deploying the external host worker, external security/dependency audits, and physical Android 12–16 device acceptance tests pass; note that Shizuku `13.1.5` Maven resolution passed in CI on `v2.0.108`).*

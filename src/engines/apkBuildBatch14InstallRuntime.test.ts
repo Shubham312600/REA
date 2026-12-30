@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { findForbiddenSecretKeys } from '../features/build/buildContracts';
+import { findForbiddenSecretKeys } from '../features/apkBuild/buildContracts';
 import {
   createRuntimeTestPlan,
   evaluateRuntimeInstallReadiness,
   evaluateRuntimeTestEvidence,
-} from '../features/build/runtimeTestPlan';
+} from '../features/apkBuild/runtimeTestPlan';
 import { evaluateRebuildGuardrails } from '../features/install/rebuildGuardrails';
 
 const SHA_A = 'a'.repeat(64);

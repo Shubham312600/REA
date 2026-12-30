@@ -8,8 +8,8 @@ import {
   TOOLCHAIN_TOOL_IDS,
   findForbiddenSecretKeys,
   validateBuildJobRecord,
-} from '../features/build/buildContracts';
-import { FULL_APK_BUILD_REQUIRED_TOOLS } from '../features/build/toolchainCapabilities';
+} from '../features/apkBuild/buildContracts';
+import { FULL_APK_BUILD_REQUIRED_TOOLS } from '../features/apkBuild/toolchainCapabilities';
 import {
   SIGNING_NON_RECOVERABLE_NOTICE,
   applyBuildStudioAction,
@@ -22,7 +22,7 @@ import {
   formatByteCompact,
   sanitizeBuildLogMessage,
   type BuildStudioProjectContext,
-} from '../features/build/buildStudioController';
+} from '../features/apkBuild/buildStudioController';
 
 const SAMPLE_SHA = 'a'.repeat(64);
 const SAMPLE_PROJECT: BuildStudioProjectContext = {
@@ -270,7 +270,7 @@ describe('Batch 13 — Build Studio UI & Controller', () => {
   });
 
   it('BuildStudioPanel source enforces zero fake progress timers, zero secret inputs, and clean UI rules', () => {
-    const panelPath = resolve(process.cwd(), 'src/components/build/BuildStudioPanel.tsx');
+    const panelPath = resolve(process.cwd(), 'src/components/apkBuild/BuildStudioPanel.tsx');
     const source = readFileSync(panelPath, 'utf8');
 
     assert.ok(!source.includes('setInterval('), 'Must not use setInterval fake progress timers');

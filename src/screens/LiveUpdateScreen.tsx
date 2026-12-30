@@ -37,7 +37,7 @@ import {
   validateHostRebuildEndpoint,
   type HostRebuildHealthStatus,
 } from '../engines/hostRebuildClient';
-import { BuildStudioPanel } from '../components/build';
+import { BuildStudioPanel } from '../components/apkBuild';
 import { WarRoomApiClient } from '../features/ai/multiAgent/warRoomClient';
 import { getActiveNativeProvider } from '../core/providers';
 import {

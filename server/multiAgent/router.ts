@@ -79,7 +79,7 @@ import {
 import {
   findForbiddenSecretKeys,
   type BuildJobRecord,
-} from '../../src/features/build/buildContracts.ts';
+} from '../../src/features/apkBuild/buildContracts.ts';
 import type {
   AgentJobRecord,
   AuditAction,

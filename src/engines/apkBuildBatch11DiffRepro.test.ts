@@ -13,8 +13,8 @@ import {
   createReproducibleBuildManifest,
   verifyBuildManifestIntegrity,
   type ReproducibleBuildManifest,
-} from '../features/build/buildManifestStore';
-import { findForbiddenSecretKeys } from '../features/build/buildContracts';
+} from '../features/apkBuild/buildManifestStore';
+import { findForbiddenSecretKeys } from '../features/apkBuild/buildContracts';
 
 const SRC_SHA = 'a'.repeat(64);
 const OUT_SHA_1 = 'b'.repeat(64);

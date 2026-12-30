@@ -31,7 +31,7 @@ import {
   type SplitConsistencyInput,
 } from './archiveIntegrityEngine';
 import { localStore } from '../core/storage';
-import { extractApkInventory } from '../features/build/apkInventory';
+import { extractApkInventory } from '../features/apkBuild/apkInventory';
 
 export type ImportStage =
   | 'PREPARING'

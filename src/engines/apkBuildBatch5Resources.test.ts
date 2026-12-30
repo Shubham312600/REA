@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import {
   validateCompiledArscTable,
   validateCompiledBinaryXml,
-} from '../features/build/binaryXmlValidator';
+} from '../features/apkBuild/binaryXmlValidator';
 import {
   prevalidateResourceXmlSources,
   runResourceCompileAndLink,
   type ResourceLinkerBackend,
-} from '../features/build/resourceLinkerAdapter';
+} from '../features/apkBuild/resourceLinkerAdapter';
 
 function buildStringPoolChunk(strings: string[]): Buffer {
   const encoded: Buffer[] = strings.map((s) => {

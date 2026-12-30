@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { CORE_AGENT_IDS } from '../features/ai/multiAgent/types';
-import { createInitialBuildStageRecords, type BuildJobRecord } from '../features/build/buildContracts';
+import { createInitialBuildStageRecords, type BuildJobRecord } from '../features/apkBuild/buildContracts';
 import { AlertAggregator } from '../../server/multiAgent/alertAggregator';
 import { BuildFailureInvestigator } from '../../server/multiAgent/buildFailureInvestigator';
 import {

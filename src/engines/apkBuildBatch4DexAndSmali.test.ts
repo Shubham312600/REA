@@ -7,12 +7,12 @@ import {
   repairDexHeaderChecksums,
   verifyDexBinary,
   verifyDexSet,
-} from '../features/build/dexVerifier';
+} from '../features/apkBuild/dexVerifier';
 import {
   prevalidateSmaliSources,
   runSmaliAssembly,
   type SmaliCompilerBackend,
-} from '../features/build/smaliAssemblerAdapter';
+} from '../features/apkBuild/smaliAssemblerAdapter';
 import { createHostStageExecutor } from '../../server/rebuild/stageExecutor';
 import type { HostToolchainProbe } from '../../server/rebuild/toolchainRunner';
 

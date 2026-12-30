@@ -5,7 +5,7 @@ import type {
   InspectorProject,
   ManifestComponentRecord,
 } from '../core/models';
-import type { ApkAlignmentVerificationReport } from '../features/build/zipAligner';
+import type { ApkAlignmentVerificationReport } from '../features/apkBuild/zipAligner';
 
 export interface DuplicateGroup {
   kind: 'EXACT_SHA256_DUPLICATE' | 'SAME_PACKAGE_DIFFERENT_HASH';

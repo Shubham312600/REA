@@ -7,8 +7,8 @@ import {
   repackageApkWithOverlays,
   resolveEntryCompressionMethod,
   validateSplitSetForPackaging,
-} from '../features/build/apkPackager';
-import { extractApkInventory } from '../features/build/apkInventory';
+} from '../features/apkBuild/apkPackager';
+import { extractApkInventory } from '../features/apkBuild/apkInventory';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);

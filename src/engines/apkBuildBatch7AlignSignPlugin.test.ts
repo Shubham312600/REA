@@ -2,9 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { unzipSync } from 'fflate';
-import { packApkArchive } from '../features/build/apkPackager';
-import { alignApkArchive, verifyApkAlignment } from '../features/build/zipAligner';
-import { signAlignedApk, type ApkSignerBackend } from '../features/build/signingService';
+import { packApkArchive } from '../features/apkBuild/apkPackager';
+import { alignApkArchive, verifyApkAlignment } from '../features/apkBuild/zipAligner';
+import { signAlignedApk, type ApkSignerBackend } from '../features/apkBuild/signingService';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);

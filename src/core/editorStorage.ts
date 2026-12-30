@@ -10,12 +10,12 @@ import {
   type EditorRevisionStore,
   prepareAtomicTransaction,
 } from '../engines/editorEngine';
-import type { BuildJobMode, BuildTargetFormat } from '../features/build/buildContracts';
+import type { BuildJobMode, BuildTargetFormat } from '../features/apkBuild/buildContracts';
 import {
   createImmutableBuildSnapshot,
   type ImmutableBuildSnapshot,
   type SnapshotResult,
-} from '../features/build/buildSnapshotManager';
+} from '../features/apkBuild/buildSnapshotManager';
 
 /**
  * Isolated IndexedDB database for Part 12 working-copy revisions, drafts, and change events.

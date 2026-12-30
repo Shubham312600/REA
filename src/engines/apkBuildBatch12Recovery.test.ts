@@ -6,7 +6,7 @@ import {
   evaluateBuildScheduleDecision,
   planBuildCrashRecovery,
   type BuildStageCheckpoint,
-} from '../features/build/buildRecoveryScheduler';
+} from '../features/apkBuild/buildRecoveryScheduler';
 import {
   buildCheckpointQuarantinePath,
   createBuildQuarantineEntry,

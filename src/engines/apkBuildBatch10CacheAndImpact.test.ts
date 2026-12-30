@@ -6,11 +6,11 @@ import {
   INCREMENTAL_CACHE_SCHEMA_VERSION,
   computeStageCacheKey,
   planIncrementalStageReuse,
-} from '../features/build/incrementalBuildCache';
+} from '../features/apkBuild/incrementalBuildCache';
 import {
   REBUILD_PIPELINE_STAGES,
   findForbiddenSecretKeys,
-} from '../features/build/buildContracts';
+} from '../features/apkBuild/buildContracts';
 import {
   analyzeApkRebuildImpactClosure,
   analyzeChangeImpact,

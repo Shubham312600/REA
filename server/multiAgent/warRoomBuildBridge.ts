@@ -17,9 +17,9 @@ import {
   findForbiddenSecretKeys,
   type BuildJobRecord,
   type RebuildStage,
-} from '../../src/features/build/buildContracts.ts';
-import type { BuildRecoveryPlan } from '../../src/features/build/buildRecoveryScheduler.ts';
-import type { IndependentApkVerificationReport } from '../../src/features/build/independentApkVerifier.ts';
+} from '../../src/features/apkBuild/buildContracts.ts';
+import type { BuildRecoveryPlan } from '../../src/features/apkBuild/buildRecoveryScheduler.ts';
+import type { IndependentApkVerificationReport } from '../../src/features/apkBuild/independentApkVerifier.ts';
 import type {
   AlertAggregator,
   WarRoomAlertCategory,

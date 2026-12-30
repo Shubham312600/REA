@@ -22,7 +22,7 @@ import {
   type ApkCompareIdentity,
   type ApkComparisonReport,
 } from '../engines/apkCompareEngine';
-import { publishLatestBuildDiffReport } from '../features/build/buildDiffHandoffStore';
+import { publishLatestBuildDiffReport } from '../features/apkBuild/buildDiffHandoffStore';
 import { downloadBlob } from '../engines/previewExport';
 import { useAppState } from '../state/AppStateContext';
 import {

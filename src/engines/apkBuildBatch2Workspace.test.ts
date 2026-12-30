@@ -9,7 +9,7 @@ import {
   planSnapshotCleanup,
   validateBuildStagingEntryPath,
   verifySnapshotIntegrity,
-} from '../features/build/buildSnapshotManager';
+} from '../features/apkBuild/buildSnapshotManager';
 import { createBuildStageJournalEntry } from '../features/workspace/workspaceJournal';
 
 const SHA_SRC = '1'.repeat(64);

@@ -9,9 +9,9 @@ import {
   resolveNodeInspectorTarget,
   upsertIntelligenceNodesAndEdges,
 } from '../features/analysis/projectIntelligenceGraph';
-import { buildApkDigitalTwin } from '../features/build/apkDigitalTwin';
-import { extractApkInventory } from '../features/build/apkInventory';
-import { packApkArchive } from '../features/build/apkPackager';
+import { buildApkDigitalTwin } from '../features/apkBuild/apkDigitalTwin';
+import { extractApkInventory } from '../features/apkBuild/apkInventory';
+import { packApkArchive } from '../features/apkBuild/apkPackager';
 import { extractAndDecodeArchive } from './extractionWorkerHelpers';
 import {
   freezeBuildSnapshotFromEditor,
@@ -50,7 +50,7 @@ describe('APK Build Batch 1 Closure: Snapshots, Intake Inventory & Digital Twin'
 
     const storagePath = path.resolve('src/core/editorStorage.ts');
     const source = fs.readFileSync(storagePath, 'utf8');
-    assert.match(source, /import\s+\{[\s\S]*createImmutableBuildSnapshot[\s\S]*\}\s+from\s+'\.\.\/features\/build\/buildSnapshotManager'/);
+    assert.match(source, /import\s+\{[\s\S]*createImmutableBuildSnapshot[\s\S]*\}\s+from\s+'\.\.\/features\/apkBuild\/buildSnapshotManager'/);
     assert.match(source, /return createImmutableBuildSnapshot\(\{/);
   });
 
@@ -85,7 +85,7 @@ describe('APK Build Batch 1 Closure: Snapshots, Intake Inventory & Digital Twin'
     const source = fs.readFileSync(enginePath, 'utf8');
     assert.match(
       source,
-      /import\s+\{\s*extractApkInventory\s*\}\s+from\s+'\.\.\/features\/build\/apkInventory'/,
+      /import\s+\{\s*extractApkInventory\s*\}\s+from\s+'\.\.\/features\/apkBuild\/apkInventory'/,
     );
     assert.match(source, /await extractApkInventory\(baseApkBytesForInventory/);
     assert.match(source, /inventoryDigestSha256/);

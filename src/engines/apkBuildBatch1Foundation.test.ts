@@ -16,7 +16,7 @@ import {
   mapLifecycleStatusToLegacyStageStatus,
   validateBuildJobRecord,
   type BuildJobRecord,
-} from '../features/build/buildContracts';
+} from '../features/apkBuild/buildContracts';
 import {
   FULL_APK_BUILD_REQUIRED_TOOLS,
   buildToolchainCapabilityRegistry,
@@ -24,7 +24,7 @@ import {
   estimateApkBuildRequirements,
   evaluateBuildFeasibility,
   type DeviceBuildEnvironment,
-} from '../features/build/toolchainCapabilities';
+} from '../features/apkBuild/toolchainCapabilities';
 
 const SAMPLE_SHA256 = 'a'.repeat(64);
 const SAMPLE_SHA256_B = 'b'.repeat(64);

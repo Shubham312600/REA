@@ -9,7 +9,7 @@ import {
   isSignatureMetaEntry,
   planRebuildEntryManifest,
   reconcileArchiveEntries,
-} from '../features/build/apkInventory';
+} from '../features/apkBuild/apkInventory';
 
 interface SyntheticEntry {
   name: string;

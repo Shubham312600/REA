@@ -7,13 +7,13 @@ import {
   getLatestBuildDiffReportForProject,
   publishLatestBuildDiffReport,
   subscribeLatestBuildDiffReport,
-} from '../features/build/buildDiffHandoffStore';
+} from '../features/apkBuild/buildDiffHandoffStore';
 import type { DifferentialBuildComparisonReport } from './apkCompareEngine';
 
 describe('APK Build Batch 3 Closure: Build Studio Verification, History, Diff Handoff & War Room Wiring', () => {
   it('renders Verification & Compatibility breakdown, diffReport deltas, secret-free saved history, and War Room action cleanly', () => {
     const panelSrc = fs.readFileSync(
-      path.resolve('src/components/build/BuildStudioPanel.tsx'),
+      path.resolve('src/components/apkBuild/BuildStudioPanel.tsx'),
       'utf8',
     );
     assert.match(panelSrc, /value:\s*'verification',\s*label:\s*'Verification'/);

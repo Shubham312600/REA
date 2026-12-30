@@ -28,7 +28,7 @@ import {
   type DeviceResourceSnapshot,
 } from '../features/localExecution/resourcePolicy';
 import { validateBoundTargetApp, type BoundTargetApp } from '../features/localExecution/targetAppBinding';
-import { BuildStudioPanel } from '../components/build';
+import { BuildStudioPanel } from '../components/apkBuild';
 import { WarRoomApiClient } from '../features/ai/multiAgent/warRoomClient';
 import { SegmentedControl } from '../ui/primitives';
 import { getActiveNativeProvider } from '../core/providers';

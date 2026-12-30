@@ -1,6 +1,6 @@
 import { unzipSync } from 'fflate';
 import type { ApkContainerType, DecodedManifestOverview, ExtractionInventorySummary } from '../core/models';
-import { classifyApkEntry } from '../features/build/apkInventory';
+import { classifyApkEntry } from '../features/apkBuild/apkInventory';
 import { parseStructuredManifest } from './binaryXmlDecoder';
 
 export interface ExtractionWorkerRequest {

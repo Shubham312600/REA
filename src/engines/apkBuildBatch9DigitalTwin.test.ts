@@ -1,12 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { packApkArchive } from '../features/build/apkPackager';
-import { extractApkInventory } from '../features/build/apkInventory';
+import { packApkArchive } from '../features/apkBuild/apkPackager';
+import { extractApkInventory } from '../features/apkBuild/apkInventory';
 import {
   buildApkDigitalTwin,
   diffApkDigitalTwins,
   queryDigitalTwinDependents,
-} from '../features/build/apkDigitalTwin';
+} from '../features/apkBuild/apkDigitalTwin';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 

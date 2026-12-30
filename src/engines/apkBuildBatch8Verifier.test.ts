@@ -1,10 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { packApkArchive } from '../features/build/apkPackager';
-import { extractApkInventory } from '../features/build/apkInventory';
-import { DEX_ENDIAN_CONSTANT, DEX_HEADER_MIN_BYTES, repairDexHeaderChecksums } from '../features/build/dexVerifier';
-import { alignApkArchive } from '../features/build/zipAligner';
-import { verifyBuiltApkIndependently } from '../features/build/independentApkVerifier';
+import { packApkArchive } from '../features/apkBuild/apkPackager';
+import { extractApkInventory } from '../features/apkBuild/apkInventory';
+import { DEX_ENDIAN_CONSTANT, DEX_HEADER_MIN_BYTES, repairDexHeaderChecksums } from '../features/apkBuild/dexVerifier';
+import { alignApkArchive } from '../features/apkBuild/zipAligner';
+import { verifyBuiltApkIndependently } from '../features/apkBuild/independentApkVerifier';
 import { BuildFailureInvestigator } from '../../server/multiAgent/buildFailureInvestigator';
 
 function makeStringPool(strings: string[]): Buffer {
