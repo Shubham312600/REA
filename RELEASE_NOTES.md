@@ -1,3 +1,11 @@
+# REA v2.0.108 (`versionCode: 210`, tag `v2.0.108`)
+
+- **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, bundling `smali`/`aapt2`/`apksig`, external host worker deployment, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*
+- **Feature — Live APK Compare → Build Studio Differential Report Handoff & Browser Verification:**
+  - Added lightweight in-memory handoff store `src/features/build/buildDiffHandoffStore.ts` linking real `compareOriginalVsRebuiltApk` reports computed in `src/screens/ApkCompareScreen.tsx` directly into `src/components/build/BuildStudioPanel.tsx` (subscribed via `useSyncExternalStore`, scoped to matching project IDs, zero fabricated defaults, explicit `diffReport` prop still takes precedence).
+  - Bumped app version from `2.0.107` (`versionCode: 209`) to **`2.0.108` (`versionCode: 210`)** across all parity files.
+- **Git Note:** No `.git` directory exists inside the build container; push `v2.0.108` via the GitHub integration.
+
 # REA v2.0.107 (`versionCode: 209`, tag `v2.0.107`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Postgres/Kotlin compilation, Shizuku `13.1.5` Maven resolution, bundling `smali`/`aapt2`/`apksig`, external host worker deployment, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

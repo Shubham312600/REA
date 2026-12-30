@@ -15,12 +15,14 @@ import { localStore } from '../core/storage';
 import { readApkSigningInfo } from '../engines/binaryXmlDecoder';
 import {
   compareApkPackages,
+  compareOriginalVsRebuiltApk,
   exportComparisonReportJson,
   exportComparisonReportMarkdown,
   findDuplicateGroups,
   type ApkCompareIdentity,
   type ApkComparisonReport,
 } from '../engines/apkCompareEngine';
+import { publishLatestBuildDiffReport } from '../features/build/buildDiffHandoffStore';
 import { downloadBlob } from '../engines/previewExport';
 import { useAppState } from '../state/AppStateContext';
 import {
@@ -103,20 +105,30 @@ export function ApkCompareScreen({
           rBytes ? readApkSigningInfo(rBytes).catch(() => ({ schemeLabel: null, certSha256: null })) : Promise.resolve({ schemeLabel: null, certSha256: null }),
         ]);
         if (!active) return;
-        const result = compareApkPackages(
-          {
-            project: leftProj,
-            extraction: lExt ?? null,
-            signingSchemeLabel: lSig.schemeLabel,
-            signingDigestSha256: lSig.certSha256,
-          },
-          {
-            project: rightProj,
-            extraction: rExt ?? null,
-            signingSchemeLabel: rSig.schemeLabel,
-            signingDigestSha256: rSig.certSha256,
-          },
-        );
+        const baselineInput = {
+          project: leftProj,
+          extraction: lExt ?? null,
+          signingSchemeLabel: lSig.schemeLabel,
+          signingDigestSha256: lSig.certSha256,
+        };
+        const candidateInput = {
+          project: rightProj,
+          extraction: rExt ?? null,
+          signingSchemeLabel: rSig.schemeLabel,
+          signingDigestSha256: rSig.certSha256,
+        };
+        const result = compareApkPackages(baselineInput, candidateInput);
+        const differential = compareOriginalVsRebuiltApk({
+          baseline: baselineInput,
+          candidate: candidateInput,
+          baselineSignerCertSha256: lSig.certSha256,
+          candidateSignerCertSha256: rSig.certSha256,
+        });
+        publishLatestBuildDiffReport({
+          leftProjectId: leftProj.id,
+          rightProjectId: rightProj.id,
+          report: differential,
+        });
         setReport(result);
       })
       .finally(() => {

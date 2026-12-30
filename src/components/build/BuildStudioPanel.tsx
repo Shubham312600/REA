@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -34,6 +34,10 @@ import {
   type BuildStudioProjectContext,
 } from '../../features/build/buildStudioController';
 import type { DifferentialBuildComparisonReport } from '../../engines/apkCompareEngine';
+import {
+  getLatestBuildDiffReportSnapshot,
+  subscribeLatestBuildDiffReport,
+} from '../../features/build/buildDiffHandoffStore';
 import { SegmentedControl } from '../../ui/primitives';
 
 export interface BuildStudioPanelProps {
@@ -120,6 +124,20 @@ export function BuildStudioPanel({
   onNotify,
 }: BuildStudioPanelProps) {
   const effectivePlatform = bridgeAvailable && platform === 'web' ? 'android' : platform;
+  const handedOffDiffSnapshot = useSyncExternalStore(
+    subscribeLatestBuildDiffReport,
+    getLatestBuildDiffReportSnapshot,
+    getLatestBuildDiffReportSnapshot,
+  );
+  const effectiveDiffReport = useMemo(() => {
+    if (diffReport) return diffReport;
+    if (!handedOffDiffSnapshot.report) return null;
+    if (!project?.projectId) return handedOffDiffSnapshot.report;
+    return handedOffDiffSnapshot.leftProjectId === project.projectId ||
+      handedOffDiffSnapshot.rightProjectId === project.projectId
+      ? handedOffDiffSnapshot.report
+      : null;
+  }, [diffReport, handedOffDiffSnapshot, project?.projectId]);
   const [tab, setTab] = useState<StudioTab>('overview');
   const [mode, setMode] = useState<BuildJobMode>('incremental');
   const [targetFormat, setTargetFormat] = useState<BuildTargetFormat>(
@@ -451,11 +469,11 @@ export function BuildStudioPanel({
               </div>
             </div>
             <p className="text-xs text-ink-secondary">{SIGNING_NON_RECOVERABLE_NOTICE}</p>
-            {diffReport && (
+            {effectiveDiffReport && (
               <div className="rounded-md border border-outline-variant bg-surface-container p-2 text-xs text-ink-secondary">
-                Diff delta: <span className="font-mono-code tabular-nums">{diffReport.sizeDeltaSummary.totalByteDelta} B</span>
-                {diffReport.rebuiltRiskFlags.length > 0 && (
-                  <span> · Risk flags: {diffReport.rebuiltRiskFlags.join(', ')}</span>
+                Diff delta: <span className="font-mono-code tabular-nums">{effectiveDiffReport.sizeDeltaSummary.totalByteDelta} B</span>
+                {effectiveDiffReport.rebuiltRiskFlags.length > 0 && (
+                  <span> · Risk flags: {effectiveDiffReport.rebuiltRiskFlags.join(', ')}</span>
                 )}
               </div>
             )}
@@ -605,56 +623,56 @@ export function BuildStudioPanel({
                 <FileCode2 className="h-4 w-4" />
                 Differential Build Comparison
               </div>
-              {diffReport?.buildManifestId && (
+              {effectiveDiffReport?.buildManifestId && (
                 <span className="font-mono-code text-[11px] text-ink-secondary">
-                  Manifest: {diffReport.buildManifestId}
+                  Manifest: {effectiveDiffReport.buildManifestId}
                 </span>
               )}
             </div>
-            {diffReport ? (
+            {effectiveDiffReport ? (
               <div className="mt-2 flex flex-col gap-2 text-xs">
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                   <div className="rounded border border-outline-variant bg-surface-container px-2 py-1.5">
                     <div className="text-[10px] text-ink-secondary">Total delta</div>
-                    <div className="font-mono-code tabular-nums text-ink-primary">{diffReport.sizeDeltaSummary.totalByteDelta} B</div>
+                    <div className="font-mono-code tabular-nums text-ink-primary">{effectiveDiffReport.sizeDeltaSummary.totalByteDelta} B</div>
                   </div>
                   <div className="rounded border border-outline-variant bg-surface-container px-2 py-1.5">
                     <div className="text-[10px] text-ink-secondary">DEX delta</div>
-                    <div className="font-mono-code tabular-nums text-ink-primary">{diffReport.sizeDeltaSummary.dexByteDelta} B</div>
+                    <div className="font-mono-code tabular-nums text-ink-primary">{effectiveDiffReport.sizeDeltaSummary.dexByteDelta} B</div>
                   </div>
                   <div className="rounded border border-outline-variant bg-surface-container px-2 py-1.5">
                     <div className="text-[10px] text-ink-secondary">Native delta</div>
-                    <div className="font-mono-code tabular-nums text-ink-primary">{diffReport.sizeDeltaSummary.nativeLibByteDelta} B</div>
+                    <div className="font-mono-code tabular-nums text-ink-primary">{effectiveDiffReport.sizeDeltaSummary.nativeLibByteDelta} B</div>
                   </div>
                   <div className="rounded border border-outline-variant bg-surface-container px-2 py-1.5">
                     <div className="text-[10px] text-ink-secondary">Resources</div>
-                    <div className="font-mono-code tabular-nums text-ink-primary">{diffReport.sizeDeltaSummary.resourcesByteDelta} B</div>
+                    <div className="font-mono-code tabular-nums text-ink-primary">{effectiveDiffReport.sizeDeltaSummary.resourcesByteDelta} B</div>
                   </div>
                   <div className="rounded border border-outline-variant bg-surface-container px-2 py-1.5">
                     <div className="text-[10px] text-ink-secondary">Assets</div>
-                    <div className="font-mono-code tabular-nums text-ink-primary">{diffReport.sizeDeltaSummary.assetsByteDelta} B</div>
+                    <div className="font-mono-code tabular-nums text-ink-primary">{effectiveDiffReport.sizeDeltaSummary.assetsByteDelta} B</div>
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-ink-secondary">
                   <span>
-                    DEX: +{diffReport.dexChanges.added.length} / -{diffReport.dexChanges.removed.length} / ~{diffReport.dexChanges.modified.length}
+                    DEX: +{effectiveDiffReport.dexChanges.added.length} / -{effectiveDiffReport.dexChanges.removed.length} / ~{effectiveDiffReport.dexChanges.modified.length}
                   </span>
                   <span>
-                    Native libs: +{diffReport.nativeLibChanges.added.length} / -{diffReport.nativeLibChanges.removed.length} / ~{diffReport.nativeLibChanges.modified.length}
+                    Native libs: +{effectiveDiffReport.nativeLibChanges.added.length} / -{effectiveDiffReport.nativeLibChanges.removed.length} / ~{effectiveDiffReport.nativeLibChanges.modified.length}
                   </span>
                   <span>
-                    Manifest/Res changed: {diffReport.manifestOrResourceChanged ? 'YES' : 'NO'}
+                    Manifest/Res changed: {effectiveDiffReport.manifestOrResourceChanged ? 'YES' : 'NO'}
                   </span>
                   <span>
-                    Signer changed: {diffReport.signerCertChanged === null ? 'UNKNOWN' : diffReport.signerCertChanged ? 'YES' : 'NO'}
+                    Signer changed: {effectiveDiffReport.signerCertChanged === null ? 'UNKNOWN' : effectiveDiffReport.signerCertChanged ? 'YES' : 'NO'}
                   </span>
                   <span>
-                    Split pkg consistent: {diffReport.splitSetDiff.packageConsistent ? 'YES' : 'NO'}
+                    Split pkg consistent: {effectiveDiffReport.splitSetDiff.packageConsistent ? 'YES' : 'NO'}
                   </span>
                 </div>
-                {diffReport.rebuiltRiskFlags.length > 0 && (
+                {effectiveDiffReport.rebuiltRiskFlags.length > 0 && (
                   <p className="text-amber-700 dark:text-amber-300">
-                    Risk flags: {diffReport.rebuiltRiskFlags.join(', ')}
+                    Risk flags: {effectiveDiffReport.rebuiltRiskFlags.join(', ')}
                   </p>
                 )}
               </div>
