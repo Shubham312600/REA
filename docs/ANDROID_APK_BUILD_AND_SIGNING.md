@@ -5,7 +5,7 @@
 REA is currently a React 19 + TypeScript + Vite application. This branch adds a Capacitor 9.1.1 Android shell around the existing built web application.
 
 - Android application ID: `com.aistudio.apkinspector.vkmqtr`
-- Web application version: `2.1.2`
+- Web application version: `2.1.3`
 - Android version code: `94`
 - Minimum Android version from the Capacitor 9 platform line: Android 8 / API 26
 - Build output: APK (not an Android App Bundle)
@@ -118,13 +118,13 @@ Download the signed release artifact from the successful workflow run. Verify th
 
 ## Release versioning
 
-The Android package dynamically reads `versionName` from `package.json` and `versionCode` from `src/core/security.ts` (currently `2.1.2` / `versionCode 229`). Every subsequent distributed Android update must increase `versionCode`. Keep the application ID unchanged.
+The Android package dynamically reads `versionName` from `package.json` and `versionCode` from `src/core/security.ts` (currently `2.1.3` / `versionCode 230`). Every subsequent distributed Android update must increase `versionCode`. Keep the application ID unchanged.
 
 ## Publish to GitHub Releases safely
 
 The `publish-release` job in `.github/workflows/android-apk.yml` publishes `app-release.apk`, `app-release.apk.sha256`, and `release-manifest.json` to **GitHub Releases** when:
 - A commit with an unpublished `package.json` version is pushed to `main` (owner-confirmed auto-release; existing release tags are skipped without overwriting),
-- A stable version tag matching `package.json` is pushed (for example `git tag v2.1.2 && git push origin v2.1.2`), or
+- A stable version tag matching `package.json` is pushed (for example `git tag v2.1.3 && git push origin v2.1.3`), or
 - **Public Android Release** is manually dispatched with `release_tag` set to `v<package.json version>` and `confirm_public_release` checked.
 
 Existing releases are never overwritten; bump `package.json` and `versionCode` to publish a new APK release.

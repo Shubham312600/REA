@@ -1,3 +1,16 @@
+# REA v2.1.3 (`versionCode: 230`, tag `v2.1.3`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Fix — Mid-Response Crash Recovery & Chunked Response Continuation:**
+  - Persists sanitized partial steps immediately after each completed tool round so mid-reply WebView crashes or reloads retain completed work.
+  - Added `normalizeRestoredAiMessages` to automatically recover stuck `running` tool calls and orphaned mid-reply messages with a **Continue** button on reload.
+  - Split oversized AI responses into smaller parts (`RESPONSE_LIMIT`) and disabled heavy word-by-word animation on long replies (`> 2,500` chars) to prevent mobile WebView crashes.
+  - Exposed **Continue response** / **Retry from checkpoint** for long, incomplete (`status: incomplete`), stopped (`INTERRUPTED`), and round-0 errored responses, appending continuation text cleanly without losing prior output.
+- **Feature — Auto-Continue Long Responses Setting:**
+  - Added a separate **Auto-Continue Long Responses** toggle (`aiAutoContinueResponses`, default `false`) right below **Auto-Continue Checkpoints** in Settings under **AI Agent**, sharing the configured batch cap, max continue time, and interval controls.
+  - Bumped version from `2.1.2` (`versionCode: 229`) to **`2.1.3` (`versionCode: 230`)** across all version-parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.3`) via the GitHub panel to trigger the **Public Android Release** workflow.
+
 # REA v2.1.2 (`versionCode: 229`, tag `v2.1.2`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
