@@ -1,3 +1,12 @@
+# REA v2.1.6 (`versionCode: 233`, tag `v2.1.6`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Fix — Clear `PACKAGE_APK` Diagnostics & Missing Staging Directory Guard:**
+  - Added an explicit `existsSync(stagingDir)` check before `apktool b` in `REBUILD_RESOURCES` and `PACKAGE_APK` (`server/rebuild/stageExecutor.ts`), returning a clear `400 STAGING_DIR_MISSING` error telling the AI to run `DECODE_AND_STAGE` first when the staging folder does not exist.
+  - Updated the `catch` block in `server/rebuild/stageExecutor.ts` to include the redacted tail of `stderr` / `stdout` (last 450 chars) so real `apktool` / `aapt2` / `smali` / `apksigner` errors surface clearly instead of generic `"Command failed: ..."`.
+  - Bumped version from `2.1.5` (`versionCode: 232`) to **`2.1.6` (`versionCode: 233`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.6`) via the GitHub panel to trigger the **Public Android Release** workflow.
+
 # REA v2.1.5 (`versionCode: 232`, tag `v2.1.5`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*

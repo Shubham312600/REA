@@ -518,6 +518,14 @@ export function createHostStageExecutor(
           if (!stagingDir || !outApk) {
             return { ok: false, code: 'INVALID_STAGE_PATH', status: 400, message: 'Contained stagingDirRelativePath and outputApkRelativePath are required.' };
           }
+          if (usingDefaultExec && !existsSync(stagingDir)) {
+            return {
+              ok: false,
+              code: 'STAGING_DIR_MISSING',
+              status: 400,
+              message: 'Staging directory does not exist in worker workspace. Run DECODE_AND_STAGE first.',
+            };
+          }
           const res = await runExec(
             apktool.binary,
             ['b', '-q', stagingDir, '-o', outApk],
@@ -776,12 +784,18 @@ export function createHostStageExecutor(
           };
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const e = err as { message?: unknown; stderr?: unknown; stdout?: unknown };
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const rawStderr = typeof e?.stderr === 'string' ? e.stderr.trim() : '';
+      const rawStdout = typeof e?.stdout === 'string' ? e.stdout.trim() : '';
+      const tailSource = rawStderr || rawStdout;
+      const tail = tailSource ? tailSource.slice(-450) : '';
+      const combined = tail ? `${rawMsg.slice(0, 140)} | ${tail}` : rawMsg;
       return {
         ok: false,
         code: 'STAGE_EXECUTION_FAILED',
         status: 500,
-        message: redactOutput(msg || `Host stage ${params.stage} failed.`),
+        message: redactOutput(combined || `Host stage ${params.stage} failed.`),
       };
     }
   };
