@@ -1,3 +1,14 @@
+# REA v2.0.118 (`versionCode: 220`, tag `v2.0.118`)
+
+- **Promotion Decision:** `NO-GO` *(Batch 7 CI Kotlin compilation and debug APK build passed on `v2.0.117`; overall posture stays `NO-GO` until optional Batch 8 Docker host worker deployment is verified on a live Linux/Docker host and Batch 9 physical Android 12–16 device acceptance tests pass).*
+- **Feature — Batch 8 Docker Host Rebuild Worker Hardening (`server/rebuild/`):**
+  - Fixed `server/rebuild/Dockerfile` to install pinned `tsx@4.23.16` and run `CMD ["tsx", "server/rebuild/hostServer.ts"]` instead of `node --experimental-strip-types` (which fails on extensionless TypeScript imports in Node 22).
+  - Provisioned a `0700` writable `REA_REBUILD_WORKSPACE_ROOT=/home/rea/workspace` owned by the rootless `rea` user and added a Docker `HEALTHCHECK` against `/health`.
+  - Added hardened `server/rebuild/docker-compose.yml` (`127.0.0.1:4100:4100`, `read_only: true`, `no-new-privileges:true`, `cap_drop: [ALL]`, resource limits, writable volume + `tmpfs`, runtime-required `REA_REBUILD_BEARER_TOKEN`) and step-by-step Batch 8 deploy/smoke-test instructions in `server/rebuild/README.md`.
+  - Updated direct-execution comment in `server/rebuild/hostServer.ts` and added `src/engines/hostRebuildBatch8Docker.test.ts` (including a real spawned `tsx` `/health` + unauthenticated `401` smoke test).
+  - Bumped app version from `2.0.117` (`versionCode: 219`) to **`2.0.118` (`versionCode: 220`)** across all parity files and synced `package-lock.json` (`2.0.118`).
+- **Git Note:** No `.git` directory exists inside the build container; commit and tag `v2.0.118` from your workstation or GitHub integration.
+
 # REA v2.0.117 (`versionCode: 219`, tag `v2.0.117`)
 
 - **Promotion Decision:** `NO-GO` *(remains NO-GO until remote CI Gradle/Kotlin compilation verifies `apksig:8.7.3` + `com.android.tools.smali:3.0.10`, optional Docker host worker deployment, external security/dependency audits, and physical Android 12–16 device acceptance tests pass).*

@@ -138,7 +138,8 @@ describe('Batch 4 — Web Worker extraction, Dockerfile & docs sync', () => {
     assert.match(dockerfile, /\/usr\/local\/bin\/baksmali/);
     assert.match(dockerfile, /\/usr\/local\/bin\/smali/);
     assert.match(dockerfile, /USER rea/);
-    assert.match(dockerfile, /--experimental-strip-types/);
+    assert.match(dockerfile, /TSX_VERSION=4\.23\.16/);
+    assert.match(dockerfile, /CMD \["tsx", "server\/rebuild\/hostServer\.ts"\]/);
     assert.equal(/REA_REBUILD_BEARER_TOKEN=/.test(dockerfile), false);
   });
 

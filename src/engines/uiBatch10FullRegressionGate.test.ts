@@ -106,13 +106,13 @@ describe('UI Batch 10 — Full Cross-Screen Polish & Regression Gate', () => {
     }
   });
 
-  it('keeps version parity aligned on v2.0.117 / versionCode 219 across core files', () => {
+  it('keeps version parity aligned on v2.0.118 / versionCode 220 across core files', () => {
     const pkg = JSON.parse(read('package.json')) as { version: string };
-    assert.equal(pkg.version, '2.0.117');
-    assert.match(read('src/core/security.ts'), /versionName:\s*'2\.0\.117'/);
-    assert.match(read('src/core/security.ts'), /versionCode:\s*219/);
-    assert.match(read('src/engines/testingLabEngine.ts'), /TESTING_LAB_VERSION\s*=\s*'2\.0\.117'/);
-    assert.match(read('RELEASE_NOTES.md'), /^# REA v2\.0\.117/);
+    assert.equal(pkg.version, '2.0.118');
+    assert.match(read('src/core/security.ts'), /versionName:\s*'2\.0\.118'/);
+    assert.match(read('src/core/security.ts'), /versionCode:\s*220/);
+    assert.match(read('src/engines/testingLabEngine.ts'), /TESTING_LAB_VERSION\s*=\s*'2\.0\.118'/);
+    assert.match(read('RELEASE_NOTES.md'), /^# REA v2\.0\.118/);
     assert.match(read('RELEASE_NOTES.md'), /NO-GO/);
   });
 });

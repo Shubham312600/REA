@@ -14,7 +14,8 @@
   - `POST /v1/rebuild/jobs`, `GET /v1/rebuild/jobs/:id`, `POST /v1/rebuild/jobs/:id/cancel`
   - `POST /v1/rebuild/uploads`, `PUT /v1/rebuild/uploads/:id/chunks/:idx`, `POST /v1/rebuild/uploads/:id/finalize`
   - `GET /v1/rebuild/artifacts/:id`, `GET /v1/rebuild/artifacts/:id/download` (`Range` supported), `DELETE /v1/rebuild/artifacts/:id`
-- `Dockerfile` — Rootless container recipe pinning OpenJDK 17, Android Build Tools 35.0.0, Apktool 2.10.0, and Smali 2.5.2.
+- `Dockerfile` — Rootless container recipe pinning OpenJDK 17, Node 22, `tsx@4.23.16`, Android Build Tools 35.0.0, Apktool 2.10.0, and Smali 2.5.2, with writable `/home/rea/workspace` and `/health` `HEALTHCHECK`.
+- `docker-compose.yml` — Hardened rootless Compose recipe (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, loopback-bound `127.0.0.1:4100`, resource caps, and runtime-only secrets).
 
 ## Security Guarantees Enforced Here
 - Explicit allowlisted operations and stages; zero shell invocation (`execFile` with `shell: false`).
@@ -24,3 +25,21 @@
 - `APPLY_EDITS` validates per-file SHA-256, rejects stale `META-INF/*.{SF,RSA,DSA,EC,MF}` and key/cert extensions, blocks symlink escapes via `realpathSync`, and writes atomically.
 - Per-job and per-artifact owner isolation (`403 FORBIDDEN`), constant-time Bearer auth (`401`), TTL expiry (`410`), and strict CORS origin allowlist (never wildcard `*`).
 - Fails closed with `503 TOOLCHAIN_NOT_DEPLOYED` when required Android build tools are absent.
+
+## Batch 8 — Deploy & Verify on Linux / Docker
+1. **Start the worker** from the repository root with a freshly generated runtime token (never commit secrets):
+   ```bash
+   export REA_REBUILD_BEARER_TOKEN="$(openssl rand -hex 32)"
+   export REA_REBUILD_ALLOWED_ORIGIN="https://your-rea-origin.example"
+   docker compose -f server/rebuild/docker-compose.yml up -d --build
+   ```
+2. **Verify `/health` reports `deployed: true`** (confirms `java`, `aapt2`, `zipalign`, and `apksigner` are detected inside the container):
+   ```bash
+   curl -fsS http://127.0.0.1:4100/health | jq .
+   ```
+3. **Terminate TLS** in front of `127.0.0.1:4100` (Caddy, Nginx, or cloud ingress) before connecting from a remote browser/mobile device. *(Loopback HTTP `http://127.0.0.1:4100` is allowed only on the same machine.)*
+4. **Connect in REA Build Studio:** Open **Build Studio → Host Worker Session**, paste your HTTPS endpoint URL and ephemeral Bearer token (held in memory only), and click **Probe Toolchain** to record `OBSERVED_HOST` evidence.
+5. **Confirm auth fails closed** (expected HTTP `401`):
+   ```bash
+   curl -i -X POST http://127.0.0.1:4100/v1/rebuild/stage -H 'Content-Type: application/json' -d '{}'
+   ```

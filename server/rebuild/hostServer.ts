@@ -677,7 +677,7 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
 
 export type { RebuildJobState, RebuildOperation };
 
-// Allow direct execution: `node --experimental-strip-types server/rebuild/hostServer.ts` or compiled JS.
+// Allow direct execution: `npx tsx server/rebuild/hostServer.ts` or compiled JS.
 const isDirectMain =
   typeof process !== 'undefined' &&
   Array.isArray(process.argv) &&

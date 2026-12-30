@@ -1,0 +1,44 @@
+# Hardened rootless Docker Compose recipe for REA Batch 8 Optional Host Rebuild Worker.
+# Run from the repository root:
+#   REA_REBUILD_BEARER_TOKEN="$(openssl rand -hex 32)" \
+#   REA_REBUILD_ALLOWED_ORIGIN="https://your-rea-origin.example" \
+#   docker compose -f server/rebuild/docker-compose.yml up -d --build
+#
+# Never commit real tokens, keystores, or signing passwords into this file or .env files.
+
+services:
+  rea-rebuild-worker:
+    build:
+      context: ../..
+      dockerfile: server/rebuild/Dockerfile
+    image: rea-host-rebuild-worker:local
+    restart: unless-stopped
+    ports:
+      # Bind to loopback by default; terminate TLS via Caddy, Nginx, or a cloud ingress proxy.
+      - "127.0.0.1:4100:4100"
+    environment:
+      REA_REBUILD_HOST: "0.0.0.0"
+      REA_REBUILD_PORT: "4100"
+      REA_REBUILD_WORKSPACE_ROOT: "/home/rea/workspace"
+      REA_REBUILD_BEARER_TOKEN: "${REA_REBUILD_BEARER_TOKEN:?Set REA_REBUILD_BEARER_TOKEN at runtime}"
+      REA_REBUILD_ALLOWED_ORIGIN: "${REA_REBUILD_ALLOWED_ORIGIN:-}"
+      # Optional server-side signing profiles (env var names only; zero inline passwords):
+      # REA_SIGNING_PROFILES_JSON: "${REA_SIGNING_PROFILES_JSON:-[]}"
+      # REA_RELEASE_KS_PASS: "${REA_RELEASE_KS_PASS:-}"
+    volumes:
+      - rea_rebuild_workspace:/home/rea/workspace
+      # Optional read-only keystore mount (keep keystores outside the image and git):
+      # - /path/to/host/keystore.jks:/run/secrets/rea-signing.jks:ro
+    tmpfs:
+      - /tmp:size=512m,mode=1777,noexec,nosuid,nodev
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 2.0
+
+volumes:
+  rea_rebuild_workspace:
