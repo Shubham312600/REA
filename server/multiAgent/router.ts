@@ -3314,84 +3314,107 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     });
   });
 
-  // POST /workforce/build/events — ingest redacted APK build events into War Room alerts & investigator
-  router.post('/workforce/build/events', (req, res) => {
-    const caller = requireCaller(req, res);
-    if (!caller) return;
-    if (!verifyMutationCsrf(req, res, caller)) return;
-    const body = (req.body ?? {}) as {
-      projectId?: unknown;
-      job?: unknown;
-      rawFailureLog?: unknown;
-    };
-    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
-    if (!projectId || projectId.length > 128) {
-      res.status(400).json({
-        ok: false,
-        code: 'INVALID_PROJECT_ID',
-        message: 'A valid projectId string (1-128 chars) is required.',
-      });
-      return;
-    }
-    if (!body.job || typeof body.job !== 'object' || Array.isArray(body.job)) {
-      res.status(400).json({
-        ok: false,
-        code: 'INVALID_BUILD_JOB',
-        message: 'job object is required.',
-      });
-      return;
-    }
-    const forbidden = findForbiddenSecretKeys(body.job);
-    if (forbidden.length > 0) {
-      res.status(400).json({
-        ok: false,
-        code: 'FORBIDDEN_SECRET_FIELD',
-        message: `Refusing build event containing forbidden secret key(s): ${forbidden.join(', ')}`,
-      });
-      return;
-    }
-    const candidateJob = body.job as Partial<BuildJobRecord>;
-    if (
-      typeof candidateJob.jobId !== 'string' ||
-      !candidateJob.jobId.trim() ||
-      !Array.isArray(candidateJob.stages)
-    ) {
-      res.status(400).json({
-        ok: false,
-        code: 'INVALID_BUILD_JOB',
-        message: 'job.jobId and job.stages[] are required.',
-      });
-      return;
-    }
-    const safeJob: BuildJobRecord = {
-      ...(candidateJob as BuildJobRecord),
-      projectId,
-    };
-    const result = ingestBuildEventIntoWarRoom(
-      {
-        ownerId: caller.ownerId,
+  // POST /workforce/build/events — ingest redacted APK build events into War Room alerts, blackboard, event bus & investigator
+  router.post('/workforce/build/events', async (req, res) => {
+    try {
+      const caller = requireCaller(req, res);
+      if (!caller) return;
+      if (!verifyMutationCsrf(req, res, caller)) return;
+      const body = (req.body ?? {}) as {
+        projectId?: unknown;
+        job?: unknown;
+        rawFailureLog?: unknown;
+      };
+      const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+      if (!projectId || projectId.length > 128) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_PROJECT_ID',
+          message: 'A valid projectId string (1-128 chars) is required.',
+        });
+        return;
+      }
+      if (!body.job || typeof body.job !== 'object' || Array.isArray(body.job)) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_BUILD_JOB',
+          message: 'job object is required.',
+        });
+        return;
+      }
+      const forbidden = findForbiddenSecretKeys(body.job);
+      if (forbidden.length > 0) {
+        res.status(400).json({
+          ok: false,
+          code: 'FORBIDDEN_SECRET_FIELD',
+          message: `Refusing build event containing forbidden secret key(s): ${forbidden.join(', ')}`,
+        });
+        return;
+      }
+      const candidateJob = body.job as Partial<BuildJobRecord>;
+      if (
+        typeof candidateJob.jobId !== 'string' ||
+        !candidateJob.jobId.trim() ||
+        !Array.isArray(candidateJob.stages)
+      ) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_BUILD_JOB',
+          message: 'job.jobId and job.stages[] are required.',
+        });
+        return;
+      }
+      const safeJob: BuildJobRecord = {
+        ...(candidateJob as BuildJobRecord),
         projectId,
+      };
+      const result = ingestBuildEventIntoWarRoom(
+        {
+          ownerId: caller.ownerId,
+          projectId,
+          job: safeJob,
+          rawFailureLog: typeof body.rawFailureLog === 'string' ? body.rawFailureLog : null,
+        },
+        {
+          alerts: orchestrator.alerts,
+          buildInvestigator: orchestrator.buildInvestigator,
+          blackboard: orchestrator.blackboard,
+          outbox: orchestrator.outbox,
+        },
+      );
+      if (result.outboxEventId && !result.outboxDeduplicated) {
+        await orchestrator.outbox.publishPending({
+          ownerId: caller.ownerId,
+          batchSize: 50,
+          handler: (ev) => {
+            orchestrator.liveStream.broadcast(ev);
+          },
+        });
+      }
+      const openBuildAlerts = orchestrator.alerts
+        .listAlerts({ ownerId: caller.ownerId, projectId, status: 'open' })
+        .filter((a) => a.sourceType === 'apk_build_job').length;
+      const readModel = buildWarRoomBuildReadModelSummary({
         job: safeJob,
-        rawFailureLog: typeof body.rawFailureLog === 'string' ? body.rawFailureLog : null,
-      },
-      {
-        alerts: orchestrator.alerts,
-        buildInvestigator: orchestrator.buildInvestigator,
-      },
-    );
-    const openBuildAlerts = orchestrator.alerts
-      .listAlerts({ ownerId: caller.ownerId, projectId, status: 'open' })
-      .filter((a) => a.sourceType === 'apk_build_job').length;
-    const readModel = buildWarRoomBuildReadModelSummary({
-      job: safeJob,
-      openBuildAlerts,
-      externalCiVerified: false,
-      hardwareMatrixVerified: false,
-    });
-    res.json({ ok: true, result, readModel });
+        openBuildAlerts,
+        externalCiVerified: false,
+        hardwareMatrixVerified: false,
+      });
+      res.json({ ok: true, result, readModel });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'BUILD_EVENT_INGEST_FAILED',
+        message: String(
+          redactForPersistence(
+            err instanceof Error ? err.message : 'Failed to ingest build event.',
+          ),
+        ),
+      });
+    }
   });
 
-  // GET /workforce/build/summary — owner/project-scoped APK build War Room alert summary
+  // GET /workforce/build/summary — owner/project-scoped APK build War Room alert & blackboard summary
   router.get('/workforce/build/summary', (req, res) => {
     const caller = requireCaller(req, res);
     if (!caller) return;
@@ -3399,10 +3422,16 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const openAlerts = orchestrator.alerts
       .listAlerts({ ownerId: caller.ownerId, projectId, status: 'open' })
       .filter((a) => a.sourceType === 'apk_build_job');
+    const blackboardBuildFacts = projectId
+      ? orchestrator.blackboard
+          .listEntries({ ownerId: caller.ownerId, projectId })
+          .filter((e) => e.key.startsWith('apk_build:')).length
+      : 0;
     res.json({
       ok: true,
       projectId: projectId ?? null,
       openBuildAlerts: openAlerts.length,
+      blackboardBuildFacts,
       preservesCoreAgentTopology: true,
       coreAgentCount: CORE_AGENT_IDS.length,
       releaseDecision: 'NO-GO',

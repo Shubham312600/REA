@@ -1,5 +1,6 @@
 import { unzipSync } from 'fflate';
-import type { ApkContainerType, DecodedManifestOverview } from '../core/models';
+import type { ApkContainerType, DecodedManifestOverview, ExtractionInventorySummary } from '../core/models';
+import { classifyApkEntry } from '../features/build/apkInventory';
 import { parseStructuredManifest } from './binaryXmlDecoder';
 
 export interface ExtractionWorkerRequest {
@@ -12,6 +13,7 @@ export interface ExtractionWorkerRequest {
 export interface ExtractionWorkerDecodedPayload {
   entries: Record<string, Uint8Array>;
   manifestOverview: DecodedManifestOverview | null;
+  inventorySummary?: ExtractionInventorySummary;
 }
 
 export interface ExtractionWorkerResponse {
@@ -73,11 +75,31 @@ export function extractAndDecodeArchive(
   const manifestData = rawEntries['AndroidManifest.xml'];
   const manifestOverview = manifestData ? parseStructuredManifest(manifestData) : null;
 
+  let dexCount = 0;
+  let storedCount = 0;
+  let signatureMetaCount = 0;
+  const abiSet = new Set<string>();
+  const entryKeys = Object.keys(rawEntries);
+  for (const key of entryKeys) {
+    const cls = classifyApkEntry(key);
+    if (cls.category === 'DEX') dexCount += 1;
+    if (cls.category === 'RESOURCES_ARSC' || cls.category === 'NATIVE_LIB') storedCount += 1;
+    if (cls.isSignatureMeta) signatureMetaCount += 1;
+    if (cls.abi) abiSet.add(cls.abi);
+  }
+
   return {
     ok: true,
     payload: {
       entries: rawEntries,
       manifestOverview,
+      inventorySummary: {
+        entryCount: entryKeys.length,
+        dexCount,
+        nativeAbis: [...abiSet].sort(),
+        storedCount,
+        signatureMetaCount,
+      },
     },
   };
 }

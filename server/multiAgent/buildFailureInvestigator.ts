@@ -37,6 +37,20 @@ export interface RegressionMemoryEntry {
   verifiedAt: string;
 }
 
+export interface MinimalPatchProposal {
+  proposalId: string;
+  targetPath: string | null;
+  failureClass: BuildFailureClass;
+  summary: string;
+  rationale: string;
+  minimalChangeSteps: string[];
+  verificationCommand: string;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+  requiresReview: true;
+  autoApplyAllowed: false;
+  verified: false;
+}
+
 export interface BuildInvestigationReport {
   investigationId: string;
   ownerId: string;
@@ -47,6 +61,7 @@ export interface BuildInvestigationReport {
   fingerprint: string;
   linkedSymbolsOrPaths: string[];
   hypotheses: BuildFailureHypothesis[];
+  proposedPatches: MinimalPatchProposal[];
   matchingPriorHypotheses: Array<{
     signatureId: string;
     remedySummary: string;
@@ -174,16 +189,179 @@ export class BuildFailureInvestigator {
       note: 'Prior remedy is a hypothesis only — must be revalidated against the current revision and environment.',
     }));
 
+    const safeCommand = String(redactForPersistence(input.command.trim())).slice(0, 300);
+    const patchStepsByClass: Record<BuildFailureClass, { summary: string; steps: string[] }> = {
+      aapt2_link: {
+        summary: 'Fix AAPT2 resource linking error with minimal XML/ARSC correction',
+        steps: [
+          'Open the earliest failing resource XML or values file.',
+          'Resolve malformed attribute types, duplicate keys, or invalid chunk references only.',
+          'Re-run resource linking without modifying unrelated resources.',
+        ],
+      },
+      smali_syntax: {
+        summary: 'Correct failing Smali opcode/register syntax in place',
+        steps: [
+          'Inspect the exact failing line and surrounding .locals/.registers declaration.',
+          'Adjust only the invalid register index, type descriptor, or directive syntax.',
+          'Re-assemble the single modified .smali file and verify DEX headers.',
+        ],
+      },
+      dex_verification: {
+        summary: 'Re-assemble affected DEX shard and refresh header checksums',
+        steps: [
+          'Identify the failing classesN.dex shard and confirm contiguous numbering.',
+          'Re-assemble from the clean snapshot overlay and repair Adler-32/SHA-1 header fields.',
+          'Re-run independent DEX verification before packaging.',
+        ],
+      },
+      d8_desugar: {
+        summary: 'Align D8/R8 desugaring or minSdk compatibility settings',
+        steps: [
+          'Confirm whether the failing bytecode uses invoke-custom or default interface methods.',
+          'Supply the missing classpath library or enable desugaring/raise minSdkVersion for the build target.',
+          'Re-run D8/R8 conversion and verify output DEX version compatibility.',
+        ],
+      },
+      zipalign: {
+        summary: 'Restore uncompressed storage and page alignment for native/ARSC entries',
+        steps: [
+          'Ensure resources.arsc and lib/*/*.so entries are stored uncompressed (method 0).',
+          'Re-run zipalign with 4-byte default and 16 KiB native library page alignment.',
+          'Re-verify alignment before signing.',
+        ],
+      },
+      manifest_invalid: {
+        summary: 'Repair binary AndroidManifest.xml structure and namespace balance',
+        steps: [
+          'Locate unbalanced start/end elements or missing android: namespace declarations.',
+          'Apply the smallest manifest edit preserving package name, versionCode, and exported flags.',
+          'Validate binary XML balance and re-link against resources.arsc.',
+        ],
+      },
+      missing_resource: {
+        summary: 'Restore missing resource entry or remove dangling reference',
+        steps: [
+          'Confirm the missing @string/@drawable/@layout identifier from the causal line.',
+          'Either re-add the resource definition in the overlay or remove the dangling reference.',
+          'Re-run resource linking and verify resource table IDs.',
+        ],
+      },
+      oom_dex: {
+        summary: 'Reduce single-DEX pressure via multidex split or higher host worker memory',
+        steps: [
+          'Confirm method/field count or heap exhaustion from the compiler trace.',
+          'Route the affected DEX assembly to multidex sharding or a higher-memory host worker.',
+          'Keep original APK files untouched and re-run from the snapshot.',
+        ],
+      },
+      signing: {
+        summary: 'Verify external signing configuration without storing credentials in repo',
+        steps: [
+          'Confirm debug vs release signing profile and key custody outside the repository.',
+          'Check certificate digest mismatch and expected signature schemes (v2/v3).',
+          'Re-run apksigner verification externally before marking candidate installable.',
+        ],
+      },
+      dependency: {
+        summary: 'Resolve missing module or Maven/npm dependency version mismatch',
+        steps: [
+          'Confirm the exact missing artifact name and lockfile/Gradle version entry.',
+          'Pin the compatible version without performing unrelated upgrades.',
+          'Re-run dependency resolution and the original failing command.',
+        ],
+      },
+      environment: {
+        summary: 'Restore missing toolchain binary or environment variable',
+        steps: [
+          'Verify JAVA_HOME / ANDROID_HOME / binary PATH availability on the build host.',
+          'Do not execute host binaries inside Android app sandboxes; route to a verified worker.',
+          'Re-run the toolchain probe before retrying the stage.',
+        ],
+      },
+      configuration: {
+        summary: 'Fix invalid build/compiler configuration entry',
+        steps: [
+          'Inspect the failing config line flagged in the causal error.',
+          'Correct the minimal invalid key or schema mismatch.',
+          'Re-validate config parsing and rerun the build command.',
+        ],
+      },
+      network: {
+        summary: 'Retry transient network failure with bounded backoff',
+        steps: [
+          'Confirm remote endpoint reachability and timeout settings.',
+          'Retry once upstream availability is restored without weakening TLS verification.',
+          'Re-run the original failing command.',
+        ],
+      },
+      test: {
+        summary: 'Fix failing assertion root cause without weakening test coverage',
+        steps: [
+          'Inspect the expected vs actual values at the failing assertion line.',
+          'Update either the defective implementation or stale fixture expectation with justification.',
+          'Re-run the focused test suite and full regression gate.',
+        ],
+      },
+      infrastructure: {
+        summary: 'Mitigate host memory/disk exhaustion before retrying job',
+        steps: [
+          'Check free disk space, memory headroom, and stale snapshot staging directories.',
+          'Clean only verified temporary staging files (never original APKs).',
+          'Reschedule the stage from the last verified checkpoint.',
+        ],
+      },
+      source: {
+        summary: 'Apply minimal source fix at the earliest causal compiler error',
+        steps: [
+          'Inspect the referenced file and symbol at the earliest causal line.',
+          'Fix the type/syntax/reference mismatch without altering unrelated code.',
+          'Re-run the exact failing command to verify resolution.',
+        ],
+      },
+      unknown: {
+        summary: 'Capture bounded verbose stderr before applying code edits',
+        steps: [
+          'Reproduce with verbose logging and redaction enabled.',
+          'Narrow down the earliest causal line before drafting a patch.',
+          'Attach the captured evidence to the investigation report.',
+        ],
+      },
+    };
+
+    const template = patchStepsByClass[failureClass];
+    const targetCandidates = linkedSymbolsOrPaths.length > 0 ? linkedSymbolsOrPaths.slice(0, 3) : [null];
+    const proposedPatches: MinimalPatchProposal[] = targetCandidates.map((targetPath) => ({
+      proposalId: this.nextId('patch'),
+      targetPath,
+      failureClass,
+      summary: String(redactForPersistence(template.summary)).slice(0, 240),
+      rationale: String(
+        redactForPersistence(
+          earliestCausalError
+            ? `Grounded in earliest causal line: ${earliestCausalError}`
+            : 'No deterministic causal line matched; diagnostic capture recommended before editing.',
+        ),
+      ).slice(0, 400),
+      minimalChangeSteps: template.steps.map((s) => String(redactForPersistence(s)).slice(0, 240)),
+      verificationCommand: safeCommand,
+      confidence: failureClass === 'unknown' ? 'LOW' : earliestCausalError ? 'HIGH' : 'MEDIUM',
+      requiresReview: true,
+      autoApplyAllowed: false,
+      verified: false,
+    }));
+
     return {
       investigationId: this.nextId('binv'),
       ownerId: input.ownerId,
-      command: String(redactForPersistence(input.command.trim())).slice(0, 300),
+      command: safeCommand,
       environment: (input.environment?.trim() || 'unspecified').slice(0, 120),
       failureClass,
       earliestCausalError,
       fingerprint,
       linkedSymbolsOrPaths,
       hypotheses,
+      proposedPatches,
       matchingPriorHypotheses,
       verified: false,
       createdAt: input.nowIso ?? new Date().toISOString(),

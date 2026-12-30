@@ -14,18 +14,34 @@ export const INTELLIGENCE_NODE_KINDS = [
   'module_dex',
   'class',
   'method',
+  'field',
   'resource_layout',
+  'resource_id',
+  'asset',
+  'native_lib',
   'manifest_component',
   'permission',
   'intent_deeplink',
   'api_reference',
   'dependency',
+  'build_artifact',
   'finding',
 ] as const;
 
 export type IntelligenceNodeKind = (typeof INTELLIGENCE_NODE_KINDS)[number];
 
-export type IntelligenceEdgeProvenance = 'EXTRACTED' | 'INFERRED';
+export type IntelligenceEdgeProvenance =
+  | 'EXTRACTED'
+  | 'INFERRED'
+  | 'DYNAMIC'
+  | 'AI_HYPOTHESIZED';
+
+const PROVENANCE_RANK: Record<IntelligenceEdgeProvenance, number> = {
+  AI_HYPOTHESIZED: 1,
+  INFERRED: 2,
+  DYNAMIC: 3,
+  EXTRACTED: 4,
+};
 
 export interface IntelligenceNode {
   id: string;
@@ -51,6 +67,8 @@ export interface ProjectIntelligenceGraph {
   edges: IntelligenceEdge[];
   extractedEdgeCount: number;
   inferredEdgeCount: number;
+  dynamicEdgeCount?: number;
+  aiHypothesizedEdgeCount?: number;
   updatedAtIso: string;
 }
 
@@ -60,8 +78,13 @@ export interface IntelligenceGraphBuildInput {
   dexModules?: readonly { name: string; sourceLocation: string }[];
   classes?: readonly { name: string; dexName?: string; sourceLocation: string }[];
   methods?: readonly { id: string; className: string; signature: string; sourceLocation: string }[];
+  fields?: readonly { id: string; className: string; name: string; descriptor?: string; sourceLocation: string }[];
   calls?: readonly { fromMethodId: string; toMethodId: string; provenance: IntelligenceEdgeProvenance; sourceLocation: string }[];
   resources?: readonly { path: string; kind?: string }[];
+  resourceIds?: readonly { idHex: string; name: string; type?: string; sourceLocation: string }[];
+  assets?: readonly { path: string; sizeBytes?: number }[];
+  nativeLibs?: readonly { path: string; abi?: string; sourceLocation: string }[];
+  buildArtifacts?: readonly { id: string; label: string; sha256?: string; sourceLocation: string }[];
   manifestComponents?: readonly { name: string; componentType: string; exported?: boolean; sourceLocation: string }[];
   permissions?: readonly { name: string; sourceLocation: string }[];
   intents?: readonly { value: string; componentName?: string; sourceLocation: string }[];
@@ -79,11 +102,22 @@ function normalizeId(kind: IntelligenceNodeKind, rawKey: string): string {
 function recomputeCounts(nodes: IntelligenceNode[], edges: IntelligenceEdge[]) {
   let extractedEdgeCount = 0;
   let inferredEdgeCount = 0;
+  let dynamicEdgeCount = 0;
+  let aiHypothesizedEdgeCount = 0;
   for (const edge of edges) {
     if (edge.provenance === 'EXTRACTED') extractedEdgeCount += 1;
+    else if (edge.provenance === 'DYNAMIC') dynamicEdgeCount += 1;
+    else if (edge.provenance === 'AI_HYPOTHESIZED') aiHypothesizedEdgeCount += 1;
     else inferredEdgeCount += 1;
   }
-  return { nodes, edges, extractedEdgeCount, inferredEdgeCount };
+  return {
+    nodes,
+    edges,
+    extractedEdgeCount,
+    inferredEdgeCount,
+    dynamicEdgeCount,
+    aiHypothesizedEdgeCount,
+  };
 }
 
 export function buildProjectIntelligenceGraph(
@@ -150,6 +184,25 @@ export function buildProjectIntelligenceGraph(
     });
   }
 
+  for (const field of input.fields ?? []) {
+    const id = normalizeId('field', field.id);
+    const clsId = normalizeId('class', field.className);
+    nodesToAdd.push({
+      id,
+      kind: 'field',
+      label: field.descriptor ? `${field.name}:${field.descriptor}` : field.name,
+      sourceLocation: field.sourceLocation,
+    });
+    edgesToAdd.push({
+      id: `edge:${clsId}->${id}:defines_field`,
+      from: clsId,
+      to: id,
+      relation: 'defines_field',
+      provenance: 'EXTRACTED',
+      sourceLocation: field.sourceLocation,
+    });
+  }
+
   for (const call of input.calls ?? []) {
     const fromId = normalizeId('method', call.fromMethodId);
     const toId = normalizeId('method', call.toMethodId);
@@ -179,6 +232,82 @@ export function buildProjectIntelligenceGraph(
       relation: 'packages_resource',
       provenance: 'EXTRACTED',
       sourceLocation: res.path,
+    });
+  }
+
+  for (const rid of input.resourceIds ?? []) {
+    const id = normalizeId('resource_id', rid.idHex);
+    nodesToAdd.push({
+      id,
+      kind: 'resource_id',
+      label: rid.name,
+      sourceLocation: rid.sourceLocation,
+      metadata: rid.type ? { resourceType: rid.type, idHex: rid.idHex } : { idHex: rid.idHex },
+    });
+    edgesToAdd.push({
+      id: `edge:${pkgNode.id}->${id}:declares_resource_id`,
+      from: pkgNode.id,
+      to: id,
+      relation: 'declares_resource_id',
+      provenance: 'EXTRACTED',
+      sourceLocation: rid.sourceLocation,
+    });
+  }
+
+  for (const asset of input.assets ?? []) {
+    const id = normalizeId('asset', asset.path);
+    nodesToAdd.push({
+      id,
+      kind: 'asset',
+      label: asset.path,
+      sourceLocation: asset.path,
+      metadata: typeof asset.sizeBytes === 'number' ? { sizeBytes: asset.sizeBytes } : undefined,
+    });
+    edgesToAdd.push({
+      id: `edge:${pkgNode.id}->${id}:packages_asset`,
+      from: pkgNode.id,
+      to: id,
+      relation: 'packages_asset',
+      provenance: 'EXTRACTED',
+      sourceLocation: asset.path,
+    });
+  }
+
+  for (const lib of input.nativeLibs ?? []) {
+    const id = normalizeId('native_lib', lib.path);
+    nodesToAdd.push({
+      id,
+      kind: 'native_lib',
+      label: lib.path,
+      sourceLocation: lib.sourceLocation,
+      metadata: lib.abi ? { abi: lib.abi } : undefined,
+    });
+    edgesToAdd.push({
+      id: `edge:${pkgNode.id}->${id}:loads_native_lib`,
+      from: pkgNode.id,
+      to: id,
+      relation: 'loads_native_lib',
+      provenance: 'EXTRACTED',
+      sourceLocation: lib.sourceLocation,
+    });
+  }
+
+  for (const art of input.buildArtifacts ?? []) {
+    const id = normalizeId('build_artifact', art.id);
+    nodesToAdd.push({
+      id,
+      kind: 'build_artifact',
+      label: art.label,
+      sourceLocation: art.sourceLocation,
+      metadata: art.sha256 ? { sha256: art.sha256 } : undefined,
+    });
+    edgesToAdd.push({
+      id: `edge:${pkgNode.id}->${id}:builds_artifact`,
+      from: pkgNode.id,
+      to: id,
+      relation: 'builds_artifact',
+      provenance: 'EXTRACTED',
+      sourceLocation: art.sourceLocation,
     });
   }
 
@@ -303,6 +432,11 @@ export function upsertIntelligenceNodesAndEdges(
   for (const e of graph.edges) edgeMap.set(e.id, e);
   for (const e of newEdges) {
     if (!e.sourceLocation.trim()) continue;
+    const prev = edgeMap.get(e.id);
+    // Never let lower-confidence inferred/AI edges overwrite confirmed extracted/dynamic edges.
+    if (prev && PROVENANCE_RANK[prev.provenance] > PROVENANCE_RANK[e.provenance]) {
+      continue;
+    }
     edgeMap.set(e.id, e);
   }
 
@@ -393,9 +527,12 @@ export function resolveNodeInspectorTarget(node: IntelligenceNode): {
   switch (node.kind) {
     case 'class':
     case 'method':
+    case 'field':
     case 'module_dex':
       return { screen: 'DECOMPILER', location: node.sourceLocation };
     case 'resource_layout':
+    case 'resource_id':
+    case 'asset':
       return { screen: 'EXPLORER', location: node.sourceLocation };
     case 'finding':
     case 'permission':
@@ -403,7 +540,9 @@ export function resolveNodeInspectorTarget(node: IntelligenceNode): {
     case 'intent_deeplink':
     case 'api_reference':
     case 'dependency':
+    case 'native_lib':
       return { screen: 'ADVANCED_TOOLS', location: node.sourceLocation };
+    case 'build_artifact':
     case 'apk_package':
     default:
       return { screen: 'PROJECT_DASHBOARD', location: node.sourceLocation };

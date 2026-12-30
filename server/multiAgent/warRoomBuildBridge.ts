@@ -31,6 +31,8 @@ import type {
   BuildFailureInvestigator,
   BuildInvestigationReport,
 } from './buildFailureInvestigator.ts';
+import type { BlackboardService } from './blackboardService.ts';
+import type { OutboxPublisher } from './outboxPublisher.ts';
 import { redactForPersistence } from './store/redact.ts';
 
 export interface WarRoomBuildEventInput {
@@ -48,6 +50,12 @@ export interface WarRoomBuildBridgeResult {
   alert: WarRoomAlertRecord | null;
   deduplicated: boolean;
   investigation: BuildInvestigationReport | null;
+  proposedPatchesCount?: number;
+  blackboardEntryId?: string | null;
+  blackboardDisputed?: boolean;
+  outboxEventId?: string | null;
+  outboxCursor?: string | null;
+  outboxDeduplicated?: boolean;
   recommendedCoreAgentId: AgentId;
   redacted: true;
   preservesCoreAgentTopology: true;
@@ -132,6 +140,8 @@ export function ingestBuildEventIntoWarRoom(
   deps: {
     alerts: AlertAggregator;
     buildInvestigator: BuildFailureInvestigator;
+    blackboard?: BlackboardService;
+    outbox?: OutboxPublisher;
   },
 ): WarRoomBuildBridgeResult {
   const forbidden = findForbiddenSecretKeys(input.job);
@@ -167,6 +177,97 @@ export function ingestBuildEventIntoWarRoom(
 
   const shouldAlert =
     input.job.status === 'failed' || hasFailedStage || verificationFailed || quarantineCount > 0;
+  const stageLabel = input.job.currentStage ?? 'PIPELINE';
+  const proposedPatchesCount = investigation?.proposedPatches.length ?? 0;
+
+  let blackboardEntryId: string | null = null;
+  let blackboardDisputed = false;
+  if (deps.blackboard) {
+    const isVerifiedSuccess =
+      !shouldAlert &&
+      input.job.status === 'succeeded' &&
+      Boolean(input.verificationReport?.allChecksPassed);
+    const posted = deps.blackboard.postEntry({
+      ownerId: input.ownerId,
+      projectId: input.projectId,
+      entryType: shouldAlert ? 'defect_hypothesis' : 'test_evidence',
+      key: `apk_build:${input.job.projectId}:${stageLabel}`,
+      value: {
+        jobId: input.job.jobId,
+        jobStatus: input.job.status,
+        stage: stageLabel,
+        mode: input.job.mode,
+        targetFormat: input.job.targetFormat,
+        failureClass: investigation?.failureClass ?? null,
+        investigationId: investigation?.investigationId ?? null,
+        proposedPatchesCount,
+        quarantinedArtifactCount: quarantineCount,
+        installableCandidate: Boolean(input.verificationReport?.installableCandidate),
+        recommendedCoreAgentId,
+        summary: String(
+          redactForPersistence(
+            investigation?.earliestCausalError ??
+              input.verificationReport?.summary ??
+              input.job.failureSummary ??
+              `Build job ${input.job.jobId} status=${input.job.status}`,
+          ),
+        ).slice(0, 320),
+      },
+      sourceEvidenceIds: [
+        input.job.jobId,
+        ...(investigation ? [investigation.investigationId] : []),
+      ],
+      confidence: isVerifiedSuccess
+        ? 'CONFIRMED'
+        : investigation?.earliestCausalError
+          ? 'HIGH'
+          : 'MEDIUM',
+      authorWorkerId: recommendedCoreAgentId,
+      nowIso,
+    });
+    blackboardEntryId = posted.entry.entryId;
+    blackboardDisputed = posted.conflictedEntryIds.length > 0;
+  }
+
+  let outboxEventId: string | null = null;
+  let outboxCursor: string | null = null;
+  let outboxDeduplicated = false;
+  if (deps.outbox) {
+    const eventType =
+      quarantineCount > 0 && !hasFailedStage && !verificationFailed
+        ? 'apk_build.quarantined'
+        : shouldAlert
+          ? 'apk_build.failed'
+          : input.job.status === 'succeeded' && input.verificationReport?.allChecksPassed
+            ? 'apk_build.verified'
+            : 'apk_build.progressed';
+    const enqueued = deps.outbox.enqueue({
+      ownerId: input.ownerId,
+      projectId: input.projectId,
+      taskId: input.job.jobId,
+      eventType,
+      idempotencyKey: `apk_build:${input.job.jobId}:${input.job.status}:${stageLabel}:${investigation?.failureClass ?? 'none'}`,
+      payload: {
+        jobId: input.job.jobId,
+        jobStatus: input.job.status,
+        stage: stageLabel,
+        mode: input.job.mode,
+        targetFormat: input.job.targetFormat,
+        failureClass: investigation?.failureClass ?? null,
+        investigationId: investigation?.investigationId ?? null,
+        proposedPatchesCount,
+        blackboardEntryId,
+        quarantinedArtifactCount: quarantineCount,
+        installableCandidate: Boolean(input.verificationReport?.installableCandidate),
+        recommendedCoreAgentId,
+        preservesCoreAgentTopology: true,
+      },
+      nowIso,
+    });
+    outboxEventId = enqueued.event.eventId;
+    outboxCursor = enqueued.event.cursor;
+    outboxDeduplicated = enqueued.deduplicated;
+  }
 
   if (!shouldAlert) {
     return {
@@ -174,6 +275,12 @@ export function ingestBuildEventIntoWarRoom(
       alert: null,
       deduplicated: false,
       investigation,
+      proposedPatchesCount,
+      blackboardEntryId,
+      blackboardDisputed,
+      outboxEventId,
+      outboxCursor,
+      outboxDeduplicated,
       recommendedCoreAgentId,
       redacted: true,
       preservesCoreAgentTopology: true,
@@ -195,7 +302,6 @@ export function ingestBuildEventIntoWarRoom(
         ? 'error'
         : 'warning';
 
-  const stageLabel = input.job.currentStage ?? 'PIPELINE';
   const title =
     quarantineCount > 0 && !hasFailedStage && !verificationFailed
       ? `Build recovery quarantined ${quarantineCount} corrupted artifact(s)`
@@ -242,6 +348,12 @@ export function ingestBuildEventIntoWarRoom(
       alert: null,
       deduplicated: false,
       investigation,
+      proposedPatchesCount,
+      blackboardEntryId,
+      blackboardDisputed,
+      outboxEventId,
+      outboxCursor,
+      outboxDeduplicated,
       recommendedCoreAgentId,
       redacted: true,
       preservesCoreAgentTopology: true,
@@ -254,6 +366,12 @@ export function ingestBuildEventIntoWarRoom(
     alert: recorded.alert,
     deduplicated: recorded.deduplicated,
     investigation,
+    proposedPatchesCount,
+    blackboardEntryId,
+    blackboardDisputed,
+    outboxEventId,
+    outboxCursor,
+    outboxDeduplicated,
     recommendedCoreAgentId,
     redacted: true,
     preservesCoreAgentTopology: true,

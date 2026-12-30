@@ -683,6 +683,51 @@ export class WarRoomApiClient {
     return data.report;
   }
 
+  async investigateBuildFailure(
+    input: { command: string; environment?: string; rawLog: string },
+    signal?: AbortSignal,
+  ): Promise<WarRoomBuildInvestigationClient> {
+    const data = await this.requestJson<{ ok: true; report: WarRoomBuildInvestigationClient }>(
+      '/api/ai/workforce/build/investigate',
+      { method: 'POST', body: input, signal },
+    );
+    return data.report;
+  }
+
+  async ingestBuildEvent(
+    input: WarRoomBuildEventInputClient,
+    signal?: AbortSignal,
+  ): Promise<{
+    result: WarRoomBuildEventResultClient;
+    readModel: WarRoomBuildReadModelSummaryClient;
+  }> {
+    const data = await this.requestJson<{
+      ok: true;
+      result: WarRoomBuildEventResultClient;
+      readModel: WarRoomBuildReadModelSummaryClient;
+    }>('/api/ai/workforce/build/events', {
+      method: 'POST',
+      body: {
+        projectId: input.projectId,
+        job: input.job,
+        ...(input.rawFailureLog ? { rawFailureLog: redactPotentialSecrets(input.rawFailureLog) } : {}),
+      },
+      signal,
+    });
+    return { result: data.result, readModel: data.readModel };
+  }
+
+  async getBuildSummary(
+    projectId?: string,
+    signal?: AbortSignal,
+  ): Promise<WarRoomBuildSummaryClient> {
+    const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+    return this.requestJson<WarRoomBuildSummaryClient>(
+      `/api/ai/workforce/build/summary${qs}`,
+      { method: 'GET', signal },
+    );
+  }
+
   streamProjectEvents(
     projectId: string,
     options: Omit<WarRoomEventStreamOptions, 'endpoint' | 'getAuthToken'>,
@@ -791,6 +836,95 @@ export interface SupplyChainAuditReportClient {
     error: string | null;
   };
   disclosure: string;
+}
+
+export interface WarRoomMinimalPatchProposalClient {
+  proposalId: string;
+  targetPath: string | null;
+  failureClass: string;
+  summary: string;
+  rationale: string;
+  minimalChangeSteps: string[];
+  verificationCommand: string;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+  requiresReview: true;
+  autoApplyAllowed: false;
+  verified: false;
+}
+
+export interface WarRoomBuildInvestigationClient {
+  investigationId: string;
+  ownerId: string;
+  command: string;
+  environment: string;
+  failureClass: string;
+  earliestCausalError: string | null;
+  fingerprint: string;
+  linkedSymbolsOrPaths: string[];
+  hypotheses: Array<{
+    title: string;
+    evidenceLine: string;
+    confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+    suggestedAction: string;
+  }>;
+  proposedPatches: WarRoomMinimalPatchProposalClient[];
+  matchingPriorHypotheses: Array<{
+    signatureId: string;
+    remedySummary: string;
+    note: string;
+  }>;
+  verified: false;
+  createdAt: string;
+}
+
+export interface WarRoomBuildEventInputClient {
+  projectId: string;
+  job: Record<string, unknown>;
+  rawFailureLog?: string | null;
+}
+
+export interface WarRoomBuildEventResultClient {
+  status: 'alert_recorded' | 'no_alert' | 'suppressed';
+  alert: WarRoomAlertClient | null;
+  deduplicated: boolean;
+  investigation: WarRoomBuildInvestigationClient | null;
+  proposedPatchesCount?: number;
+  blackboardEntryId?: string | null;
+  blackboardDisputed?: boolean;
+  outboxEventId?: string | null;
+  outboxCursor?: string | null;
+  outboxDeduplicated?: boolean;
+  recommendedCoreAgentId: string;
+  redacted: true;
+  preservesCoreAgentTopology: true;
+  summary: string;
+}
+
+export interface WarRoomBuildReadModelSummaryClient {
+  projectId: string;
+  jobId: string;
+  jobStatus: string;
+  mode: string;
+  targetFormat: string;
+  verifiedStageCount: number;
+  totalStageCount: number;
+  installableCandidate: boolean;
+  quarantinedArtifactCount: number;
+  recommendedCoreAgentId: string;
+  openBuildAlerts: number;
+  releaseDecision: 'NO-GO' | 'READY_FOR_OWNER_REVIEW';
+  externalGatesPending: string[];
+}
+
+export interface WarRoomBuildSummaryClient {
+  ok: true;
+  projectId: string | null;
+  openBuildAlerts: number;
+  blackboardBuildFacts?: number;
+  preservesCoreAgentTopology: true;
+  coreAgentCount: number;
+  releaseDecision: 'NO-GO' | 'READY_FOR_OWNER_REVIEW';
+  externalGatesPending: string[];
 }
 
 export interface WarRoomAlertRuleClient {

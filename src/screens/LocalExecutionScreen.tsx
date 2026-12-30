@@ -29,6 +29,7 @@ import {
 } from '../features/localExecution/resourcePolicy';
 import { validateBoundTargetApp, type BoundTargetApp } from '../features/localExecution/targetAppBinding';
 import { BuildStudioPanel } from '../components/build';
+import { WarRoomApiClient } from '../features/ai/multiAgent/warRoomClient';
 import { SegmentedControl } from '../ui/primitives';
 import { getActiveNativeProvider } from '../core/providers';
 import { APP_BUILD_INFO } from '../core/security';
@@ -368,6 +369,17 @@ export function LocalExecutionScreen({ projectId }: { projectId?: string }) {
             }
             bridgeAvailable={bridgeAvailable}
             platform={bridgeAvailable ? 'android' : 'web'}
+            sdkInt={resourceSnapshot.sdkInt}
+            onSendWarRoomEvent={async (jobRecord, rawFailureLog) => {
+              const targetProjectId = linkedProject?.id ?? jobRecord.projectId;
+              const client = new WarRoomApiClient();
+              const res = await client.ingestBuildEvent({
+                projectId: targetProjectId,
+                job: jobRecord as unknown as Record<string, unknown>,
+                rawFailureLog,
+              });
+              return res.result.summary;
+            }}
             onNotify={showSnackbar}
           />
         ) : (

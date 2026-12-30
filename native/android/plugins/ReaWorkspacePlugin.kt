@@ -790,6 +790,134 @@ class ReaWorkspacePlugin : Plugin() {
         }
     }
 
+    /**
+     * Writes a bounded base64 chunk strictly into `projects/<projectId>/builds/<snapshotId>/staging/<relativePath>`
+     * with offset-verified resume support. Rejects traversal, symlink escapes, chunks > 512 KiB,
+     * and offset mismatches without ever touching original `artifacts/`.
+     */
+    @PluginMethod
+    fun writeBuildSnapshotChunk(call: PluginCall) {
+        val projectId = call.getString("projectId")?.trim() ?: ""
+        val snapshotId = call.getString("snapshotId")?.trim() ?: ""
+        val relPathRaw = call.getString("relativePath")?.trim() ?: ""
+        val dataBase64 = call.getString("dataBase64") ?: ""
+        val offsetBytes = call.getLong("offsetBytes") ?: -1L
+        val isFinal = call.getBoolean("isFinal") ?: false
+        val expectedFinalSha256 = call.getString("expectedSha256")?.trim()?.lowercase()
+
+        if (!isSafeId(projectId) || !isSafeId(snapshotId)) {
+            call.reject("Invalid projectId or snapshotId.", "INVALID_INPUT")
+            return
+        }
+        val cleanRel = relPathRaw.replace('\\', '/')
+        if (
+            cleanRel.isEmpty() ||
+            cleanRel.length > 512 ||
+            cleanRel.startsWith("/") ||
+            cleanRel.contains("\u0000") ||
+            cleanRel.split('/').any { it.isEmpty() || it == "." || it == ".." }
+        ) {
+            call.reject("Invalid snapshot staging relativePath.", "INVALID_INPUT")
+            return
+        }
+        if (offsetBytes < 0L) {
+            call.reject("offsetBytes must be >= 0.", "INVALID_INPUT")
+            return
+        }
+        if (dataBase64.isEmpty()) {
+            call.reject("dataBase64 chunk must be non-empty.", "INVALID_INPUT")
+            return
+        }
+
+        val maxChunkBytes = 512 * 1024
+        val decodedChunk = try {
+            android.util.Base64.decode(dataBase64, android.util.Base64.DEFAULT)
+        } catch (_: IllegalArgumentException) {
+            call.reject("Invalid base64 chunk payload.", "INVALID_INPUT")
+            return
+        }
+        if (decodedChunk.size > maxChunkBytes) {
+            call.reject("Chunk exceeds 512 KiB maximum.", "PAYLOAD_TOO_LARGE")
+            return
+        }
+
+        val stagingRel = "projects/$projectId/builds/$snapshotId/staging"
+        val targetRel = "$stagingRel/$cleanRel"
+        val stagingRoot = resolveSafeChild(stagingRel) ?: run {
+            call.reject("Snapshot staging root escaped workspace boundary.", "INVALID_INPUT")
+            return
+        }
+        val targetFile = resolveSafeChild(targetRel) ?: run {
+            call.reject("Chunk target path escaped workspace boundary.", "INVALID_INPUT")
+            return
+        }
+
+        ioExecutor.execute {
+            try {
+                if (!stagingRoot.exists() && !stagingRoot.mkdirs()) {
+                    call.reject("Failed to create snapshot staging directory.", "STORAGE_UNAVAILABLE")
+                    return@execute
+                }
+                if (!targetFile.canonicalPath.startsWith(stagingRoot.canonicalPath + File.separator)) {
+                    call.reject("Refusing chunk write outside snapshot staging root.", "INVALID_INPUT")
+                    return@execute
+                }
+                val parentDir = targetFile.parentFile
+                if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs()) {
+                    call.reject("Failed to create parent staging directory.", "STORAGE_UNAVAILABLE")
+                    return@execute
+                }
+
+                val currentLen = if (targetFile.exists()) targetFile.length() else 0L
+                if (offsetBytes != currentLen) {
+                    call.reject(
+                        "Chunk offset mismatch (expected=$currentLen, got=$offsetBytes). Resume from currentOffsetBytes.",
+                        "OFFSET_MISMATCH"
+                    )
+                    return@execute
+                }
+
+                java.io.FileOutputStream(targetFile, offsetBytes > 0L).use { out ->
+                    out.write(decodedChunk)
+                    out.fd.sync()
+                }
+
+                val newSize = targetFile.length()
+                var verifiedDigest: String? = null
+                if (isFinal) {
+                    verifiedDigest = computeFileSha256(targetFile)
+                    if (!expectedFinalSha256.isNullOrEmpty() && !verifiedDigest.equals(expectedFinalSha256, ignoreCase = true)) {
+                        call.reject("Final snapshot file SHA-256 mismatch.", "HASH_MISMATCH")
+                        return@execute
+                    }
+                    writeBuildJournalEntry(
+                        projectId = projectId,
+                        operationId = "snap_${snapshotId}_chunk_final",
+                        operationType = "BUILD_SNAPSHOT_CREATE",
+                        snapshotId = snapshotId,
+                        stage = "VERIFIED",
+                        finalRel = targetRel,
+                        safeMessage = "Chunked snapshot overlay verified ($newSize bytes)."
+                    )
+                }
+
+                call.resolve(
+                    JSObject().apply {
+                        put("written", true)
+                        put("relativePath", targetRel)
+                        put("bytesWritten", decodedChunk.size)
+                        put("currentOffsetBytes", newSize)
+                        put("finalized", isFinal)
+                        if (verifiedDigest != null) put("sha256Hex", verifiedDigest)
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    }
+                )
+            } catch (err: Exception) {
+                call.reject("Failed writing snapshot chunk: ${err.javaClass.simpleName}", "STORAGE_UNAVAILABLE")
+            }
+        }
+    }
+
     @PluginMethod
     fun checkHealth(call: PluginCall) {
         try {
@@ -806,13 +934,14 @@ class ReaWorkspacePlugin : Plugin() {
                 put("sha256WorkspaceFile")
                 put("exportWorkspaceFile")
                 put("prepareBuildSnapshotDir")
+                put("writeBuildSnapshotChunk")
                 put("cleanupBuildSnapshot")
                 put("checkHealth")
             }
             call.resolve(
                 JSObject().apply {
                     put("pluginId", "ReaWorkspace")
-                    put("pluginVersion", "1.2.0")
+                    put("pluginVersion", "1.3.0")
                     put("contractVersion", 1)
                     put("state", if (writable) "READY" else "DEGRADED")
                     put(

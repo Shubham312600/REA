@@ -10,6 +10,12 @@ import {
   type EditorRevisionStore,
   prepareAtomicTransaction,
 } from '../engines/editorEngine';
+import type { BuildJobMode, BuildTargetFormat } from '../features/build/buildContracts';
+import {
+  createImmutableBuildSnapshot,
+  type ImmutableBuildSnapshot,
+  type SnapshotResult,
+} from '../features/build/buildSnapshotManager';
 
 /**
  * Isolated IndexedDB database for Part 12 working-copy revisions, drafts, and change events.
@@ -292,5 +298,66 @@ export async function clearAllEditorData(): Promise<void> {
     }
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+  });
+}
+
+export interface EditorRevisionSnapshotSummary {
+  projectId: string;
+  revisionCount: number;
+  latestWorkingRevisionNumber: number;
+  modifiedPaths: string[];
+  totalByteSize: number;
+}
+
+/**
+ * Summarizes committed working-copy revisions for a project without opening original APK stores.
+ */
+export async function getEditorRevisionSnapshotSummary(
+  projectId: string,
+): Promise<EditorRevisionSnapshotSummary> {
+  const revisions = await editorStorage.getRevisions(projectId);
+  const latestByPath = new Map<string, WorkingCopyRevision>();
+  for (const rev of revisions) {
+    const prev = latestByPath.get(rev.artifactPath);
+    if (!prev || rev.workingRevisionNumber >= prev.workingRevisionNumber) {
+      latestByPath.set(rev.artifactPath, rev);
+    }
+  }
+  const latest = [...latestByPath.values()];
+  return {
+    projectId,
+    revisionCount: revisions.length,
+    latestWorkingRevisionNumber: revisions.reduce(
+      (max, r) => Math.max(max, r.workingRevisionNumber),
+      0,
+    ),
+    modifiedPaths: latest.map((r) => r.artifactPath).sort(),
+    totalByteSize: latest.reduce((sum, r) => sum + Math.max(0, r.byteSize), 0),
+  };
+}
+
+/**
+ * Freezes committed editor revisions into a hash-verified ImmutableBuildSnapshot.
+ * Reuses `createImmutableBuildSnapshot` directly so original APKs remain strictly read-only.
+ */
+export async function freezeBuildSnapshotFromEditor(input: {
+  snapshotId: string;
+  projectId: string;
+  mode: BuildJobMode;
+  targetFormat: BuildTargetFormat;
+  sourceApkSha256: string;
+  sourceRelativePath: string;
+  nowIso?: string;
+}): Promise<SnapshotResult<ImmutableBuildSnapshot>> {
+  const revisions = await editorStorage.getRevisions(input.projectId);
+  return createImmutableBuildSnapshot({
+    snapshotId: input.snapshotId,
+    projectId: input.projectId,
+    mode: input.mode,
+    targetFormat: input.targetFormat,
+    sourceApkSha256: input.sourceApkSha256,
+    sourceRelativePath: input.sourceRelativePath,
+    revisions,
+    nowIso: input.nowIso,
   });
 }

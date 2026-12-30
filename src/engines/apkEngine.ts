@@ -31,6 +31,7 @@ import {
   type SplitConsistencyInput,
 } from './archiveIntegrityEngine';
 import { localStore } from '../core/storage';
+import { extractApkInventory } from '../features/build/apkInventory';
 
 export type ImportStage =
   | 'PREPARING'
@@ -774,6 +775,7 @@ export async function runArtifactExtraction(
 
     let rawEntries: Record<string, Uint8Array>;
     let workerManifestOverview: ExtractionReport['manifestOverview'] | undefined;
+    let baseApkBytesForInventory: Uint8Array | null = null;
     if (hooks?.extractArchive) {
       onProgress(8, 'Decompressing archive in background worker…');
       const extracted = await hooks.extractArchive(project.containerType, archiveBytes, signal);
@@ -792,7 +794,11 @@ export async function runArtifactExtraction(
       }
       rawEntries = extracted.entries;
       workerManifestOverview = extracted.manifestOverview;
+      if (project.containerType === 'APK') {
+        baseApkBytesForInventory = archiveBytes;
+      }
     } else if (project.containerType === 'APK') {
+      baseApkBytesForInventory = archiveBytes;
       rawEntries = unzipSync(archiveBytes);
     } else {
       const outer = unzipSync(archiveBytes);
@@ -805,7 +811,8 @@ export async function runArtifactExtraction(
           error: makeAppError('CORRUPT_ARCHIVE', 'No base APK found inside split container.'),
         };
       }
-      rawEntries = unzipSync(outer[baseApkKey]);
+      baseApkBytesForInventory = outer[baseApkKey];
+      rawEntries = unzipSync(baseApkBytesForInventory);
     }
 
     const paths = Object.keys(rawEntries).sort();
@@ -933,6 +940,24 @@ export async function runArtifactExtraction(
       );
     }
 
+    let inventoryDigestSha256: string | undefined;
+    let inventorySummary: ExtractionReport['inventorySummary'];
+    if (baseApkBytesForInventory) {
+      const inv = await extractApkInventory(baseApkBytesForInventory, {
+        targetApi: project.targetSdkVersion ?? 35,
+      });
+      if (inv.ok) {
+        inventoryDigestSha256 = inv.inventoryDigestSha256;
+        inventorySummary = {
+          entryCount: inv.entries.length,
+          dexCount: inv.dexPaths.length,
+          nativeAbis: [...inv.nativeAbis],
+          storedCount: inv.entries.filter((e) => e.isStored).length,
+          signatureMetaCount: inv.signatureMetaPaths.length,
+        };
+      }
+    }
+
     const report: ExtractionReport = {
       projectId: project.id,
       extractionVersion: nextVersion,
@@ -944,6 +969,8 @@ export async function runArtifactExtraction(
       warnings,
       manifestOverview,
       artifacts,
+      ...(inventoryDigestSha256 ? { inventoryDigestSha256 } : {}),
+      ...(inventorySummary ? { inventorySummary } : {}),
     };
 
     await localStore.saveExtractionReport(project.id, report);

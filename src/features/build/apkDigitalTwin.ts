@@ -13,6 +13,8 @@ export interface ApkDigitalTwinSummary {
   edgeCount: number;
   extractedEdgeCount: number;
   inferredEdgeCount: number;
+  dynamicEdgeCount: number;
+  aiHypothesizedEdgeCount: number;
   dexCount: number;
   nativeAbiCount: number;
   resourceCount: number;
@@ -46,6 +48,8 @@ export interface ApkDigitalTwinInput {
   inventory: ApkInventory;
   classes?: Array<{ name: string; dexName: string; sourceLocation: string }>;
   methods?: Array<{ id: string; className: string; signature: string; sourceLocation: string }>;
+  fields?: Array<{ id: string; className: string; name: string; descriptor?: string; sourceLocation: string }>;
+  buildArtifacts?: Array<{ id: string; label: string; sha256?: string; sourceLocation: string }>;
   calls?: Array<{
     fromMethodId: string;
     toMethodId: string;
@@ -84,6 +88,19 @@ export function buildApkDigitalTwin(input: ApkDigitalTwinInput): ApkDigitalTwin 
       signature: m.signature,
       sourceLocation: m.sourceLocation,
     })),
+    fields: (input.fields ?? []).map((f) => ({
+      id: f.id,
+      className: f.className,
+      name: f.name,
+      descriptor: f.descriptor,
+      sourceLocation: f.sourceLocation,
+    })),
+    buildArtifacts: (input.buildArtifacts ?? []).map((a) => ({
+      id: a.id,
+      label: a.label,
+      sha256: a.sha256,
+      sourceLocation: a.sourceLocation,
+    })),
     calls: (input.calls ?? []).map((c) => ({
       fromMethodId: c.fromMethodId,
       toMethodId: c.toMethodId,
@@ -120,11 +137,15 @@ export function buildApkDigitalTwin(input: ApkDigitalTwinInput): ApkDigitalTwin 
     const kind: IntelligenceNode['kind'] =
       entry.category === 'DEX'
         ? 'module_dex'
-        : entry.category === 'NATIVE_LIB' || entry.category === 'ASSET'
-          ? 'dependency'
-          : entry.category === 'MANIFEST'
-            ? 'manifest_component'
-            : 'resource_layout';
+        : entry.category === 'NATIVE_LIB'
+          ? 'native_lib'
+          : entry.category === 'ASSET'
+            ? 'asset'
+            : entry.category === 'RESOURCES_ARSC'
+              ? 'resource_id'
+              : entry.category === 'MANIFEST'
+                ? 'manifest_component'
+                : 'resource_layout';
 
     extraNodes.push({
       id: nodeId,
@@ -185,6 +206,8 @@ export function buildApkDigitalTwin(input: ApkDigitalTwinInput): ApkDigitalTwin 
       edgeCount: graph.edges.length,
       extractedEdgeCount: graph.extractedEdgeCount,
       inferredEdgeCount: graph.inferredEdgeCount,
+      dynamicEdgeCount: graph.dynamicEdgeCount ?? 0,
+      aiHypothesizedEdgeCount: graph.aiHypothesizedEdgeCount ?? 0,
       dexCount: inv.dexPaths.length,
       nativeAbiCount: inv.nativeAbis.length,
       resourceCount,

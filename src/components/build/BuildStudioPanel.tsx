@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   TOOLCHAIN_TOOL_IDS,
+  findForbiddenSecretKeys,
   type BuildJobMode,
   type BuildJobRecord,
   type BuildLifecycleStatus,
@@ -45,10 +46,46 @@ export interface BuildStudioPanelProps {
   availableStorageBytes?: number | null;
   estimatedRamMb?: number | null;
   diffReport?: DifferentialBuildComparisonReport | null;
+  buildHistory?: BuildJobRecord[];
+  onSendWarRoomEvent?: (
+    job: BuildJobRecord,
+    rawFailureLog: string | null,
+  ) => Promise<string | void> | string | void;
   onNotify?: (message: string) => void;
 }
 
-type StudioTab = 'overview' | 'capabilities' | 'stages' | 'artifacts' | 'logs';
+type StudioTab = 'overview' | 'capabilities' | 'stages' | 'verification' | 'artifacts' | 'logs';
+
+const BUILD_HISTORY_KEY_PREFIX = 'rea_build_history_v1:';
+const MAX_SAVED_BUILD_HISTORY = 10;
+
+function readSavedBuildHistory(projectId: string | null): BuildJobRecord[] {
+  if (!projectId || typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(`${BUILD_HISTORY_KEY_PREFIX}${projectId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is BuildJobRecord =>
+        Boolean(item && typeof item === 'object' && typeof (item as BuildJobRecord).jobId === 'string' && Array.isArray((item as BuildJobRecord).stages)),
+    ).slice(0, MAX_SAVED_BUILD_HISTORY);
+  } catch {
+    return [];
+  }
+}
+
+function writeSavedBuildHistory(projectId: string | null, jobs: BuildJobRecord[]): void {
+  if (!projectId || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const safeJobs = jobs
+      .filter((j) => findForbiddenSecretKeys(j).length === 0)
+      .slice(0, MAX_SAVED_BUILD_HISTORY);
+    window.localStorage.setItem(`${BUILD_HISTORY_KEY_PREFIX}${projectId}`, JSON.stringify(safeJobs));
+  } catch {
+    // Ignore quota or storage restriction failures cleanly.
+  }
+}
 
 function statusClass(status: BuildLifecycleStatus | 'VERIFIED_READY' | 'AVAILABLE_UNVERIFIED' | 'BLOCKED_DEPENDENCY' | 'UNSUPPORTED_PLATFORM'): string {
   switch (status) {
@@ -78,6 +115,8 @@ export function BuildStudioPanel({
   availableStorageBytes = null,
   estimatedRamMb = null,
   diffReport = null,
+  buildHistory = [],
+  onSendWarRoomEvent,
   onNotify,
 }: BuildStudioPanelProps) {
   const effectivePlatform = bridgeAvailable && platform === 'web' ? 'android' : platform;
@@ -105,6 +144,18 @@ export function BuildStudioPanel({
   );
   const [logs, setLogs] = useState<BuildStudioLogEntry[]>([]);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [sendingWarRoom, setSendingWarRoom] = useState(false);
+  const [savedHistory, setSavedHistory] = useState<BuildJobRecord[]>(() =>
+    readSavedBuildHistory(project?.projectId ?? null),
+  );
+
+  const combinedHistory = useMemo(() => {
+    const byId = new Map<string, BuildJobRecord>();
+    for (const item of [...buildHistory, ...savedHistory]) {
+      if (!byId.has(item.jobId)) byId.set(item.jobId, item);
+    }
+    return [...byId.values()].slice(0, MAX_SAVED_BUILD_HISTORY);
+  }, [buildHistory, savedHistory]);
 
   const assessment = useMemo(
     () =>
@@ -141,6 +192,69 @@ export function BuildStudioPanel({
     setJob(result.job);
     setLogs((prev) => [...prev, ...result.logs]);
     setExportStatus(null);
+    if (project?.projectId && findForbiddenSecretKeys(result.job).length === 0) {
+      setSavedHistory((prev) => {
+        const next = [result.job, ...prev.filter((j) => j.jobId !== result.job.jobId)].slice(
+          0,
+          MAX_SAVED_BUILD_HISTORY,
+        );
+        writeSavedBuildHistory(project.projectId, next);
+        return next;
+      });
+    }
+  };
+
+  const handleClearHistory = () => {
+    setSavedHistory([]);
+    if (project?.projectId && typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.removeItem(`${BUILD_HISTORY_KEY_PREFIX}${project.projectId}`);
+      } catch {
+        // Ignore storage errors cleanly.
+      }
+    }
+    onNotify?.('Cleared local saved build history.');
+  };
+
+  const handleSendToWarRoom = async () => {
+    if (!onSendWarRoomEvent || sendingWarRoom) return;
+    setSendingWarRoom(true);
+    const lastError = [...logs].reverse().find((l) => l.level === 'E')?.message ?? job.failureSummary ?? null;
+    try {
+      const resultMsg = await onSendWarRoomEvent(job, lastError);
+      const summaryMsg =
+        typeof resultMsg === 'string' && resultMsg.trim()
+          ? resultMsg
+          : `Sent build job ${job.jobId} to War Room.`;
+      setLogs((prev) => [
+        ...prev,
+        {
+          seq: prev.length + 1,
+          level: 'I',
+          stage: job.currentStage,
+          timestampIso: new Date().toISOString(),
+          message: summaryMsg,
+          redactionCount: 0,
+        },
+      ]);
+      onNotify?.(summaryMsg);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'War Room event submission failed.';
+      setLogs((prev) => [
+        ...prev,
+        {
+          seq: prev.length + 1,
+          level: 'W',
+          stage: job.currentStage,
+          timestampIso: new Date().toISOString(),
+          message: `War Room sync skipped: ${message}`,
+          redactionCount: 0,
+        },
+      ]);
+      onNotify?.(`War Room sync unavailable: ${message}`);
+    } finally {
+      setSendingWarRoom(false);
+    }
   };
 
   const handleExportManifest = () => {
@@ -214,6 +328,7 @@ export function BuildStudioPanel({
               { value: 'overview', label: 'Overview' },
               { value: 'capabilities', label: 'Capabilities' },
               { value: 'stages', label: `Stages (${stageRows.length})` },
+              { value: 'verification', label: 'Verification' },
               { value: 'artifacts', label: 'Artifacts & Signing' },
               { value: 'logs', label: `Logs (${logs.length})` },
             ] as const
@@ -262,6 +377,17 @@ export function BuildStudioPanel({
             <RotateCcw className="h-3.5 w-3.5" />
             Retry
           </button>
+          {onSendWarRoomEvent && (
+            <button
+              type="button"
+              disabled={sendingWarRoom}
+              onClick={() => void handleSendToWarRoom()}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-outline-variant bg-surface px-3 text-xs font-medium text-ink-primary hover:bg-surface-container disabled:opacity-50"
+            >
+              <AlertTriangle className="h-3.5 w-3.5" />
+              {sendingWarRoom ? 'Sending…' : 'Send to War Room'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -412,6 +538,135 @@ export function BuildStudioPanel({
         </ol>
       )}
 
+      {tab === 'verification' && (
+        <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="rounded-lg border border-outline-variant bg-surface-container p-3">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink-primary">
+                <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                Compatibility Breakdown
+              </div>
+              <dl className="mt-2 grid grid-cols-2 gap-y-1.5 text-xs">
+                <dt className="text-ink-secondary">Runtime host</dt>
+                <dd className="font-mono-code text-right text-ink-primary">{effectivePlatform}</dd>
+                <dt className="text-ink-secondary">Android SDK</dt>
+                <dd className="font-mono-code text-right text-ink-primary">
+                  {sdkInt !== null ? `API ${sdkInt}${release ? ` (${release})` : ''}` : 'Unknown'}
+                </dd>
+                <dt className="text-ink-secondary">16 KiB .so alignment</dt>
+                <dd className="font-mono-code text-right text-ink-primary">
+                  {(project?.targetSdkVersion ?? sdkInt ?? 0) >= 35 ? 'Required (API 35+)' : 'Standard 4-byte / optional 16 KiB'}
+                </dd>
+                <dt className="text-ink-secondary">Package format</dt>
+                <dd className="font-mono-code text-right text-ink-primary">{targetFormat}</dd>
+                <dt className="text-ink-secondary">Supported ABIs</dt>
+                <dd className="font-mono-code text-right text-ink-primary">
+                  {supportedAbis.length > 0 ? supportedAbis.join(', ') : 'Not probed'}
+                </dd>
+                <dt className="text-ink-secondary">Install candidate</dt>
+                <dd className="font-mono-code text-right text-ink-primary">
+                  {job.verificationReport?.installableCandidate ? 'YES' : 'NO (unverified)'}
+                </dd>
+              </dl>
+            </div>
+
+            <div className="rounded-lg border border-outline-variant bg-surface-container p-3">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink-primary">
+                <CheckCircle2 className="h-4 w-4" />
+                Independent Verification Gate
+              </div>
+              {job.verificationReport ? (
+                <div className="mt-2 flex flex-col gap-1.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-ink-secondary">All checks passed</span>
+                    <span className="font-mono-code text-ink-primary">
+                      {job.verificationReport.allChecksPassed ? 'PASS' : 'FAIL'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-ink-secondary">Signing identity changed</span>
+                    <span className="font-mono-code text-ink-primary">
+                      {job.verificationReport.signingIdentityChanged ? 'YES' : 'NO'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-ink-secondary">{job.verificationReport.summary}</p>
+                </div>
+              ) : (
+                <p className="mt-2 text-xs text-ink-secondary">
+                  No independent 7-gate verification report attached yet. Builds remain non-installable until ZIP structure, alignment, manifest, resources, DEX integrity, inventory reconciliation, and signature checks all pass.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-outline-variant bg-surface p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink-primary">
+                <FileCode2 className="h-4 w-4" />
+                Differential Build Comparison
+              </div>
+              {diffReport?.buildManifestId && (
+                <span className="font-mono-code text-[11px] text-ink-secondary">
+                  Manifest: {diffReport.buildManifestId}
+                </span>
+              )}
+            </div>
+            {diffReport ? (
+              <div className="mt-2 flex flex-col gap-2 text-xs">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                  <div className="rounded border border-outline-variant bg-surface-container px-2 py-1.5">
+                    <div className="text-[10px] text-ink-secondary">Total delta</div>
+                    <div className="font-mono-code tabular-nums text-ink-primary">{diffReport.sizeDeltaSummary.totalByteDelta} B</div>
+                  </div>
+                  <div className="rounded border border-outline-variant bg-surface-container px-2 py-1.5">
+                    <div className="text-[10px] text-ink-secondary">DEX delta</div>
+                    <div className="font-mono-code tabular-nums text-ink-primary">{diffReport.sizeDeltaSummary.dexByteDelta} B</div>
+                  </div>
+                  <div className="rounded border border-outline-variant bg-surface-container px-2 py-1.5">
+                    <div className="text-[10px] text-ink-secondary">Native delta</div>
+                    <div className="font-mono-code tabular-nums text-ink-primary">{diffReport.sizeDeltaSummary.nativeLibByteDelta} B</div>
+                  </div>
+                  <div className="rounded border border-outline-variant bg-surface-container px-2 py-1.5">
+                    <div className="text-[10px] text-ink-secondary">Resources</div>
+                    <div className="font-mono-code tabular-nums text-ink-primary">{diffReport.sizeDeltaSummary.resourcesByteDelta} B</div>
+                  </div>
+                  <div className="rounded border border-outline-variant bg-surface-container px-2 py-1.5">
+                    <div className="text-[10px] text-ink-secondary">Assets</div>
+                    <div className="font-mono-code tabular-nums text-ink-primary">{diffReport.sizeDeltaSummary.assetsByteDelta} B</div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-ink-secondary">
+                  <span>
+                    DEX: +{diffReport.dexChanges.added.length} / -{diffReport.dexChanges.removed.length} / ~{diffReport.dexChanges.modified.length}
+                  </span>
+                  <span>
+                    Native libs: +{diffReport.nativeLibChanges.added.length} / -{diffReport.nativeLibChanges.removed.length} / ~{diffReport.nativeLibChanges.modified.length}
+                  </span>
+                  <span>
+                    Manifest/Res changed: {diffReport.manifestOrResourceChanged ? 'YES' : 'NO'}
+                  </span>
+                  <span>
+                    Signer changed: {diffReport.signerCertChanged === null ? 'UNKNOWN' : diffReport.signerCertChanged ? 'YES' : 'NO'}
+                  </span>
+                  <span>
+                    Split pkg consistent: {diffReport.splitSetDiff.packageConsistent ? 'YES' : 'NO'}
+                  </span>
+                </div>
+                {diffReport.rebuiltRiskFlags.length > 0 && (
+                  <p className="text-amber-700 dark:text-amber-300">
+                    Risk flags: {diffReport.rebuiltRiskFlags.join(', ')}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="mt-2 text-xs text-ink-secondary">
+                No differential APK comparison attached yet. Compare a baseline and rebuilt APK in APK Compare to surface byte deltas, alignment regressions, and signer changes here.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
       {tab === 'artifacts' && (
         <div className="flex flex-col gap-3">
           <div className="rounded-lg border border-outline-variant bg-surface-container p-3">
@@ -481,40 +736,90 @@ export function BuildStudioPanel({
       )}
 
       {tab === 'logs' && (
-        <div className="flex flex-col gap-2 rounded-lg border border-outline-variant bg-surface-container p-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-xs font-medium text-ink-primary">
-              <Terminal className="h-4 w-4" />
-              Redacted Build Log ({logs.length})
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-2 rounded-lg border border-outline-variant bg-surface-container p-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink-primary">
+                <Terminal className="h-4 w-4" />
+                Redacted Build Log ({logs.length})
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-ink-secondary">
+                <History className="h-3.5 w-3.5" />
+                Job: <span className="font-mono-code">{job.jobId}</span>
+              </div>
             </div>
-            <div className="flex items-center gap-1.5 text-[11px] text-ink-secondary">
-              <History className="h-3.5 w-3.5" />
-              Job: <span className="font-mono-code">{job.jobId}</span>
-            </div>
+            {logs.length === 0 ? (
+              <p className="text-xs text-ink-secondary">
+                No build events logged yet. Run a preflight check to inspect host capability status.
+              </p>
+            ) : (
+              <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto font-mono-code text-[11px]">
+                {logs.map((entry) => (
+                  <li
+                    key={entry.seq}
+                    className="rounded border border-outline-variant bg-surface px-2 py-1 text-ink-primary"
+                  >
+                    <span className="text-ink-secondary">[{entry.level}]</span>{' '}
+                    {entry.stage && <span className="text-ink-secondary">{entry.stage}: </span>}
+                    {entry.message}
+                    {entry.redactionCount > 0 && (
+                      <span className="ml-2 text-amber-600 dark:text-amber-400">
+                        ({entry.redactionCount} redacted)
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
-          {logs.length === 0 ? (
-            <p className="text-xs text-ink-secondary">
-              No build events logged yet. Run a preflight check to inspect host capability status.
-            </p>
-          ) : (
-            <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto font-mono-code text-[11px]">
-              {logs.map((entry) => (
-                <li
-                  key={entry.seq}
-                  className="rounded border border-outline-variant bg-surface px-2 py-1 text-ink-primary"
+
+          <div className="flex flex-col gap-2 rounded-lg border border-outline-variant bg-surface p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink-primary">
+                <History className="h-4 w-4" />
+                Saved Build History ({combinedHistory.length})
+              </div>
+              {savedHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearHistory}
+                  className="cursor-pointer rounded border border-outline-variant bg-surface-container px-2 py-1 text-[11px] text-ink-secondary hover:text-ink-primary"
                 >
-                  <span className="text-ink-secondary">[{entry.level}]</span>{' '}
-                  {entry.stage && <span className="text-ink-secondary">{entry.stage}: </span>}
-                  {entry.message}
-                  {entry.redactionCount > 0 && (
-                    <span className="ml-2 text-amber-600 dark:text-amber-400">
-                      ({entry.redactionCount} redacted)
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
+                  Clear history
+                </button>
+              )}
+            </div>
+            {combinedHistory.length === 0 ? (
+              <p className="text-xs text-ink-secondary">
+                No saved build runs for this project yet. Preflight runs store secret-free job summaries locally.
+              </p>
+            ) : (
+              <ul className="divide-y divide-outline-variant text-xs">
+                {combinedHistory.map((item) => (
+                  <li key={item.jobId} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                    <div className="min-w-0">
+                      <span className="font-mono-code text-ink-primary">{item.jobId}</span>
+                      <span className="ml-2 text-ink-secondary">
+                        {item.mode} · {item.targetFormat}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={`rounded border px-1.5 py-0.5 font-mono-code text-[10px] uppercase ${statusClass(item.status)}`}>
+                        {item.status}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setJob(item)}
+                        className="cursor-pointer rounded border border-outline-variant bg-surface-container px-2 py-0.5 text-[11px] text-ink-primary hover:bg-surface"
+                      >
+                        Load
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       )}
     </section>

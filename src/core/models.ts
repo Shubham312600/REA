@@ -382,6 +382,14 @@ export interface ExtractionWarning {
   entryPath?: string;
 }
 
+export interface ExtractionInventorySummary {
+  entryCount: number;
+  dexCount: number;
+  nativeAbis: string[];
+  storedCount: number;
+  signatureMetaCount: number;
+}
+
 export interface ExtractionReport {
   projectId: string;
   extractionVersion: number;
@@ -393,6 +401,8 @@ export interface ExtractionReport {
   warnings: ExtractionWarning[];
   manifestOverview: DecodedManifestOverview | null;
   artifacts: ExtractedArtifactEntry[];
+  inventoryDigestSha256?: string;
+  inventorySummary?: ExtractionInventorySummary;
 }
 
 // Decompiler Engine Models

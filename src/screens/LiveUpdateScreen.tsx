@@ -38,6 +38,7 @@ import {
   type HostRebuildHealthStatus,
 } from '../engines/hostRebuildClient';
 import { BuildStudioPanel } from '../components/build';
+import { WarRoomApiClient } from '../features/ai/multiAgent/warRoomClient';
 import { getActiveNativeProvider } from '../core/providers';
 import {
   ConfirmDialog,
@@ -554,6 +555,15 @@ export function LiveUpdateScreen({
                   }}
                   bridgeAvailable={bridgeAvailable}
                   platform={bridgeAvailable ? 'android' : 'web'}
+                  onSendWarRoomEvent={async (jobRecord, rawFailureLog) => {
+                    const client = new WarRoomApiClient();
+                    const res = await client.ingestBuildEvent({
+                      projectId: project.id,
+                      job: jobRecord as unknown as Record<string, unknown>,
+                      rawFailureLog,
+                    });
+                    return res.result.summary;
+                  }}
                   onNotify={showSnackbar}
                 />
               )}

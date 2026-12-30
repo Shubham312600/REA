@@ -264,7 +264,7 @@ describe('APK Build Batch 2: ReaWorkspacePlugin.kt Snapshot Alignment', () => {
     const src = readFileSync('native/android/plugins/ReaWorkspacePlugin.kt', 'utf8');
     const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 
-    assert.match(codeOnly, /put\("pluginVersion", "1\.2\.0"\)/);
+    assert.match(codeOnly, /put\("pluginVersion", "1\.3\.0"\)/);
     assert.match(codeOnly, /@PluginMethod\s+fun prepareBuildSnapshotDir\(/);
     assert.match(codeOnly, /@PluginMethod\s+fun cleanupBuildSnapshot\(/);
     assert.match(codeOnly, /put\("prepareBuildSnapshotDir"\)/);
