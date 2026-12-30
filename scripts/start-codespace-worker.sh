@@ -29,8 +29,43 @@ fi
 export REA_REBUILD_BEARER_TOKEN="${REA_REBUILD_BEARER_TOKEN:-$(openssl rand -hex 32)}"
 export REA_REBUILD_ALLOWED_ORIGIN="${REA_REBUILD_ALLOWED_ORIGIN:-https://ais-pre-q3lxnbmsmyuoe76qmrefab-234287674308.asia-east1.run.app}"
 
+SIGNING_ENABLED=0
+if [[ -n "${REA_SIGNING_KEYSTORE_HOST_PATH:-}" ]]; then
+  if [[ ! -f "${REA_SIGNING_KEYSTORE_HOST_PATH}" ]]; then
+    echo "ERROR: REA_SIGNING_KEYSTORE_HOST_PATH does not exist or is not a file: ${REA_SIGNING_KEYSTORE_HOST_PATH}" >&2
+    exit 1
+  fi
+  SIGNING_PASS_VAR="${REA_SIGNING_PASSWORD_ENV_VAR:-REA_SIGNING_KS_PASS}"
+  if [[ -z "${!SIGNING_PASS_VAR:-}" ]]; then
+    echo "ERROR: ${SIGNING_PASS_VAR} must be set when REA_SIGNING_KEYSTORE_HOST_PATH is provided." >&2
+    exit 1
+  fi
+  SIGNING_PROFILE_ID="${REA_SIGNING_PROFILE_ID:-debug}"
+  SIGNING_KEY_ALIAS="${REA_SIGNING_KEY_ALIAS:-rea-debug}"
+  if [[ ! "$SIGNING_PROFILE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]]; then
+    echo "ERROR: Invalid REA_SIGNING_PROFILE_ID format." >&2
+    exit 1
+  fi
+  if [[ ! "$SIGNING_KEY_ALIAS" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]]; then
+    echo "ERROR: Invalid REA_SIGNING_KEY_ALIAS format." >&2
+    exit 1
+  fi
+  if [[ ! "$SIGNING_PASS_VAR" =~ ^[A-Z][A-Z0-9_]{1,63}$ ]]; then
+    echo "ERROR: Invalid REA_SIGNING_PASSWORD_ENV_VAR format." >&2
+    exit 1
+  fi
+  if [[ -z "${REA_SIGNING_PROFILES_JSON:-}" || "${REA_SIGNING_PROFILES_JSON}" == "[]" ]]; then
+    export REA_SIGNING_PROFILES_JSON="[{\"profileId\":\"${SIGNING_PROFILE_ID}\",\"keystorePath\":\"/run/secrets/rea-signing.jks\",\"keyAlias\":\"${SIGNING_KEY_ALIAS}\",\"passwordEnvVar\":\"${SIGNING_PASS_VAR}\",\"v1SigningEnabled\":true,\"v2SigningEnabled\":true,\"v3SigningEnabled\":true}]"
+  fi
+  SIGNING_ENABLED=1
+fi
+
 echo "Starting REA Batch 8 Host Rebuild Worker (no container RAM cap)..."
-docker compose -f server/rebuild/docker-compose.yml up -d --build
+if [[ "$SIGNING_ENABLED" -eq 1 ]]; then
+  docker compose -f server/rebuild/docker-compose.yml -f server/rebuild/docker-compose.signing.yml up -d --build
+else
+  docker compose -f server/rebuild/docker-compose.yml up -d --build
+fi
 
 echo "Waiting for /health ..."
 for i in $(seq 1 30); do
@@ -50,6 +85,11 @@ cat /tmp/rea-health.json
 rm -f /tmp/rea-health.json
 echo ""
 echo "Allowed Origin : ${REA_REBUILD_ALLOWED_ORIGIN}"
+if [[ "$SIGNING_ENABLED" -eq 1 ]]; then
+  echo "Signing Profile: configured (${SIGNING_PROFILE_ID:-custom}, password hidden)"
+else
+  echo "Signing Profile: not configured (set REA_SIGNING_KEYSTORE_HOST_PATH + REA_SIGNING_KS_PASS to enable SIGN_APK)"
+fi
 if [[ "$AUTO_MODE" -eq 1 ]]; then
   echo "Session Token  : [CONFIGURED_FROM_SECRET]"
   echo "Worker started automatically in --auto mode with allowlisted stages only."

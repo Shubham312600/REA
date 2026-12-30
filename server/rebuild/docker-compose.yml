@@ -23,8 +23,9 @@ services:
       REA_REBUILD_BEARER_TOKEN: "${REA_REBUILD_BEARER_TOKEN:?Set REA_REBUILD_BEARER_TOKEN at runtime}"
       REA_REBUILD_ALLOWED_ORIGIN: "${REA_REBUILD_ALLOWED_ORIGIN:-}"
       # Optional server-side signing profiles (env var names only; zero inline passwords):
-      # REA_SIGNING_PROFILES_JSON: "${REA_SIGNING_PROFILES_JSON:-[]}"
-      # REA_RELEASE_KS_PASS: "${REA_RELEASE_KS_PASS:-}"
+      REA_SIGNING_PROFILES_JSON: "${REA_SIGNING_PROFILES_JSON:-[]}"
+      REA_SIGNING_KS_PASS: "${REA_SIGNING_KS_PASS:-}"
+      REA_RELEASE_KS_PASS: "${REA_RELEASE_KS_PASS:-}"
     volumes:
       - rea_rebuild_workspace:/home/rea/workspace
       # Optional read-only keystore mount (keep keystores outside the image and git):

@@ -1,0 +1,8 @@
+# Optional Docker Compose override for mounting a host-side APK signing keystore read-only.
+# Used automatically by scripts/start-codespace-worker.sh when REA_SIGNING_KEYSTORE_HOST_PATH is set.
+# Never commit keystore files, passwords, or private keys into git.
+
+services:
+  rea-rebuild-worker:
+    volumes:
+      - "${REA_SIGNING_KEYSTORE_HOST_PATH:?Set REA_SIGNING_KEYSTORE_HOST_PATH to your host .jks file}:/run/secrets/rea-signing.jks:ro"
