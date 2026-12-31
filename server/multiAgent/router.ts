@@ -4760,9 +4760,9 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
 
   // POST /changesets — create or update an owner-scoped isolated code changeset record
   router.post('/changesets', async (req, res) => {
-    if (!ensureTrustedOrigin(req, res)) return;
     const caller = requireCaller(req, res);
     if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
     const body = (req.body ?? {}) as Partial<CodeChangesetRecord>;
     const repoKey = typeof body.repoKey === 'string' ? body.repoKey.trim().slice(0, 260) : '';
     const repository = typeof body.repository === 'string' ? body.repository.trim().slice(0, 200) : '';
@@ -4864,9 +4864,9 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
 
   // POST /changesets/:changesetId/transition — strict state-machine transition with audit logging
   router.post('/changesets/:changesetId/transition', async (req, res) => {
-    if (!ensureTrustedOrigin(req, res)) return;
     const caller = requireCaller(req, res);
     if (!caller) return;
+    if (!verifyMutationCsrf(req, res, caller)) return;
     const changesetId = paramStr(req, 'changesetId');
     if (!isSafeId(changesetId)) {
       res.status(400).json({ ok: false, code: 'INVALID_CHANGESET_ID', message: 'Invalid changeset ID.' });

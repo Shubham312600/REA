@@ -332,15 +332,76 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
       };
     }
 
+    const rawOverlayArtifactId =
+      typeof s.overlayArtifactId === 'string' && s.overlayArtifactId.trim()
+        ? s.overlayArtifactId.trim()
+        : undefined;
+    if (rawOverlayArtifactId && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(rawOverlayArtifactId)) {
+      return {
+        ok: false,
+        code: 'INVALID_OVERLAY_ARTIFACT_ID',
+        status: 400,
+        message: 'overlayArtifactId contains invalid characters.',
+      };
+    }
+
+    const rawEdits = Array.isArray(s.edits)
+      ? s.edits.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+      : undefined;
+    if (rawEdits && rawEdits.length > maxTransformations) {
+      return {
+        ok: false,
+        code: 'TOO_MANY_EDITS',
+        status: 400,
+        message: `Edit count exceeds limit (${maxTransformations}).`,
+      };
+    }
+
+    const rawExternalBuildId =
+      typeof s.externalBuildId === 'string' && s.externalBuildId.trim()
+        ? s.externalBuildId.trim()
+        : undefined;
+    const rawCorrelationId =
+      typeof s.correlationId === 'string' && s.correlationId.trim()
+        ? s.correlationId.trim()
+        : undefined;
+
+    let validatedCallbackUrl: string | undefined;
+    if (typeof s.callbackUrl === 'string' && s.callbackUrl.trim()) {
+      try {
+        const parsedCb = new URL(s.callbackUrl.trim());
+        const isLoopback =
+          parsedCb.protocol === 'http:' &&
+          (parsedCb.hostname === '127.0.0.1' || parsedCb.hostname === 'localhost' || parsedCb.hostname === '::1');
+        if (parsedCb.username || parsedCb.password || (parsedCb.protocol !== 'https:' && !isLoopback)) {
+          return {
+            ok: false,
+            code: 'INVALID_CALLBACK_URL',
+            status: 400,
+            message: 'callbackUrl must use HTTPS (or loopback HTTP) without embedded credentials.',
+          };
+        }
+        validatedCallbackUrl = parsedCb.toString();
+      } catch {
+        return {
+          ok: false,
+          code: 'INVALID_CALLBACK_URL',
+          status: 400,
+          message: 'callbackUrl is not a valid URL.',
+        };
+      }
+    }
+
     const editOpsRequired = operations.some(
       (op) => op === 'RESOURCE_EDIT' || op === 'MANIFEST_EDIT' || op === 'SMALI_DEX_EDIT',
     );
-    if (editOpsRequired && rawTransforms.length === 0) {
+    const hasEditsInput = rawTransforms.length > 0 || Boolean(rawOverlayArtifactId) || Boolean(rawEdits && rawEdits.length > 0);
+    if (editOpsRequired && !hasEditsInput) {
       return {
         ok: false,
         code: 'EMPTY_TRANSFORMATIONS',
         status: 400,
-        message: 'Edit operations require at least one explicit transformation entry.',
+        message: 'Edit operations require at least one explicit transformation entry, overlayArtifactId, or edits array.',
       };
     }
 
@@ -405,6 +466,11 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
         signingProfileId,
         maxRetries,
         ttlMs,
+        externalBuildId: rawExternalBuildId,
+        correlationId: rawCorrelationId,
+        callbackUrl: validatedCallbackUrl,
+        overlayArtifactId: rawOverlayArtifactId,
+        edits: rawEdits,
       },
     };
   }
@@ -468,6 +534,11 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
       heartbeatAtEpochMs: null,
       retryCount: 0,
       maxRetries: sub.maxRetries ?? defaultMaxRetries,
+      externalBuildId: sub.externalBuildId ?? null,
+      correlationId: sub.correlationId ?? null,
+      callbackUrl: sub.callbackUrl ?? null,
+      overlayArtifactId: sub.overlayArtifactId ?? null,
+      ...(sub.edits && sub.edits.length > 0 ? { edits: sub.edits } : {}),
       checkpoints: [],
       deadLetterReason: null,
     };

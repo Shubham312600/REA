@@ -14,6 +14,17 @@ import type {
 } from '../core/models';
 import { sha256Hex, sha256HexString } from '../core/security';
 import { localStore } from '../core/storage';
+import {
+  classifyApkEntry,
+  type ApkEntryCategory,
+  type ApkInventoryEntry,
+  type ApkInventorySuccess,
+} from '../features/apkBuild/apkInventory';
+import {
+  buildDecompilationCompletenessLedger,
+  recordEntryDecodeFailures,
+  type EntryDecodeFailureInput,
+} from '../features/apkBuild/decompilationCompletenessLedger';
 import { decodeBinaryXmlToString, decodeStringPool } from './binaryXmlDecoder';
 
 export interface ProguardMapping {
@@ -1282,6 +1293,24 @@ export async function runDecompilation(
   const allClasses: DecompiledClassRecord[] = [];
   const dexVersions: DecompilerProjectData['dexVersions'] = [];
   const warnings: string[] = [...resResult.warnings];
+  const decodeFailures: EntryDecodeFailureInput[] = [];
+  const decodedPaths = new Set<string>();
+  if (arscBytes) {
+    decodedPaths.add('resources.arsc');
+    if (resResult.warnings.length > 0) {
+      decodeFailures.push({
+        normalizedPath: 'resources.arsc',
+        severity: 'partial',
+        reason: resResult.warnings[0]!,
+      });
+    }
+  } else {
+    decodeFailures.push({
+      normalizedPath: 'resources.arsc',
+      severity: 'unsupported',
+      reason: 'resources.arsc was not extracted into browser storage.',
+    });
+  }
   let totalMethods = 0;
 
   for (let i = 0; i < dexEntries.length; i++) {
@@ -1299,6 +1328,15 @@ export async function runDecompilation(
     allClasses.push(...parsed.classes);
     totalMethods += parsed.methodCount;
     warnings.push(...parsed.warnings);
+    decodedPaths.add(cleanPath);
+    if (parsed.warnings.length > 0) {
+      const hasFatal = parsed.warnings.some((w) => /INVALID|BOUNDS|UNSUPPORTED_VERSION/i.test(w));
+      decodeFailures.push({
+        normalizedPath: cleanPath,
+        severity: hasFatal ? 'unsupported' : 'partial',
+        reason: parsed.warnings[0]!,
+      });
+    }
     dexVersions.push({
       dexFileName: cleanPath,
       version: parsed.version,
@@ -1335,13 +1373,88 @@ export async function runDecompilation(
     const decoded = decodeBinaryXmlToString(bytes, resResult.idLookup);
     if (decoded.warnings.length > 0) {
       warnings.push(...decoded.warnings.slice(0, 3).map((w) => `${xe.archivePath}: ${w}`));
+      decodeFailures.push({
+        normalizedPath: xe.archivePath,
+        severity: 'partial',
+        reason: decoded.warnings[0]!,
+      });
     }
+    decodedPaths.add(xe.archivePath);
     xmlDocuments.push({
       path: xe.archivePath,
       content: decoded.xml,
       type: xe.category === 'LAYOUTS' ? 'layout' : 'resource_xml',
     });
   }
+
+  if (extraction.manifestOverview) {
+    decodedPaths.add('AndroidManifest.xml');
+  }
+
+  const categoryCounts: Record<ApkEntryCategory, number> = {
+    MANIFEST: 0,
+    RESOURCES_ARSC: 0,
+    DEX: 0,
+    NATIVE_LIB: 0,
+    RES_XML: 0,
+    RES_OTHER: 0,
+    ASSET: 0,
+    SIGNATURE_META: 0,
+    META_INF_OTHER: 0,
+    KOTLIN_METADATA: 0,
+    OTHER: 0,
+  };
+  const inventoryEntries: ApkInventoryEntry[] = [];
+  const dexPaths: string[] = [];
+  const nativeAbis = new Set<string>();
+  const signatureMetaPaths: string[] = [];
+  const preservedMetaInfPaths: string[] = [];
+  let totalCompressedBytes = 0;
+  let totalUncompressedBytes = 0;
+  for (const art of extraction.artifacts) {
+    const cls = classifyApkEntry(art.archivePath);
+    categoryCounts[cls.category] += 1;
+    if (cls.category === 'DEX') dexPaths.push(cls.normalizedPath);
+    if (cls.abi) nativeAbis.add(cls.abi);
+    if (cls.isSignatureMeta) signatureMetaPaths.push(cls.normalizedPath);
+    else if (cls.category === 'META_INF_OTHER') preservedMetaInfPaths.push(cls.normalizedPath);
+    const comp = typeof art.compressedSize === 'number' ? art.compressedSize : 0;
+    const uncomp = typeof art.byteSize === 'number' ? art.byteSize : 0;
+    totalCompressedBytes += comp;
+    totalUncompressedBytes += uncomp;
+    inventoryEntries.push({
+      ...cls,
+      compressionMethod: 8,
+      isStored: false,
+      crc32: 0,
+      compressedSize: comp,
+      uncompressedSize: uncomp,
+      localHeaderOffset: 0,
+      requiredAlignmentBytes: cls.category === 'NATIVE_LIB' ? 16384 : 4,
+    });
+  }
+  const inventory: ApkInventorySuccess = {
+    ok: true,
+    targetApi: 35,
+    entryCount: inventoryEntries.length,
+    totalCompressedBytes,
+    totalUncompressedBytes,
+    dexPaths,
+    nativeAbis: Array.from(nativeAbis).sort(),
+    signatureMetaPaths,
+    preservedMetaInfPaths,
+    categoryCounts,
+    entries: inventoryEntries,
+    inventoryDigestSha256: cacheKey,
+  };
+  const baseLedger = buildDecompilationCompletenessLedger({
+    projectId: project.id,
+    sourceApkSha256: project.fileMetadata.sha256Hex ?? cacheKey,
+    inventory,
+    decodedPaths,
+    dexVersions: dexVersions.map((d) => d.version),
+  });
+  const completenessLedger = recordEntryDecodeFailures(baseLedger, decodeFailures);
 
   const job: DecompilationJobSummary = {
     jobId: `dec_${Date.now().toString(36)}`,
@@ -1368,6 +1481,7 @@ export async function runDecompilation(
     resources: resResult.entries,
     xmlDocuments,
     dexVersions,
+    completenessLedger,
   };
 
   await localStore.saveDecompilerData(project.id, result);

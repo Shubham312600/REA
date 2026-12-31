@@ -30,6 +30,9 @@ services:
       # Optional signed tenant assertions for multi-tenant deployments:
       REA_REBUILD_TENANT_SECRET: "${REA_REBUILD_TENANT_SECRET:-}"
       REA_REBUILD_REQUIRE_TENANT_ASSERTION: "${REA_REBUILD_REQUIRE_TENANT_ASSERTION:-false}"
+      # Optional authenticated progress callback delivery back to the API server:
+      REA_REBUILD_CALLBACK_TOKEN: "${REA_REBUILD_CALLBACK_TOKEN:-}"
+      REA_REBUILD_CALLBACK_BASE_URL: "${REA_REBUILD_CALLBACK_BASE_URL:-}"
       # Optional server-side signing profiles (env var names only; zero inline passwords):
       REA_SIGNING_PROFILES_JSON: "${REA_SIGNING_PROFILES_JSON:-[]}"
       REA_SIGNING_KS_PASS: "${REA_SIGNING_KS_PASS:-}"

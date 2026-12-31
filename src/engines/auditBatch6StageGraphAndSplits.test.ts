@@ -170,7 +170,8 @@ describe('Remediation Batch 6 — Canonical Compiler Stage Graph & Split APK/APK
       assert.equal(pkgResult.data.output?.stageRole, 'UNSIGNED_APK_PACKAGE');
       assert.equal(pkgResult.data.output?.outputKind, 'unsigned_apk');
       assert.equal(pkgResult.data.output?.distinctFromStage, 'REBUILD_RESOURCES');
-      assert.equal(pkgResult.data.output?.consumedCompiledResources, true);
+      assert.equal(pkgResult.data.output?.resourceRebuildMode, 'apktool_direct_res');
+      assert.equal(pkgResult.data.output?.consumedCompiledResources, false);
 
       assert.equal(calls[0]?.bin, '/opt/aapt2');
       assert.equal(calls[0]?.args[0], 'compile');

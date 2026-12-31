@@ -2120,7 +2120,11 @@ async function startServer() {
     const safeFileName = (art.fileName.split(/[\\/]/).pop() ?? 'rebuilt.apk')
       .replace(/[^A-Za-z0-9._-]/g, '_')
       .replace(/^\.+/, '') || 'rebuilt.apk';
-    const tenantAssertion = signTenantAssertion(auth.tenantOwnerId, tenantSecret);
+    const tenantAssertion = signTenantAssertion({
+      secret: tenantSecret,
+      tenantId: auth.tenantOwnerId,
+      buildId,
+    });
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
 
     try {

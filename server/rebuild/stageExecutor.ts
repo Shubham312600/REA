@@ -31,6 +31,7 @@ import { inspectApkFile, verifyApkMatchesExpectedEvidence } from './apkByteInspe
 import { resolveSafeContainedPath, sha256HexBuffer, sha256HexFile } from './artifactStore';
 import type { RebuildServiceResult } from './contracts';
 import { materializeOverlayBundleAtomic } from './overlayMaterializer';
+import { buildSplitDeliveryManifest, type SplitApkEntryInput } from './splitApkPackager';
 import { probeHostAndroidToolchain, type HostToolchainProbe } from './toolchainRunner';
 
 const execFileAsync = promisify(execFile);
@@ -1063,6 +1064,23 @@ export function createHostStageExecutor(
             };
           }
 
+          let splitDeliveryManifest: Record<string, unknown> | undefined;
+          if (Array.isArray(params.payload.splitEntries) && params.payload.splitEntries.length > 0) {
+            const splitRes = buildSplitDeliveryManifest(
+              params.payload.splitEntries as SplitApkEntryInput[],
+              { allowUnsigned: allowUnsignedOutput },
+            );
+            if (!splitRes.ok) {
+              return {
+                ok: false,
+                code: splitRes.code,
+                status: 400,
+                message: splitRes.message,
+              };
+            }
+            splitDeliveryManifest = splitRes.manifest as unknown as Record<string, unknown>;
+          }
+
           const digest = await readOutputFileDigestIfExists(targetApk);
           return {
             ok: true,
@@ -1076,6 +1094,7 @@ export function createHostStageExecutor(
                 schemesApplied,
                 ...(zipAligned !== undefined ? { zipAligned, alignNative16Kb } : {}),
                 ...(byteInspection ? { byteInspection } : {}),
+                ...(splitDeliveryManifest ? { splitDeliveryManifest } : {}),
                 ...(digest ? { sha256Hex: digest.sha256Hex, byteSize: digest.byteSize } : {}),
               },
             },

@@ -358,7 +358,7 @@ describe('Workforce Batch 7 — Lease/Fencing Race, Restart Monotonicity & Tenan
 });
 
 describe('Workforce Batch 7 — Deployment Feature Flag Parity', () => {
-  it('declares all REA_FF_* flags safely disabled by default in render.yaml and .env.example', () => {
+  it('declares all REA_FF_* flags consistently enabled in render.yaml and .env.example', () => {
     const renderYaml = fs.readFileSync(path.resolve(process.cwd(), 'render.yaml'), 'utf8');
     const envExample = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf8');
     const deployDoc = fs.readFileSync(
@@ -370,12 +370,12 @@ describe('Workforce Batch 7 — Deployment Feature Flag Parity', () => {
       const envVar = WORKFORCE_FEATURE_FLAG_ENV_VARS[key];
       assert.match(
         renderYaml,
-        new RegExp(`key:\\s*${envVar}\\s*\\n\\s*value:\\s*"false"`),
-        `Expected ${envVar} defaulted to "false" in render.yaml`,
+        new RegExp(`key:\\s*${envVar}\\s*\\n\\s*value:\\s*"true"`),
+        `Expected ${envVar} enabled ("true") in render.yaml`,
       );
       assert.ok(
-        envExample.includes(`${envVar}=false`),
-        `Expected ${envVar}=false documented in .env.example`,
+        envExample.includes(`${envVar}=true`),
+        `Expected ${envVar}=true documented in .env.example`,
       );
       assert.ok(
         deployDoc.includes(envVar),

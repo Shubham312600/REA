@@ -81,6 +81,11 @@ export interface RebuildJobSubmission {
   signingProfileId: string;
   maxRetries?: number;
   ttlMs?: number;
+  externalBuildId?: string;
+  correlationId?: string;
+  callbackUrl?: string;
+  overlayArtifactId?: string;
+  edits?: Array<Record<string, unknown>>;
 }
 
 export interface RebuildJobCheckpoint {
@@ -126,6 +131,11 @@ export interface RebuildJobRecord {
   maxRetries?: number;
   checkpoints?: RebuildJobCheckpoint[];
   deadLetterReason?: string | null;
+  externalBuildId?: string | null;
+  correlationId?: string | null;
+  callbackUrl?: string | null;
+  overlayArtifactId?: string | null;
+  edits?: Array<Record<string, unknown>>;
 }
 
 export type RebuildServiceResult<T> =

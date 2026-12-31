@@ -37,6 +37,9 @@ export interface RebuildRunnerLifecycleEvent {
   timestampIso: string;
   errorCode?: string | null;
   output?: RebuildJobOutputInfo | null;
+  externalBuildId?: string | null;
+  correlationId?: string | null;
+  callbackUrl?: string | null;
 }
 
 export type RebuildRunnerStageExecutor = (params: {
@@ -102,6 +105,9 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
         timestampIso: new Date().toISOString(),
         errorCode: extra?.errorCode ?? null,
         output: extra?.output ?? null,
+        externalBuildId: job.externalBuildId ?? null,
+        correlationId: job.correlationId ?? null,
+        callbackUrl: job.callbackUrl ?? null,
       });
     } catch {
       // Telemetry callbacks must never crash worker execution.
@@ -207,22 +213,79 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
         stage: 'PACKAGE_APK',
       });
 
-      const hasTransformations = job.transformations.length > 0;
-      if (hasTransformations) {
+      const hasOverlayArtifact = Boolean(job.overlayArtifactId && job.overlayArtifactId.trim());
+      const hasInlineEdits = Boolean(job.edits && job.edits.length > 0);
+      const hasTransformMetadataOnly = !hasOverlayArtifact && !hasInlineEdits && job.transformations.length > 0;
+      if (hasTransformMetadataOnly) {
+        await fail(
+          'MISSING_TRANSFORM_PAYLOAD',
+          'Job declares transformation metadata without an overlayArtifactId or inline edits payload.',
+          'APPLY_EDITS',
+        );
+        return;
+      }
+
+      if (hasOverlayArtifact || hasInlineEdits) {
+        const applyPayload: Record<string, unknown> = {
+          ownerId: job.ownerId,
+          stagingDirRelativePath: stagingRel,
+        };
+        if (hasOverlayArtifact) {
+          const resolvedOverlay = options.artifactStore.getArtifact(job.overlayArtifactId!.trim(), job.ownerId);
+          if (!resolvedOverlay.ok) {
+            await fail(resolvedOverlay.code, resolvedOverlay.message, 'APPLY_EDITS');
+            return;
+          }
+          if (resolvedOverlay.data.projectId !== job.projectId) {
+            await fail(
+              'TENANT_SCOPE_MISMATCH',
+              'Referenced overlayArtifactId belongs to a different project.',
+              'APPLY_EDITS',
+            );
+            return;
+          }
+          applyPayload.overlayArtifactRelativePath = resolvedOverlay.data.relativePath;
+        } else if (hasInlineEdits) {
+          applyPayload.edits = job.edits;
+        }
         const overlayRes = await options.executeStage({
           stage: 'APPLY_EDITS',
           projectId: job.projectId,
           sourceApkSha256: job.sourceApkSha256,
-          payload: {
-            ownerId: job.ownerId,
-            stagingDirRelativePath: stagingRel,
-            transformations: job.transformations,
-          },
+          payload: applyPayload,
         });
         if (!overlayRes.ok) {
           await fail(overlayRes.code, overlayRes.message, 'APPLY_EDITS');
           return;
         }
+      }
+
+      const needsResourceCompile =
+        job.operations.includes('RESOURCE_EDIT') || job.operations.includes('MANIFEST_EDIT');
+      let compiledResourcesRel: string | undefined;
+      let compiledResourcesSha: string | undefined;
+      if (needsResourceCompile) {
+        if (isAbortError(signal)) return;
+        const compiledRel = path.posix.join(scratchRel, 'compiled-resources.flata');
+        const resCompile = await options.executeStage({
+          stage: 'REBUILD_RESOURCES',
+          projectId: job.projectId,
+          sourceApkSha256: job.sourceApkSha256,
+          payload: {
+            ownerId: job.ownerId,
+            stagingDirRelativePath: stagingRel,
+            outputResourcesRelativePath: compiledRel,
+          },
+        });
+        if (!resCompile.ok) {
+          await fail(resCompile.code, resCompile.message, 'REBUILD_RESOURCES');
+          return;
+        }
+        compiledResourcesRel = compiledRel;
+        compiledResourcesSha =
+          typeof resCompile.data.output?.sha256Hex === 'string'
+            ? resCompile.data.output.sha256Hex
+            : undefined;
       }
 
       if (isAbortError(signal)) return;
@@ -234,6 +297,8 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
           ownerId: job.ownerId,
           stagingDirRelativePath: stagingRel,
           outputApkRelativePath: unsignedApkRel,
+          ...(compiledResourcesRel ? { compiledResourcesRelativePath: compiledResourcesRel } : {}),
+          ...(compiledResourcesSha ? { expectedCompiledResourcesSha256: compiledResourcesSha } : {}),
         },
       });
       if (!packageRes.ok) {

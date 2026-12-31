@@ -1036,6 +1036,97 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
   return { server, queue, artifactStore, runner };
 }
 
+export function createLifecycleCallbackPoster(options: {
+  callbackToken?: string;
+  callbackBaseUrl?: string;
+  fetchImpl?: typeof fetch;
+}): (event: RebuildRunnerLifecycleEvent) => Promise<void> {
+  const token = options.callbackToken?.trim() ?? '';
+  const defaultBase = options.callbackBaseUrl?.trim().replace(/\/+$/, '') ?? '';
+  const fetchFn = options.fetchImpl ?? fetch;
+  const seqByBuild = new Map<string, number>();
+
+  const mapState = (state: RebuildJobState): string | undefined => {
+    switch (state) {
+      case 'VALIDATING':
+        return 'WORKER_ACCEPTED';
+      case 'PREPARING':
+      case 'BUILDING':
+      case 'ALIGNING':
+      case 'SIGNING':
+        return 'RUNNING';
+      case 'VERIFYING':
+        return 'VERIFYING';
+      case 'READY':
+        return 'READY';
+      case 'FAILED':
+      case 'DEAD_LETTER':
+        return 'FAILED';
+      case 'CANCELLED':
+        return 'CANCELLED';
+      default:
+        return undefined;
+    }
+  };
+
+  return async (event: RebuildRunnerLifecycleEvent): Promise<void> => {
+    if (!token) return;
+    const targetUrl =
+      event.callbackUrl?.trim() ||
+      (defaultBase && event.externalBuildId?.trim()
+        ? `${defaultBase}/api/rebuild-jobs/${encodeURIComponent(event.externalBuildId.trim())}/events`
+        : '');
+    if (!targetUrl) return;
+    try {
+      const parsed = new URL(targetUrl);
+      const isLoopback =
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '::1');
+      if (parsed.username || parsed.password || (parsed.protocol !== 'https:' && !isLoopback)) {
+        return;
+      }
+    } catch {
+      return;
+    }
+
+    const key = event.externalBuildId?.trim() || event.jobId;
+    const nextSeq = (seqByBuild.get(key) ?? 0) + 1;
+    seqByBuild.set(key, nextSeq);
+
+    const status = mapState(event.state);
+    const body: Record<string, unknown> = {
+      eventId: event.eventId,
+      sequence: nextSeq,
+      workerJobId: event.jobId,
+      attemptNumber: event.attempt,
+      ...(status ? { status } : {}),
+      ...(event.stage ? { stage: event.stage } : {}),
+      checkpointStatus: event.state === 'FAILED' ? 'failed' : 'ok',
+      detail: event.detail,
+      heartbeat: true,
+      ...(event.errorCode ? { errorCode: event.errorCode, errorMessage: event.detail } : {}),
+    };
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      await fetchFn(targetUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch {
+      // Callback delivery errors must never crash worker job execution.
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
 export type { RebuildJobState, RebuildOperation };
 
 // Allow direct execution: `npx tsx server/rebuild/hostServer.ts` or compiled JS.
@@ -1051,6 +1142,8 @@ if (isDirectMain) {
   const allowedOrigin = process.env.REA_REBUILD_ALLOWED_ORIGIN || '';
   const workspaceRoot = process.env.REA_REBUILD_WORKSPACE_ROOT || '';
   const tenantSigningSecret = process.env.REA_REBUILD_TENANT_SECRET || '';
+  const callbackToken = process.env.REA_REBUILD_CALLBACK_TOKEN || bearerToken;
+  const callbackBaseUrl = process.env.REA_REBUILD_CALLBACK_BASE_URL || '';
   const requireTenantAssertion =
     process.env.REA_REBUILD_REQUIRE_TENANT_ASSERTION === 'true' || Boolean(tenantSigningSecret.trim());
   const signingProfiles = parseSigningProfilesFromEnv(process.env.REA_SIGNING_PROFILES_JSON);
@@ -1058,6 +1151,7 @@ if (isDirectMain) {
   const rawMaxJobDisk = Number(process.env.REA_REBUILD_MAX_JOB_DISK_BYTES);
   const durableQueue = process.env.REA_REBUILD_DURABLE_QUEUE !== 'false';
   const toolchainDigestFilePath = process.env.REA_TOOLCHAIN_DIGESTS_PATH || undefined;
+  const onJobLifecycleEvent = createLifecycleCallbackPoster({ callbackToken, callbackBaseUrl });
   const { server, queue } = createHostRebuildServer({
     bearerToken,
     allowedOrigin,
@@ -1069,11 +1163,12 @@ if (isDirectMain) {
     maxWorkspaceBytes: Number.isFinite(rawMaxWorkspace) && rawMaxWorkspace >= 0 ? rawMaxWorkspace : undefined,
     maxJobDiskBytes: Number.isFinite(rawMaxJobDisk) && rawMaxJobDisk >= 0 ? rawMaxJobDisk : undefined,
     toolchainDigestFilePath,
+    onJobLifecycleEvent,
   });
   server.listen(port, host, () => {
     // Print startup notice without ever logging secret token values or keystore paths.
     console.log(
-      `REA Isolated Host Rebuild Server listening on http://${host}:${port} (authConfigured=${Boolean(bearerToken)}, tenantIsolation=${requireTenantAssertion}, workspaceConfigured=${Boolean(workspaceRoot)}, durableQueue=${queue.isDurable()}, signingProfiles=${signingProfiles.length})`,
+      `REA Isolated Host Rebuild Server listening on http://${host}:${port} (authConfigured=${Boolean(bearerToken)}, tenantIsolation=${requireTenantAssertion}, workspaceConfigured=${Boolean(workspaceRoot)}, durableQueue=${queue.isDurable()}, signingProfiles=${signingProfiles.length}, callbacksConfigured=${Boolean(callbackToken)})`,
     );
   });
 }

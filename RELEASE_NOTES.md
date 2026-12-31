@@ -1,3 +1,16 @@
+# REA v2.1.32 (`versionCode: 259`, tag `v2.1.32`)
+
+- **Version:** `2.1.32` (`versionCode: 259`, tag `v2.1.32`)
+- **Posture:** **`NO-GO`** (public production promotion remains blocked until remote GitHub Actions CI, live Codespaces worker health, pinned `BAKSMALI_SHA256`/`SMALI_SHA256` checksums, and physical Android 12–16 device acceptance tests pass).
+- **End-to-End Audit Remediation & Unblocking (`v2.1.32`):**
+  - Fixed critical runtime crash in `GET /api/rebuild-jobs/:buildId/download?stream=1` (`server.ts`) by passing `{ secret, tenantId, buildId }` to `signTenantAssertion(...)`.
+  - Added `tsconfig.server.json` and `npm run typecheck:server` so `server.ts` and `server/**/*.ts` are typechecked alongside `src/`.
+  - Aligned the `APPLY_EDITS` and callback contract across `server/multiAgent/rebuildDispatcher.ts`, `server/rebuild/contracts.ts`, `server/rebuild/jobQueue.ts`, `server/rebuild/jobRunner.ts`, and `server/rebuild/hostServer.ts` (forwards validated HTTPS/loopback `callbackUrl`, `overlayArtifactId`, and inline `edits`, fails closed with `MISSING_TRANSFORM_PAYLOAD` on bare metadata, runs `REBUILD_RESOURCES` prior to `PACKAGE_APK` for resource/manifest edits, and posts authenticated monotonic lifecycle callbacks).
+  - Wired `buildSplitDeliveryManifest()` (`server/rebuild/splitApkPackager.ts`) into `VERIFY_OUTPUT` and wired `buildDecompilationCompletenessLedger()` + `recordEntryDecodeFailures()` into `src/engines/decompilerEngine.ts`.
+  - Unblocked all 6 Workforce V2 flags (`"true"`) in `render.yaml` to match `featureFlags.ts` and `.env.example`, and added `sync: false` placeholders for `GITHUB_CODESPACES_TOKEN` and `REA_REBUILD_*` worker variables (`REA_SIGNING_PROFILES_JSON` included).
+  - Removed stale `package-lock.json` (`bun.lock` is authoritative).
+  - Resolved all 3 failing tests (`auditBatch6StageGraphAndSplits.test.ts`, `uiBatch10FullRegressionGate.test.ts`, `workforceBatch7ScaleAndIsolation.test.ts`) and added `src/engines/auditFixBatchV2132.test.ts`.
+
 # REA v2.1.31 (`versionCode: 258`, tag `v2.1.31`)
 
 - **Version:** `2.1.31` (`versionCode: 258`, tag `v2.1.31`)

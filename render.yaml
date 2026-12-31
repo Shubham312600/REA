@@ -89,22 +89,37 @@ services:
         sync: false
       - key: REA_SESSION_ENCRYPTION_KEY
         sync: false
-      # Hierarchical Hybrid Multi-Agent Workforce V2 flags (all default off for safe staged rollout)
+      # Hierarchical Hybrid Multi-Agent Workforce V2 flags (enabled to match featureFlags.ts and .env.example)
       - key: REA_FF_WORKFORCE_V2
-        value: "false"
+        value: "true"
       - key: REA_FF_REPO_INTEL
-        value: "false"
+        value: "true"
       - key: REA_FF_TASK_SWARMS
-        value: "false"
+        value: "true"
       - key: REA_FF_ISOLATED_WORKSPACES
-        value: "false"
+        value: "true"
       - key: REA_FF_WAR_ROOM_LIVE
-        value: "false"
+        value: "true"
       - key: REA_FF_MISSION_MODE
-        value: "false"
+        value: "true"
       # Optional live OSV.dev advisory lookup for supply-chain auditing (default off)
       - key: REA_FF_LIVE_ADVISORIES
         value: "false"
+      # Optional GitHub Codespaces & isolated host rebuild worker integration (set in Render Dashboard)
+      - key: GITHUB_CODESPACES_TOKEN
+        sync: false
+      - key: REA_REBUILD_WORKER_URL
+        sync: false
+      - key: REA_REBUILD_BEARER_TOKEN
+        sync: false
+      - key: REA_REBUILD_TENANT_SECRET
+        sync: false
+      - key: REA_REBUILD_REQUIRE_TENANT_ASSERTION
+        sync: false
+      - key: REA_REBUILD_CALLBACK_TOKEN
+        sync: false
+      - key: REA_SIGNING_PROFILES_JSON
+        sync: false
 
 databases:
   - name: apk-inspector-rea-db

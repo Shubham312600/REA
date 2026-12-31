@@ -154,7 +154,11 @@ export function createRebuildDispatcher(config: RebuildDispatcherConfig = {}) {
         },
       });
       const operations = mapBuildRecordToWorkerOperations(record);
-      const body = {
+      const callbackBase = config.callbackBaseUrl?.trim().replace(/\/+$/, '') ?? '';
+      const callbackUrl = callbackBase
+        ? `${callbackBase}/api/rebuild-jobs/${encodeURIComponent(record.buildId)}/events`
+        : undefined;
+      const body: Record<string, unknown> = {
         projectId: record.projectId,
         sourceApkSha256: record.sourceApkSha256,
         operations,
@@ -164,6 +168,7 @@ export function createRebuildDispatcher(config: RebuildDispatcherConfig = {}) {
         correlationId: record.correlationId ?? record.buildId,
         externalBuildId: record.buildId,
         maxRetries: record.maxRetries,
+        ...(callbackUrl ? { callbackUrl } : {}),
       };
       const res = await fetchFn(`${validatedBaseUrl}/v1/rebuild/jobs`, {
         method: 'POST',

@@ -523,6 +523,7 @@ export interface DecompilerProjectData {
   resources: DecodedResourceEntry[];
   xmlDocuments: { path: string; content: string; type: string }[];
   dexVersions: { dexFileName: string; version: string; classCount: number; methodCount: number; stringCount: number; warnings: string[] }[];
+  completenessLedger?: import('../features/apkBuild/decompilationCompletenessLedger').DecompilationCompletenessLedger;
 }
 
 // Explorer & Search Models
