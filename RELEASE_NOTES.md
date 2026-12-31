@@ -1,3 +1,13 @@
+# REA v2.1.14 (`versionCode: 241`, tag `v2.1.14`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Fix — Parse `minSdkVersion` in `aapt2 dump badging` & `xmltree` Fallback:**
+  - Fixed the CI failure in **Verify signed APK, certificate fingerprint, and generate checksum + manifest** (`ERROR: Unexpected minSdkVersion='missing' (expected 24..26)`) on `v2.1.13`: newer `aapt2` (Build-Tools 37) emits `minSdkVersion:'26'` rather than legacy `sdkVersion:'26'`, so the `sdkVersion:`-only regex returned empty.
+  - Updated `.github/workflows/android-apk.yml` and `.github/workflows/android-candidate.yml` to match both `sdkVersion:` and `minSdkVersion:`, fall back to parsing `android:minSdkVersion` (hex `0x1a` → decimal `26`) from `aapt2 dump xmltree`, and print the `uses-sdk` block if missing/out of range.
+  - Added regression assertions in `src/engines/androidAndRenderFixes.test.ts`.
+  - Bumped version from `2.1.13` (`versionCode: 240`) to **`2.1.14` (`versionCode: 241`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.14`) via the GitHub panel to trigger the **Public Android Release** workflow.
+
 # REA v2.1.13 (`versionCode: 240`, tag `v2.1.13`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*

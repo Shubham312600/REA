@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag matching v<package.json version> (e.g., v2.1.13)'
+        description: 'Release tag matching v<package.json version> (e.g., v2.1.14)'
         type: string
         required: true
       confirm_public_release:
@@ -160,7 +160,7 @@ jobs:
           test -x "$ZIPALIGN" && test -x "$AAPT2"
           "$ZIPALIGN" -c 4 "$DEBUG_APK"
           DEBUG_BADGING="$("$AAPT2" dump badging "$DEBUG_APK")"
-          printf '%s\n' "$DEBUG_BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:)"
+          printf '%s\n' "$DEBUG_BADGING" | grep -E "^(package:|sdkVersion:|minSdkVersion:|targetSdkVersion:)"
           printf '%s\n' "$DEBUG_BADGING" | grep -Fq "package: name='com.aistudio.apkinspector.vkmqtr'"
           mkdir -p ../debug-assets
           cp "$DEBUG_APK" ../debug-assets/app-debug.apk
@@ -366,23 +366,28 @@ jobs:
           print("ZIP integrity and uncompressed resources.arsc verified.")
           PY
           BADGING="$("$AAPT2" dump badging "$APK")"
-          printf '%s\n' "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|application-label:|launchable-activity:|native-code:)"
+          printf '%s\n' "$BADGING" | grep -E "^(package:|sdkVersion:|minSdkVersion:|targetSdkVersion:|application-label:|launchable-activity:|native-code:)"
           printf '%s\n' "$BADGING" | grep -Fq "package: name='com.aistudio.apkinspector.vkmqtr'"
           printf '%s\n' "$BADGING" | grep -Fq "versionCode='${VERSION_CODE}'"
           printf '%s\n' "$BADGING" | grep -Fq "versionName='${VERSION_NAME}'"
           printf '%s\n' "$BADGING" | grep -q "^application-label:" || { echo "ERROR: APK badging is missing application-label."; exit 1; }
           printf '%s\n' "$BADGING" | grep -q "^launchable-activity:" || { echo "ERROR: APK badging is missing launchable-activity."; exit 1; }
-          MIN_SDK="$(printf '%s\n' "$BADGING" | sed -nE "s/^sdkVersion:'([0-9]+)'.*/\1/p" | head -n 1)"
+          MANIFEST_TREE="$("$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml)"
+          MIN_SDK="$(printf '%s\n' "$BADGING" | sed -nE "s/^(sdkVersion|minSdkVersion):'([0-9]+)'.*/\2/p" | head -n 1)"
+          if [[ -z "$MIN_SDK" ]]; then
+            MIN_SDK="$(printf '%s\n' "$MANIFEST_TREE" | sed -nE "s/.*android:minSdkVersion\(0x[0-9a-f]+\)=\(type 0x10\)(0x[0-9a-fA-F]+).*/\1/p" | head -n 1 | xargs -r printf '%d' 2>/dev/null || true)"
+          fi
           if [[ -z "$MIN_SDK" || "$MIN_SDK" -lt 24 || "$MIN_SDK" -gt 26 ]]; then
             echo "ERROR: Unexpected minSdkVersion='${MIN_SDK:-missing}' (expected 24..26)."
+            printf '%s\n' "$MANIFEST_TREE" | grep -A 4 -E 'uses-sdk' || true
             exit 1
           fi
+          echo "Verified minSdkVersion=${MIN_SDK}"
           TARGET_SDK="$(printf '%s\n' "$BADGING" | sed -nE "s/^targetSdkVersion:'([0-9]+)'.*/\1/p" | head -n 1)"
           if [[ -z "$TARGET_SDK" || "$TARGET_SDK" -lt 26 || "$TARGET_SDK" -gt 36 ]]; then
             echo "ERROR: Invalid or preview targetSdkVersion='${TARGET_SDK:-missing}' (expected <= 36)."
             exit 1
           fi
-          MANIFEST_TREE="$("$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml)"
           if printf '%s\n' "$MANIFEST_TREE" | grep -Eq 'android:testOnly\(0x[0-9a-f]+\)=\(type 0x12\)(0xffffffff|true|-1)'; then
             echo "ERROR: Release APK has android:testOnly=true."
             exit 1

@@ -138,6 +138,8 @@ android {
       assert.match(wf, /unzip -t "\$APK"/, `${wfPath} must verify ZIP CRC archive integrity`);
       assert.match(wf, /resources\.arsc.*ZIP_STORED|info\.compress_type != zipfile\.ZIP_STORED/, `${wfPath} must verify resources.arsc is stored uncompressed`);
       assert.match(wf, /"\$AAPT2" dump badging/, `${wfPath} must inspect APK badging with aapt2`);
+      assert.match(wf, /\(sdkVersion\|minSdkVersion\):'/, `${wfPath} must parse both sdkVersion and minSdkVersion from aapt2 dump badging`);
+      assert.match(wf, /android:minSdkVersion\\\(/, `${wfPath} must fall back to xmltree for minSdkVersion`);
       assert.match(wf, /android:testOnly/, `${wfPath} must reject android:testOnly=true`);
       assert.match(wf, /android:debuggable/, `${wfPath} must reject android:debuggable=true`);
       assert.match(wf, /"\$TARGET_SDK" -lt 26 \|\| "\$TARGET_SDK" -gt 36/, `${wfPath} must reject preview targetSdkVersion > 36`);
