@@ -60,7 +60,7 @@ if [[ -n "${REA_SIGNING_KEYSTORE_HOST_PATH:-}" ]]; then
   SIGNING_ENABLED=1
 fi
 
-echo "Starting REA Batch 8 Host Rebuild Worker (no container RAM cap)..."
+echo "Starting REA Batch 8 Host Rebuild Worker (3072m container RAM limit)..."
 if [[ "$SIGNING_ENABLED" -eq 1 ]]; then
   docker compose -f server/rebuild/docker-compose.yml -f server/rebuild/docker-compose.signing.yml up -d --build
 else

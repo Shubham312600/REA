@@ -1,3 +1,13 @@
+# REA v2.1.24 (`versionCode: 251`, tag `v2.1.24`)
+
+- **Promotion Decision:** `NO-GO` *(External Batch 9 execution remains **`BLOCKED` / `NOT TESTED`** inside this container — no `.git`, Docker daemon, live Codespace worker credentials, or physical Android 12–16 device are attached).*
+- **Batch 9 — External Acceptance Gate Runner & Evidence Validator:**
+  - Added `scripts/verify-external-batch9.mjs` (`rea.batch9_external_acceptance.v1`) to probe `.git`, Docker, `adb` devices, and worker env configuration honestly without printing secret values, validate owner-supplied `RuntimeEvidenceRecord` JSON files (rejecting forbidden secret/shell keys and fabricated physical Android 12–16 `PASS` claims), and exit `1` under `--require-go` until all 3 external gates pass.
+  - Updated stale container RAM cap log line in `scripts/start-codespace-worker.sh` to match the `3072m` limit in `server/rebuild/docker-compose.yml`.
+  - Added `src/engines/auditBatch9ExternalGate.test.ts`.
+  - Bumped version from `2.1.23` (`versionCode: 250`) to **`2.1.24` (`versionCode: 251`)** across parity files, docs, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.24`) via the GitHub panel to run remote CI (`docker-rebuild-worker` + Android APK workflows), deploy the Codespace worker (`bash scripts/start-codespace-worker.sh`), and execute the physical Android 12–16 test matrix.
+
 # REA v2.1.23 (`versionCode: 250`, tag `v2.1.23`)
 
 - **Promotion Decision:** `NO-GO` *(All source-level Remediation Batches 1–8 are implemented; overall posture stays `NO-GO` until live Codespace worker deployment/acceptance run, remote GitHub Actions CI verification, and Batch 9 physical Android 12–16 device acceptance tests are recorded).*
