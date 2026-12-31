@@ -25,6 +25,11 @@ import {
   recordEntryDecodeFailures,
   type EntryDecodeFailureInput,
 } from '../features/apkBuild/decompilationCompletenessLedger';
+import {
+  findClassesNeedingNativeBaksmali,
+  tryRouteDecompileToNativeBaksmali,
+} from '../features/apkBuild/mobileDecompileRouter';
+import type { NativeApkBuildBridge } from '../features/apkBuild/nativeApkBuildBridge';
 import { decodeBinaryXmlToString, decodeStringPool } from './binaryXmlDecoder';
 
 export interface ProguardMapping {
@@ -970,6 +975,10 @@ export interface DecompilerParserHooks {
     bytes: Uint8Array,
     mappingRawText: string | null,
   ) => Promise<ReturnType<typeof parseDexFile>> | ReturnType<typeof parseDexFile>;
+  /** Optional Android native build bridge for automatic Google baksmali escalation on JS limits. */
+  nativeBuildBridge?: NativeApkBuildBridge;
+  /** Automatically route classes exceeding JS opcode/80-insn limits to on-device baksmali (defaults to true when bridge is provided). */
+  autoEscalateNativeBaksmali?: boolean;
 }
 
 export const DEFAULT_ARSC_MAX_ENTRIES = 25000;
@@ -1325,16 +1334,40 @@ export async function runDecompilation(
     const parsed = await (parsers?.parseDex
       ? parsers.parseDex(cleanPath, dexBytes, mappingRawText)
       : parseDexFile(cleanPath, dexBytes, mapping));
+    const dexWarnings = [...parsed.warnings];
+    const escalationNeed = findClassesNeedingNativeBaksmali(parsed.classes);
+    if (
+      escalationNeed.affectedDescriptors.length > 0 &&
+      parsers?.nativeBuildBridge &&
+      parsers.autoEscalateNativeBaksmali !== false
+    ) {
+      onProgress(
+        20 + Math.round(((i + 1) / Math.max(1, dexEntries.length)) * 55),
+        `Escalating ${cleanPath} (${escalationNeed.affectedDescriptors.length} class(es)) to on-device baksmali…`,
+      );
+      const esc = await tryRouteDecompileToNativeBaksmali({
+        projectId: project.id,
+        dexFileName: cleanPath,
+        dexBytes,
+        classDescriptors: escalationNeed.affectedDescriptors,
+        nativeBridge: parsers.nativeBuildBridge,
+      });
+      dexWarnings.push(
+        esc.escalated
+          ? `NATIVE_BAKSMALI_ESCALATED: ${esc.note}`
+          : `NATIVE_BAKSMALI_HINT: ${esc.reason} — ${esc.note}`,
+      );
+    }
     allClasses.push(...parsed.classes);
     totalMethods += parsed.methodCount;
-    warnings.push(...parsed.warnings);
+    warnings.push(...dexWarnings);
     decodedPaths.add(cleanPath);
-    if (parsed.warnings.length > 0) {
-      const hasFatal = parsed.warnings.some((w) => /INVALID|BOUNDS|UNSUPPORTED_VERSION/i.test(w));
+    if (dexWarnings.length > 0) {
+      const hasFatal = dexWarnings.some((w) => /INVALID|BOUNDS|UNSUPPORTED_VERSION/i.test(w));
       decodeFailures.push({
         normalizedPath: cleanPath,
         severity: hasFatal ? 'unsupported' : 'partial',
-        reason: parsed.warnings[0]!,
+        reason: dexWarnings[0]!,
       });
     }
     dexVersions.push({
@@ -1343,7 +1376,7 @@ export async function runDecompilation(
       classCount: parsed.classes.length,
       methodCount: parsed.methodCount,
       stringCount: parsed.stringCount,
-      warnings: parsed.warnings,
+      warnings: dexWarnings,
     });
     await new Promise((r) => setTimeout(r, 0));
   }

@@ -95,6 +95,11 @@ import type { RunRecord } from './multiAgent/types';
 import { resolveAiApiUrl } from './reaAgentClient';
 import { getStoredNativeSessionToken } from '../github/githubClient';
 import {
+  assessJsDecompileCompleteness,
+  tryRouteDecompileToNativeBaksmali,
+  type MobileBaksmaliEscalationResult,
+} from '../apkBuild/mobileDecompileRouter';
+import {
   createNativeApkBuildBridge,
   type NativeApkBuildBridge,
 } from '../apkBuild/nativeApkBuildBridge';
@@ -1122,10 +1127,32 @@ export async function executeReaTool(
         const smaliKey = `smali:${cls.descriptor}`;
         const latestRev = revisions.get(smaliKey) ?? null;
         const smaliCode = latestRev ? latestRev.content : cls.smaliCode;
+        const completeness = assessJsDecompileCompleteness(cls);
+        let nativeBaksmaliEscalation: MobileBaksmaliEscalationResult | undefined;
+        if (completeness.shouldEscalateToBaksmali && format !== 'JAVA_LIKE') {
+          const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+          if (bridge.isAvailable) {
+            const dexBytes = await localStore.getExtractedEntry(project.id, cls.dexFileName).catch(() => null);
+            nativeBaksmaliEscalation = await tryRouteDecompileToNativeBaksmali({
+              projectId: project.id,
+              dexFileName: cls.dexFileName,
+              dexBytes,
+              classDescriptors: [cls.descriptor],
+              nativeBridge: bridge,
+            });
+          } else {
+            nativeBaksmaliEscalation = {
+              escalated: false,
+              provider: 'js_disassembler',
+              reason: 'NATIVE_BRIDGE_UNAVAILABLE',
+              note: 'JS disassembler hit opcode/length limits. Open on the Android mobile app or run native_disassemble_dex for full Google baksmali output.',
+            };
+          }
+        }
 
         return {
           ok: true,
-          summary: `Read ${cls.effectiveDisplayName}${latestRev ? ` (Smali rev #${latestRev.workingRevisionNumber})` : ''}.`,
+          summary: `Read ${cls.effectiveDisplayName}${latestRev ? ` (Smali rev #${latestRev.workingRevisionNumber})` : ''}${nativeBaksmaliEscalation?.escalated ? ' [auto-escalated to on-device baksmali]' : completeness.shouldEscalateToBaksmali ? ' [JS limit hit — baksmali recommended]' : ''}.`,
           data: {
             classId: cls.classId,
             descriptor: cls.descriptor,
@@ -1140,6 +1167,8 @@ export async function executeReaTool(
             stringConstants: cls.stringConstants.slice(0, 80),
             javaLike: format === 'SMALI' ? undefined : sliceLines(cls.javaLikeCode, startLine, maxLines),
             smali: format === 'JAVA_LIKE' ? undefined : sliceLines(smaliCode, startLine, maxLines),
+            decompileCompleteness: completeness,
+            ...(nativeBaksmaliEscalation ? { nativeBaksmaliEscalation } : {}),
           },
         };
       }

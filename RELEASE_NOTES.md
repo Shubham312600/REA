@@ -1,3 +1,13 @@
+# REA v2.1.36 (`versionCode: 263`, tag `v2.1.36`)
+
+- **Version:** `2.1.36` (`versionCode: 263`, tag `v2.1.36`)
+- **Batch 4 — Mobile Decompile Routing (`v2.1.36`):**
+  - Added `src/features/apkBuild/mobileDecompileRouter.ts` to detect when the browser JS DEX disassembler hits unsupported opcodes, bytecode truncation, or 80-instruction / 600-unit limits and automatically route affected classes/DEX files to on-device Google `baksmali` via `ReaApkBuilderPlugin`.
+  - Wired automatic escalation and honest completeness reporting into both `runDecompilation()` (`src/engines/decompilerEngine.ts`) and AI tool `read_class_code` (`src/features/ai/reaToolExecutor.ts`).
+  - On web browsers where the native Android bridge is unavailable, reports `NATIVE_BRIDGE_UNAVAILABLE` truthfully with mobile/worker guidance instead of fabricating Smali.
+  - Completes all 4 batches of the mobile-app-focused plan (`v2.1.33`–`v2.1.36`). Release decision remains **`NO-GO`** pending external GitHub Actions CI compilation, live Codespace worker `/health`, pinned `BAKSMALI_SHA256`/`SMALI_SHA256`, and physical Android 12–16 device acceptance tests.
+
+---
 # REA v2.1.35 (`versionCode: 262`, tag `v2.1.35`)
 
 - **Version:** `2.1.35` (`versionCode: 262`, tag `v2.1.35`)
