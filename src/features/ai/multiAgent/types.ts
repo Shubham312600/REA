@@ -362,6 +362,7 @@ export interface TaskRecord {
   timeoutAt: string | null;
   requiresApproval: boolean;
   readOnly: boolean;
+  requiredTools?: string[];
   changeSetId?: string;
   timing: TaskTimingMetrics;
   lastError?: string;

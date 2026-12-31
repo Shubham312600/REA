@@ -1,3 +1,15 @@
+# REA v2.1.15 (`versionCode: 242`, tag `v2.1.15`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Fix — Strictly Enforce `requiredTools` & Verified APK Compile Evidence in Team AI:**
+  - Added pure completion-evidence evaluator `src/features/ai/multiAgent/completionEvidence.ts` enforcing that every declared `requiredTools` entry actually executes and succeeds through the tool broker before a task can be marked `COMPLETED`.
+  - Retained `requiredTools` on `TaskRecord` (`src/features/ai/multiAgent/types.ts` and `server/multiAgent/orchestrator.ts`) and tracked broker-verified tool executions (`ObservedToolExecution`) inside `executeSingleTask`.
+  - For Autonomy Level 4 `task_dev_compile`, completion now strictly requires: `codespace_worker_health` reporting `health.deployed === true`, `codespace_upload_active_apk` returning `artifactId` + 64-char `sha256Hex`, all 5 required rebuild stages succeeding (`DECODE_AND_STAGE`, `PACKAGE_APK`, `ZIPALIGN`, `SIGN_APK`, `VERIFY_OUTPUT`) plus no unresolved failed `APPLY_EDITS` attempt, `SIGN_APK` returning `artifactId` (from `registerOutputArtifact: true`), `sha256Hex`, `signerCertSha256`, `signatureVerifiedIndependently: true`, and `schemesApplied`, `VERIFY_OUTPUT` matching `SIGN_APK` digest with non-failed alignment, and `codespace_download_artifact` downloading the exact matching `artifactId` and `sha256Hex`.
+  - Missing or failed evidence now marks the task `FAILED` (`MISSING_REQUIRED_TOOL_EVIDENCE`), blocks dependent `task_testing` from falsely passing, records `failed_approach` memory, and marks the run `PARTIAL` rather than `COMPLETED` (`all_succeeded`).
+  - Expanded `src/engines/multiAgentLevel4Compile.test.ts` with negative/positive unit tests and an end-to-end tool-broker integration test verifying both honest failure and verified success.
+  - Bumped version from `2.1.14` (`versionCode: 241`) to **`2.1.15` (`versionCode: 242`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.15`) via the GitHub panel to trigger the **Public Android Release** workflow.
+
 # REA v2.1.14 (`versionCode: 241`, tag `v2.1.14`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*

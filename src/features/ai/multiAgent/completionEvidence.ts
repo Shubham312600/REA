@@ -1,0 +1,344 @@
+export const LEVEL_4_COMPILE_TASK_ID = 'task_dev_compile' as const;
+
+export const LEVEL_4_COMPILE_REQUIRED_TOOLS = [
+  'codespace_worker_health',
+  'codespace_upload_active_apk',
+  'codespace_run_rebuild_stage',
+  'codespace_download_artifact',
+] as const;
+
+export const LEVEL_4_COMPILE_REQUIRED_STAGES = [
+  'DECODE_AND_STAGE',
+  'PACKAGE_APK',
+  'ZIPALIGN',
+  'SIGN_APK',
+  'VERIFY_OUTPUT',
+] as const;
+
+export interface ObservedToolExecution {
+  toolName: string;
+  ok: boolean;
+  summary: string;
+  args?: Record<string, unknown>;
+  data?: unknown;
+  error?: string;
+}
+
+export interface TaskCompletionEvidenceResult {
+  ok: boolean;
+  requiredTools: string[];
+  missingTools: string[];
+  failedTools: string[];
+  missingStages: string[];
+  failedStages: string[];
+  missingArtifacts: string[];
+  reasons: string[];
+}
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function isSha256Hex(value: unknown): value is string {
+  return typeof value === 'string' && SHA256_HEX_RE.test(value.trim());
+}
+
+function extractStageName(exec: ObservedToolExecution): string | null {
+  if (isRecord(exec.data)) {
+    const fromData = asNonEmptyString(exec.data['stage']);
+    if (fromData) return fromData.toUpperCase();
+  }
+  if (isRecord(exec.args)) {
+    const fromArgs = asNonEmptyString(exec.args['stage']);
+    if (fromArgs) return fromArgs.toUpperCase();
+  }
+  return null;
+}
+
+function extractStageOutput(exec: ObservedToolExecution): Record<string, unknown> | null {
+  if (!isRecord(exec.data)) return null;
+  const output = exec.data['output'];
+  return isRecord(output) ? output : null;
+}
+
+function hasVerifiedSchemes(output: Record<string, unknown>): boolean {
+  const schemes = output['schemesApplied'];
+  if (Array.isArray(schemes)) {
+    return schemes.some((s) => typeof s === 'string' && s.trim().length > 0);
+  }
+  return false;
+}
+
+export function getEffectiveRequiredTools(
+  taskId: string,
+  requiredTools?: readonly string[],
+): string[] {
+  const out = new Set<string>();
+  if (Array.isArray(requiredTools)) {
+    for (const tool of requiredTools) {
+      const clean = asNonEmptyString(tool);
+      if (clean) out.add(clean);
+    }
+  }
+  if (taskId === LEVEL_4_COMPILE_TASK_ID) {
+    for (const tool of LEVEL_4_COMPILE_REQUIRED_TOOLS) {
+      out.add(tool);
+    }
+  }
+  return Array.from(out);
+}
+
+/**
+ * Pure gate verifying that a task's declared `requiredTools` actually executed
+ * via the tool broker and succeeded, and that `task_dev_compile` produced
+ * verifiable end-to-end APK build, signing, alignment, and download evidence.
+ * Free-form agent text and passive/pre-executed steps are intentionally excluded.
+ */
+export function evaluateTaskCompletionEvidence(input: {
+  taskId: string;
+  requiredTools?: readonly string[];
+  executions: readonly ObservedToolExecution[];
+}): TaskCompletionEvidenceResult {
+  const requiredTools = getEffectiveRequiredTools(input.taskId, input.requiredTools);
+  if (requiredTools.length === 0) {
+    return {
+      ok: true,
+      requiredTools: [],
+      missingTools: [],
+      failedTools: [],
+      missingStages: [],
+      failedStages: [],
+      missingArtifacts: [],
+      reasons: [],
+    };
+  }
+
+  const missingTools: string[] = [];
+  const failedTools: string[] = [];
+  const missingStages: string[] = [];
+  const failedStages: string[] = [];
+  const missingArtifacts: string[] = [];
+  const reasons: string[] = [];
+
+  for (const toolName of requiredTools) {
+    const calls = input.executions.filter((e) => e.toolName === toolName);
+    if (calls.length === 0) {
+      missingTools.push(toolName);
+      reasons.push(`Required tool "${toolName}" was never executed.`);
+      continue;
+    }
+    if (!calls.some((c) => c.ok)) {
+      failedTools.push(toolName);
+      const last = calls[calls.length - 1]!;
+      const detail = asNonEmptyString(last.error) ?? asNonEmptyString(last.summary);
+      reasons.push(
+        `Required tool "${toolName}" did not succeed${detail ? `: ${detail}` : '.'}`,
+      );
+    }
+  }
+
+  if (input.taskId === LEVEL_4_COMPILE_TASK_ID) {
+    // 1. Worker health must explicitly report deployed: true
+    const healthOkCalls = input.executions.filter(
+      (e) => e.toolName === 'codespace_worker_health' && e.ok,
+    );
+    if (healthOkCalls.length > 0) {
+      const hasDeployedWorker = healthOkCalls.some((e) => {
+        if (!isRecord(e.data)) return false;
+        const health = e.data['health'];
+        return isRecord(health) && health['deployed'] === true;
+      });
+      if (!hasDeployedWorker) {
+        missingArtifacts.push('codespace_worker_deployed');
+        reasons.push(
+          'codespace_worker_health did not confirm Android build tools are deployed (health.deployed !== true).',
+        );
+      }
+    }
+
+    // 2. Upload must return artifactId and 64-char SHA-256
+    const uploadOkCalls = input.executions.filter(
+      (e) => e.toolName === 'codespace_upload_active_apk' && e.ok,
+    );
+    if (uploadOkCalls.length > 0) {
+      const hasValidUpload = uploadOkCalls.some(
+        (e) =>
+          isRecord(e.data) &&
+          asNonEmptyString(e.data['artifactId']) !== null &&
+          isSha256Hex(e.data['sha256Hex']),
+      );
+      if (!hasValidUpload) {
+        missingArtifacts.push('uploaded_apk_artifact');
+        reasons.push(
+          'codespace_upload_active_apk did not return a valid artifactId and 64-char sha256Hex.',
+        );
+      }
+    }
+
+    // 3. Required Codespace rebuild stages must all execute and succeed
+    const stageCalls = input.executions.filter(
+      (e) => e.toolName === 'codespace_run_rebuild_stage',
+    );
+    const stageOkByName = new Map<string, ObservedToolExecution[]>();
+    const stageAnyByName = new Map<string, ObservedToolExecution[]>();
+    for (const call of stageCalls) {
+      const stage = extractStageName(call);
+      if (!stage) continue;
+      const allList = stageAnyByName.get(stage) ?? [];
+      allList.push(call);
+      stageAnyByName.set(stage, allList);
+      if (call.ok) {
+        const okList = stageOkByName.get(stage) ?? [];
+        okList.push(call);
+        stageOkByName.set(stage, okList);
+      }
+    }
+
+    for (const stage of LEVEL_4_COMPILE_REQUIRED_STAGES) {
+      const attempted = stageAnyByName.get(stage) ?? [];
+      const succeeded = stageOkByName.get(stage) ?? [];
+      if (attempted.length === 0) {
+        missingStages.push(stage);
+        reasons.push(`Required rebuild stage "${stage}" was never executed.`);
+      } else if (succeeded.length === 0) {
+        failedStages.push(stage);
+        const last = attempted[attempted.length - 1]!;
+        const detail = asNonEmptyString(last.error) ?? asNonEmptyString(last.summary);
+        reasons.push(
+          `Required rebuild stage "${stage}" failed${detail ? `: ${detail}` : '.'}`,
+        );
+      }
+    }
+
+    // If APPLY_EDITS was attempted, fail if every attempt failed
+    const applyAttempted = stageAnyByName.get('APPLY_EDITS') ?? [];
+    const applySucceeded = stageOkByName.get('APPLY_EDITS') ?? [];
+    if (applyAttempted.length > 0 && applySucceeded.length === 0) {
+      failedStages.push('APPLY_EDITS');
+      reasons.push('Optional rebuild stage "APPLY_EDITS" was attempted but never succeeded.');
+    }
+
+    // 4. SIGN_APK output must confirm independent verification, registered artifactId, SHA-256, signer cert SHA-256, and schemes
+    const signOkCalls = stageOkByName.get('SIGN_APK') ?? [];
+    let verifiedSignArtifactId: string | null = null;
+    let verifiedSignSha256: string | null = null;
+    if (signOkCalls.length > 0) {
+      const validSign = signOkCalls.find((call) => {
+        const out = extractStageOutput(call);
+        if (!out) return false;
+        return (
+          out['signatureVerifiedIndependently'] === true &&
+          isSha256Hex(out['signerCertSha256']) &&
+          asNonEmptyString(out['artifactId']) !== null &&
+          isSha256Hex(out['sha256Hex']) &&
+          hasVerifiedSchemes(out)
+        );
+      });
+      if (!validSign) {
+        missingArtifacts.push('signed_apk_evidence');
+        reasons.push(
+          'SIGN_APK did not return complete verification evidence (artifactId from registerOutputArtifact: true, sha256Hex, signerCertSha256, signatureVerifiedIndependently: true, and schemesApplied).',
+        );
+      } else {
+        const out = extractStageOutput(validSign)!;
+        verifiedSignArtifactId = asNonEmptyString(out['artifactId']);
+        verifiedSignSha256 = (out['sha256Hex'] as string).trim().toLowerCase();
+      }
+    }
+
+    // 5. VERIFY_OUTPUT must confirm independent signature verification, digest, schemes, and non-failed alignment
+    const verifyOkCalls = stageOkByName.get('VERIFY_OUTPUT') ?? [];
+    let verifiedOutputSha256: string | null = null;
+    if (verifyOkCalls.length > 0) {
+      const validVerify = verifyOkCalls.find((call) => {
+        const out = extractStageOutput(call);
+        if (!out) return false;
+        if (out['zipAligned'] === false) return false;
+        return (
+          out['signatureVerifiedIndependently'] === true &&
+          isSha256Hex(out['signerCertSha256']) &&
+          isSha256Hex(out['sha256Hex']) &&
+          hasVerifiedSchemes(out)
+        );
+      });
+      if (!validVerify) {
+        missingArtifacts.push('verify_output_evidence');
+        reasons.push(
+          'VERIFY_OUTPUT did not return valid apksigner/alignment verification evidence (signatureVerifiedIndependently: true, signerCertSha256, sha256Hex, schemesApplied, zipAligned !== false).',
+        );
+      } else {
+        const out = extractStageOutput(validVerify)!;
+        verifiedOutputSha256 = (out['sha256Hex'] as string).trim().toLowerCase();
+      }
+    }
+
+    if (
+      verifiedSignSha256 &&
+      verifiedOutputSha256 &&
+      verifiedSignSha256 !== verifiedOutputSha256
+    ) {
+      missingArtifacts.push('verify_sha256_mismatch');
+      reasons.push(
+        `VERIFY_OUTPUT sha256Hex (${verifiedOutputSha256}) does not match SIGN_APK sha256Hex (${verifiedSignSha256}).`,
+      );
+    }
+
+    // 6. Download must return artifactId + 64-char sha256Hex matching SIGN_APK when present
+    const downloadOkCalls = input.executions.filter(
+      (e) => e.toolName === 'codespace_download_artifact' && e.ok,
+    );
+    if (downloadOkCalls.length > 0) {
+      const validDownloads = downloadOkCalls.filter(
+        (e) =>
+          isRecord(e.data) &&
+          asNonEmptyString(e.data['artifactId']) !== null &&
+          isSha256Hex(e.data['sha256Hex']),
+      );
+      if (validDownloads.length === 0) {
+        missingArtifacts.push('downloaded_apk_artifact');
+        reasons.push(
+          'codespace_download_artifact did not return a valid artifactId and 64-char sha256Hex.',
+        );
+      } else if (verifiedSignArtifactId || verifiedSignSha256) {
+        const matched = validDownloads.some((e) => {
+          const data = e.data as Record<string, unknown>;
+          const dlId = asNonEmptyString(data['artifactId']);
+          const dlSha = (data['sha256Hex'] as string).trim().toLowerCase();
+          if (verifiedSignArtifactId && dlId !== verifiedSignArtifactId) return false;
+          if (verifiedSignSha256 && dlSha !== verifiedSignSha256) return false;
+          return true;
+        });
+        if (!matched) {
+          missingArtifacts.push('downloaded_artifact_mismatch');
+          reasons.push(
+            'codespace_download_artifact did not download the exact signed artifactId and sha256Hex produced by SIGN_APK.',
+          );
+        }
+      }
+    }
+  }
+
+  return {
+    ok:
+      missingTools.length === 0 &&
+      failedTools.length === 0 &&
+      missingStages.length === 0 &&
+      failedStages.length === 0 &&
+      missingArtifacts.length === 0,
+    requiredTools,
+    missingTools,
+    failedTools,
+    missingStages,
+    failedStages,
+    missingArtifacts,
+    reasons,
+  };
+}

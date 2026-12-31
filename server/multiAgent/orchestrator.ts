@@ -8,6 +8,7 @@ import {
   createEmptyRunTimingSummary,
   createEmptyTaskTiming,
   evaluateIndependentReviewerGate,
+  evaluateTaskCompletionEvidence,
   formatDuration,
   getAgentDefinition,
   isHumanApproverId,
@@ -33,6 +34,7 @@ import {
   type EffectiveWorkforceFlags,
   type EvidenceRecord,
   type LeadPlan,
+  type ObservedToolExecution,
   type RunRecord,
   type SpecialistRoleId,
   type TaskRecord,
@@ -753,6 +755,9 @@ export class MultiAgentOrchestrator {
         timeoutAt: null,
         requiresApproval: Boolean(t.requiresApproval),
         readOnly: t.readOnly,
+        ...(t.requiredTools && t.requiredTools.length > 0
+          ? { requiredTools: [...t.requiredTools] }
+          : {}),
         timing: createEmptyTaskTiming(startNow),
       }));
 
@@ -1196,6 +1201,7 @@ export class MultiAgentOrchestrator {
     let appliedEditCount = 0;
     let toolCallsExecuted = 0;
     const seenToolResults: Array<{ name: string; ok: boolean; summary: string }> = [];
+    const observedToolExecutions: ObservedToolExecution[] = [];
     const clientToolTimeoutMs = Math.max(15_000, Math.min(120_000, run.budget.perCallTimeoutMs * 2));
 
     for (let round = 0; round < maxRounds; round += 1) {
@@ -1540,6 +1546,14 @@ export class MultiAgentOrchestrator {
 
         toolCallsExecuted += 1;
         seenToolResults.push({ name: toolName, ok: toolPayload.ok, summary: toolPayload.summary });
+        observedToolExecutions.push({
+          toolName,
+          ok: toolPayload.ok,
+          summary: toolPayload.summary,
+          args: callArgs,
+          data: toolPayload.data,
+          ...(toolPayload.error ? { error: toolPayload.error } : {}),
+        });
         if (
           toolPayload.ok &&
           (toolName === 'write_working_copy_file' ||
@@ -1622,6 +1636,125 @@ export class MultiAgentOrchestrator {
             .map((r) => `- ${r.name}: ${r.summary}`)
             .join('\n')}`
         : `${task.assignedAgent} completed task "${task.title}".`);
+
+    const completionCheck = evaluateTaskCompletionEvidence({
+      taskId: task.taskId,
+      requiredTools: task.requiredTools,
+      executions: observedToolExecutions,
+    });
+
+    if (!completionCheck.ok) {
+      const errorMsg = `Task "${task.title}" blocked from completion — missing required verified execution evidence: ${completionCheck.reasons.join(' ')}`;
+      await this.store.appendEvent({
+        id: this.nextId('evt'),
+        runId: run.id,
+        taskId: task.taskId,
+        agentId: task.assignedAgent,
+        eventType: 'AGENT_CODE_OUTPUT',
+        safePayload: {
+          title: task.title,
+          model: finalModel,
+          credentialSource: finalCredentialSource,
+          durationMs: lastInvocationDurationMs,
+          toolsAvailableCount: finalAllowedToolsCount,
+          toolsExecutedCount: toolCallsExecuted,
+          appliedEditCount,
+          completionBlocked: true,
+          output: safeSnippet(`${text}\n\n[VERIFICATION BLOCKED] ${errorMsg}`, 6000),
+        },
+        createdAt: finishIso,
+      });
+
+      await this.evidenceStore.record({
+        runId: run.id,
+        taskId: task.taskId,
+        agentId: task.assignedAgent,
+        evidenceType: 'FINDING',
+        sourceTool: null,
+        sourceReference: run.projectId,
+        summary: errorMsg.slice(0, 600),
+        payload: {
+          text,
+          model: finalModel,
+          durationMs: lastInvocationDurationMs,
+          appliedEditCount,
+          completionBlocked: true,
+          completionCheck,
+        },
+        confidence: 'LOW',
+        nowIso: finishIso,
+      });
+
+      await this.messageBus.publish({
+        runId: run.id,
+        taskId: task.taskId,
+        fromAgent: task.assignedAgent,
+        toAgent: 'lead',
+        messageType: 'TASK_FAILED',
+        payload: {
+          summary: errorMsg.slice(0, 1200),
+          code: 'MISSING_REQUIRED_TOOL_EVIDENCE',
+          missingTools: completionCheck.missingTools,
+          failedTools: completionCheck.failedTools,
+          missingStages: completionCheck.missingStages,
+          failedStages: completionCheck.failedStages,
+          missingArtifacts: completionCheck.missingArtifacts,
+        },
+        nowIso: finishIso,
+      });
+
+      await this.store.updateTask(run.id, task.taskId, {
+        status: 'FAILED',
+        timing: doneTiming,
+        lastError: errorMsg.slice(0, 1500),
+        updatedAt: finishIso,
+      });
+
+      await this.store.appendEvent({
+        id: this.nextId('evt'),
+        runId: run.id,
+        taskId: task.taskId,
+        agentId: task.assignedAgent,
+        eventType: 'TASK_FAILED',
+        safePayload: {
+          title: task.title,
+          code: 'MISSING_REQUIRED_TOOL_EVIDENCE',
+          error: errorMsg.slice(0, 1000),
+          durationMs: doneTiming.activeDurationMs,
+          toolsExecutedCount: toolCallsExecuted,
+          missingTools: completionCheck.missingTools,
+          failedTools: completionCheck.failedTools,
+          missingStages: completionCheck.missingStages,
+          failedStages: completionCheck.failedStages,
+          missingArtifacts: completionCheck.missingArtifacts,
+          reasons: completionCheck.reasons,
+        },
+        createdAt: finishIso,
+      });
+
+      if (run.projectId) {
+        await this.store
+          .upsertTaskMemory({
+            id: this.nextId('mem'),
+            ownerId: run.ownerId,
+            projectId: run.projectId,
+            runId: run.id,
+            taskId: task.taskId,
+            category: 'failed_approach',
+            title: `Blocked completion: ${task.title}`,
+            content: safeSnippet(errorMsg, 1000),
+            evidenceIds: [],
+            sourceAgent: task.assignedAgent,
+            status: 'active',
+            expiresAt: null,
+            createdAt: finishIso,
+            updatedAt: finishIso,
+          })
+          .catch(() => {});
+      }
+
+      return { partialReason: errorMsg };
+    }
 
     await this.store.appendEvent({
       id: this.nextId('evt'),
