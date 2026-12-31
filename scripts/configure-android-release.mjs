@@ -98,6 +98,7 @@ android {
     buildTypes {
         release {
             signingConfig signingConfigs.release
+            debuggable false
             minifyEnabled false
             shrinkResources false
         }

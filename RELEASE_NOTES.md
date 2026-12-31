@@ -1,3 +1,14 @@
+# REA v2.1.13 (`versionCode: 240`, tag `v2.1.13`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Fix — Android Release APK Installability & Verification Hardening:**
+  - Audited the generated Capacitor 9.1.1 (`AGP 9.4.1`, `Gradle 9.8.2`) `AndroidManifest.xml`, `app/build.gradle`, `variables.gradle`, and `MainActivity.java` end-to-end (valid XML, idempotent double-injection, all components explicitly declare `android:exported`, `minSdk 26`, `targetSdk 36`, `compileSdk 37`, `minifyEnabled false`, single `android {}` block).
+  - Explicitly set `debuggable false` inside `buildTypes.release` in `scripts/configure-android-release.mjs` alongside `minifyEnabled false`, `shrinkResources false`, and V1/V2/V3 signing.
+  - Hardened `.github/workflows/android-apk.yml` and `.github/workflows/android-candidate.yml` verification gates to catch installability defects behind `"App not installed as package appears to be invalid."`: added `unzip -t` archive CRC checks, uncompressed `resources.arsc` (`ZIP_STORED`) enforcement, `aapt2 dump xmltree` checks blocking `android:testOnly=true` and `android:debuggable=true`, `minSdk` (`24..26`) and `targetSdk` (`26..36`) bounds, `application-label`/`launchable-activity` checks, conditional 16 KiB `zipalign -c -P 16 4`, `apksigner verify --min-sdk-version`, and metadata fields (`minSdkVersion`, `targetSdkVersion`, `apkSizeBytes`) in release/candidate manifests.
+  - Extended `src/engines/androidAndRenderFixes.test.ts` with regression assertions for all new signing and CI installability checks.
+  - Bumped version from `2.1.12` (`versionCode: 239`) to **`2.1.13` (`versionCode: 240`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.13`) via the GitHub panel to trigger the **Public Android Release** workflow. If an existing device install still conflicts (signature mismatch or downgrade masked by OEM installers), uninstall the prior `APK Inspector Studio` build first or run `adb install -r app-release.apk` to inspect the exact Android `INSTALL_FAILED_*` code.
+
 # REA v2.1.12 (`versionCode: 239`, tag `v2.1.12`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*

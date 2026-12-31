@@ -24,6 +24,7 @@ describe('Android invalid-package & Render deploy SSL fixes (v2.1.1)', () => {
     assert.match(block, /enableV1Signing\s*=\s*true/);
     assert.match(block, /enableV2Signing\s*=\s*true/);
     assert.match(block, /enableV3Signing\s*=\s*true/);
+    assert.match(block, /debuggable\s+false/);
     assert.match(block, /minifyEnabled\s+false/);
     assert.match(block, /shrinkResources\s+false/);
   });
@@ -133,8 +134,14 @@ android {
       const wf = fs.readFileSync(wfPath, 'utf8');
       assert.match(wf, /rm -rf dist\/assets\/aistudio/, `${wfPath} must strip chat attachments from dist before cap sync`);
       assert.match(wf, /"\$ZIPALIGN" -c 4/, `${wfPath} must verify APK alignment with zipalign`);
+      assert.match(wf, /"\$ZIPALIGN" -c -P 16 4/, `${wfPath} must check 16 KiB native alignment when zipalign supports -P`);
+      assert.match(wf, /unzip -t "\$APK"/, `${wfPath} must verify ZIP CRC archive integrity`);
+      assert.match(wf, /resources\.arsc.*ZIP_STORED|info\.compress_type != zipfile\.ZIP_STORED/, `${wfPath} must verify resources.arsc is stored uncompressed`);
       assert.match(wf, /"\$AAPT2" dump badging/, `${wfPath} must inspect APK badging with aapt2`);
-      assert.match(wf, /"\$TARGET_SDK" -gt 36/, `${wfPath} must reject preview targetSdkVersion > 36`);
+      assert.match(wf, /android:testOnly/, `${wfPath} must reject android:testOnly=true`);
+      assert.match(wf, /android:debuggable/, `${wfPath} must reject android:debuggable=true`);
+      assert.match(wf, /"\$TARGET_SDK" -lt 26 \|\| "\$TARGET_SDK" -gt 36/, `${wfPath} must reject preview targetSdkVersion > 36`);
+      assert.match(wf, /--min-sdk-version "\$MIN_SDK"/, `${wfPath} must run apksigner across declared minSdkVersion`);
       assert.match(wf, /Verified using v\[23\] scheme/, `${wfPath} must verify v2/v3 APK Signature Scheme`);
       assert.match(wf, /VITE_AI_API_BASE_URL:\s*\$\{\{\s*vars\.VITE_AI_API_BASE_URL\s*\|\|\s*'https:\/\/apk-inspector-rea-backend-sri3\.onrender\.com'/, `${wfPath} must pass VITE_AI_API_BASE_URL with Render fallback`);
       assert.match(wf, /test -s dist\/index\.html && test -s dist\/icon\.png && test -d dist\/fonts/, `${wfPath} must verify core web assets remain intact`);

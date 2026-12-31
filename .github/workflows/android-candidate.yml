@@ -146,15 +146,46 @@ jobs:
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -x "$ZIPALIGN" && test -x "$AAPT2" && test -x "$APKSIGNER"
           "$ZIPALIGN" -c 4 "$APK"
+          if "$ZIPALIGN" 2>&1 | grep -q -- '-P'; then
+            "$ZIPALIGN" -c -P 16 4 "$APK"
+          fi
+          unzip -t "$APK" >/dev/null
+          python3 - "$APK" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1], 'r') as zf:
+              info = zf.getinfo('resources.arsc')
+              if info.compress_type != zipfile.ZIP_STORED:
+                  raise SystemExit(f"ERROR: resources.arsc must be STORED uncompressed (got compress_type={info.compress_type}).")
+              for name in ('AndroidManifest.xml', 'classes.dex'):
+                  if name not in zf.namelist():
+                      raise SystemExit(f"ERROR: Missing required APK entry: {name}")
+          print("ZIP integrity and uncompressed resources.arsc verified.")
+          PY
           BADGING="$("$AAPT2" dump badging "$APK")"
-          printf '%s\n' "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:)"
+          printf '%s\n' "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|application-label:|launchable-activity:|native-code:)"
           printf '%s\n' "$BADGING" | grep -Fq "package: name='com.aistudio.apkinspector.vkmqtr'"
+          printf '%s\n' "$BADGING" | grep -q "^application-label:" || { echo "ERROR: APK badging is missing application-label."; exit 1; }
+          printf '%s\n' "$BADGING" | grep -q "^launchable-activity:" || { echo "ERROR: APK badging is missing launchable-activity."; exit 1; }
+          MIN_SDK="$(printf '%s\n' "$BADGING" | sed -nE "s/^sdkVersion:'([0-9]+)'.*/\1/p" | head -n 1)"
+          if [[ -z "$MIN_SDK" || "$MIN_SDK" -lt 24 || "$MIN_SDK" -gt 26 ]]; then
+            echo "ERROR: Unexpected minSdkVersion='${MIN_SDK:-missing}' (expected 24..26)."
+            exit 1
+          fi
           TARGET_SDK="$(printf '%s\n' "$BADGING" | sed -nE "s/^targetSdkVersion:'([0-9]+)'.*/\1/p" | head -n 1)"
-          if [[ -z "$TARGET_SDK" || "$TARGET_SDK" -gt 36 ]]; then
+          if [[ -z "$TARGET_SDK" || "$TARGET_SDK" -lt 26 || "$TARGET_SDK" -gt 36 ]]; then
             echo "ERROR: Invalid or preview targetSdkVersion='${TARGET_SDK:-missing}' (expected <= 36)."
             exit 1
           fi
-          VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK")"
+          MANIFEST_TREE="$("$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml)"
+          if printf '%s\n' "$MANIFEST_TREE" | grep -Eq 'android:testOnly\(0x[0-9a-f]+\)=\(type 0x12\)(0xffffffff|true|-1)'; then
+            echo "ERROR: Candidate APK has android:testOnly=true."
+            exit 1
+          fi
+          if printf '%s\n' "$MANIFEST_TREE" | grep -Eq 'android:debuggable\(0x[0-9a-f]+\)=\(type 0x12\)(0xffffffff|true|-1)'; then
+            echo "ERROR: Candidate APK has android:debuggable=true."
+            exit 1
+          fi
+          VERIFY_OUT="$("$APKSIGNER" verify --verbose --min-sdk-version "$MIN_SDK" --print-certs "$APK")"
           echo "$VERIFY_OUT"
           if ! printf '%s\n' "$VERIFY_OUT" | grep -Eq 'Verified using v[23] scheme \(APK Signature Scheme v[23]\): true'; then
             echo "ERROR: Candidate APK is missing a valid APK Signature Scheme v2/v3 signature."
@@ -172,11 +203,15 @@ jobs:
           VERSION_NAME="$(node -p "require('./package.json').version")"
           VERSION_CODE="$(node -e "const fs=require('fs');const m=/versionCode\s*:\s*(\d+)/.exec(fs.readFileSync('src/core/security.ts','utf8'));console.log(m[1]);")"
           APK_SHA="$(awk '{print $1}' candidate-assets/app-release.apk.sha256)"
+          APK_BYTES="$(wc -c < candidate-assets/app-release.apk | tr -d '[:space:]')"
           cat > candidate-assets/candidate-manifest.json <<EOF
           {
             "channel": "candidate",
             "versionName": "${VERSION_NAME}",
             "versionCode": ${VERSION_CODE},
+            "minSdkVersion": ${MIN_SDK},
+            "targetSdkVersion": ${TARGET_SDK},
+            "apkSizeBytes": ${APK_BYTES},
             "commitSha": "${TARGET_SHA}",
             "apkSha256": "${APK_SHA}",
             "signerSha256": "${CERT_SHA}",
