@@ -10,9 +10,10 @@
  * are NEVER written to IndexedDB, localStorage, manifests, or logs.
  */
 
+import type { WorkingCopyRevision } from '../../core/models';
 import {
   checkHostRebuildHealth,
-  createHostRebuildAdapter,
+  dispatchHostRebuildStage,
   validateHostRebuildEndpoint,
   verifyDownloadedRebuildArtifact,
   type HostRebuildConfig,
@@ -22,6 +23,8 @@ import {
   REBUILD_PIPELINE_STAGES,
   createInitialBuildStageRecords,
   findForbiddenSecretKeys,
+  isValidSha256Hex,
+  mapClientStageToHostStages,
   sha256HexBytes,
   type BuildArtifactRef,
   type BuildJobMode,
@@ -92,6 +95,8 @@ export interface StageExecutionOutcome {
   outputDigestSha256?: string;
   outputRelativePath?: string;
   outputByteSize?: number;
+  outputArtifactId?: string;
+  outputVerified?: boolean;
   artifactBytes?: Uint8Array;
   signatureVerification?: ExternalSignatureVerificationEvidence | null;
   errorCode?: string;
@@ -107,6 +112,12 @@ export interface ExecuteBuildPlanInput {
   targetApiLevel: number;
   alignNative16Kb: boolean;
   revisionIds: string[];
+  /** Actual working-copy revisions forwarded to the host rebuild worker (never hardcoded empty). */
+  revisions?: WorkingCopyRevision[];
+  /** Raw source APK bytes uploaded to the host rebuild worker before dispatching stages. */
+  sourceApkBytes?: Uint8Array;
+  /** Optional pre-uploaded host artifact ID when the caller already uploaded sourceApkBytes. */
+  hostSourceArtifactId?: string;
   signingProfile: SigningProfileSummary | null;
   signingCustodyChanged?: boolean;
   sourcePackageName?: string | null;
@@ -206,6 +217,18 @@ function buildAuthHeaders(
   }
   return headers;
 }
+
+const NON_ARTIFACT_VALIDATION_STAGES: ReadonlySet<RebuildStage> = new Set([
+  'VALIDATE_PROJECT',
+  'VALIDATE_EDITS',
+  'COMPARE_AND_REPORT',
+]);
+
+const ARTIFACT_PRODUCING_STAGES: ReadonlySet<RebuildStage> = new Set([
+  'PACKAGE_APK',
+  'ALIGN_APK',
+  'SIGN_APK',
+]);
 
 function redactToken(text: string, config?: HostRebuildConfig | null): string {
   const token = config?.bearerToken?.trim();
@@ -686,10 +709,62 @@ export function createBuildExecutionBridge(options: {
       const artifacts: BuildArtifactRef[] = [];
       let emittedApkBytes: Uint8Array | null = null;
       let emittedSigEvidence: ExternalSignatureVerificationEvidence | null = null;
-      let hostAdapter = null;
-      if (target === 'OPTIONAL_HOST_WORKER' && hostConfig?.enabled) {
-        hostAdapter = createHostRebuildAdapter(hostConfig, fetchFn);
+      const hostWorkerActive = Boolean(
+        !input.stageExecutor && target === 'OPTIONAL_HOST_WORKER' && hostConfig?.enabled,
+      );
+      let activeHostArtifactId: string | null = input.hostSourceArtifactId?.trim() || null;
+      let finalHostArtifact: {
+        artifactId: string;
+        sha256Hex: string;
+        byteSize: number;
+      } | null = null;
+
+      if (hostWorkerActive && !activeHostArtifactId) {
+        if (!input.sourceApkBytes || input.sourceApkBytes.byteLength === 0) {
+          job.status = 'failed';
+          job.currentStage = 'RECONSTRUCT_STAGING';
+          job.failureSummary =
+            'Host build rejected (MISSING_SOURCE_APK_BYTES): sourceApkBytes or hostSourceArtifactId is required before dispatching host rebuild stages.';
+          job.updatedAtIso = nowIso();
+          await persistence.saveJob(job);
+          return {
+            job,
+            schedule,
+            recovery,
+            reusedStages: [],
+            executedStages: [],
+            manifest: null,
+            verification: null,
+            persisted: true,
+          };
+        }
+
+        const uploadRes = await this.uploadArtifactToHost({
+          projectId: input.projectId,
+          fileName: 'base.apk',
+          bytes: input.sourceApkBytes,
+        });
+        if (!uploadRes.ok) {
+          job.status = 'failed';
+          job.currentStage = 'RECONSTRUCT_STAGING';
+          job.failureSummary = `Host source APK upload failed (${uploadRes.code}): ${uploadRes.message}`;
+          job.updatedAtIso = nowIso();
+          await persistence.saveJob(job);
+          return {
+            job,
+            schedule,
+            recovery,
+            reusedStages: [],
+            executedStages: [],
+            manifest: null,
+            verification: null,
+            persisted: true,
+          };
+        }
+        activeHostArtifactId = uploadRes.artifact.artifactId;
       }
+
+      const forwardedRevisions = input.revisions ?? [];
 
       for (const stage of REBUILD_PIPELINE_STAGES) {
         const rec = job.stages.find((s) => s.clientStage === stage)!;
@@ -705,14 +780,21 @@ export function createBuildExecutionBridge(options: {
           break;
         }
 
+        // Never skip host output stages when a live host build must produce downloadable final bytes.
+        const mustRunForHostOutput =
+          hostWorkerActive && (ARTIFACT_PRODUCING_STAGES.has(stage) || stage === 'VERIFY_OUTPUT');
         // SIGN_APK is never silently reused if custody changed or it's non-resumable in recovery.
         const canReuse =
           input.mode === 'incremental' &&
           stage !== 'SIGN_APK' &&
+          !mustRunForHostOutput &&
           reusableSet.has(stage) &&
           !input.stageExecutor;
         const canReuseWithExecutor =
-          input.mode === 'incremental' && stage !== 'SIGN_APK' && reusePlan.reusableStages.includes(stage);
+          input.mode === 'incremental' &&
+          stage !== 'SIGN_APK' &&
+          reusePlan.reusableStages.includes(stage) &&
+          Boolean(input.stageExecutor);
 
         if (canReuse || canReuseWithExecutor) {
           const cached = cache.get(stage, stageKeys[stage], toolchainId, toolchainVersion, {
@@ -721,6 +803,9 @@ export function createBuildExecutionBridge(options: {
           });
           if (cached.reusable && cached.entry) {
             rec.status = 'skipped';
+            rec.executionSucceeded = true;
+            rec.artifactProduced = ARTIFACT_PRODUCING_STAGES.has(stage);
+            rec.outputVerified = true;
             rec.verificationPassed = true;
             rec.outputDigestSha256 = cached.entry.artifactDigestSha256;
             rec.startedAtIso = nowIso();
@@ -743,49 +828,85 @@ export function createBuildExecutionBridge(options: {
             toolchainVersion,
             signal: input.signal,
           });
-        } else if (hostAdapter && hostAdapter.runStage) {
-          if (
-            stage === 'VALIDATE_PROJECT' ||
-            stage === 'VALIDATE_EDITS' ||
-            stage === 'COMPARE_AND_REPORT'
-          ) {
+        } else if (hostWorkerActive && hostConfig) {
+          if (NON_ARTIFACT_VALIDATION_STAGES.has(stage)) {
             outcome = {
               ok: true,
               outputDigestSha256: input.snapshot.snapshotDigestSha256,
               outputByteSize: 0,
+              outputVerified: true,
             };
           } else {
-            const hostRes = await hostAdapter.runStage(
-              stage,
-              {
-                projectId: input.projectId,
-                sourceApkSha256: input.snapshot.sourceApkSha256,
-                sourcePackageName: input.sourcePackageName ?? null,
-                sourceSigningCertSha256: input.signingProfile?.certSha256 ?? null,
-                revisions: [],
-                signingProfile: input.signingProfile,
-              },
-              input.signal,
-            );
-            outcome = hostRes.ok
-              ? {
-                  ok: true,
-                  outputDigestSha256: hostRes.output?.sha256Hex,
-                  outputByteSize: hostRes.output?.byteSize,
-                  signatureVerification: hostRes.output?.signatureValid
-                    ? {
-                        verified: true,
-                        signerCertSha256: hostRes.output.signingCertSha256,
-                        schemesVerified: ['v2'],
-                        detail: 'Verified by isolated host rebuild worker.',
-                      }
-                    : null,
-                }
-              : {
+            const hostStages = mapClientStageToHostStages(stage);
+            let combinedOutcome: StageExecutionOutcome = {
+              ok: false,
+              errorCode: 'HOST_STAGE_UNMAPPED',
+              errorMessage: `No canonical host stage mapped for ${stage}.`,
+            };
+            for (const hostStage of hostStages) {
+              const shouldRegisterOutput =
+                hostStage === 'PACKAGE_APK' ||
+                hostStage === 'ZIPALIGN' ||
+                hostStage === 'SIGN_APK';
+              const hostRes = await dispatchHostRebuildStage(
+                hostConfig,
+                hostStage,
+                {
+                  projectId: input.projectId,
+                  sourceApkSha256: input.snapshot.sourceApkSha256,
+                  sourcePackageName: input.sourcePackageName ?? null,
+                  sourceSigningCertSha256: input.signingProfile?.certSha256 ?? null,
+                  revisions: forwardedRevisions,
+                  signingProfile: input.signingProfile,
+                  inputArtifactId: activeHostArtifactId ?? undefined,
+                  registerOutputArtifact: shouldRegisterOutput,
+                },
+                {
+                  fetchFn,
+                  signal: input.signal,
+                },
+              );
+              if (!hostRes.ok) {
+                combinedOutcome = {
                   ok: false,
                   errorCode: hostRes.code,
                   errorMessage: hostRes.message,
                 };
+                break;
+              }
+              const out = hostRes.output;
+              if (out?.artifactId) {
+                activeHostArtifactId = out.artifactId;
+                if (shouldRegisterOutput) {
+                  finalHostArtifact = {
+                    artifactId: out.artifactId,
+                    sha256Hex: out.sha256Hex,
+                    byteSize: out.byteSize,
+                  };
+                }
+              }
+              const reportedSchemes = Array.isArray(out?.schemesVerified)
+                ? out.schemesVerified
+                : Array.isArray(out?.schemesApplied)
+                  ? out.schemesApplied
+                  : [];
+              combinedOutcome = {
+                ok: true,
+                outputDigestSha256: out?.sha256Hex,
+                outputByteSize: out?.byteSize,
+                outputArtifactId: out?.artifactId,
+                outputVerified: shouldRegisterOutput ? false : Boolean(out?.sha256Hex),
+                signatureVerification: out?.signatureValid
+                  ? {
+                      verified: true,
+                      signerCertSha256: out.signingCertSha256,
+                      schemesVerified: reportedSchemes,
+                      detail: hostRes.detail,
+                    }
+                  : null,
+              };
+            }
+            outcome = combinedOutcome;
           }
         } else {
           outcome = {
@@ -799,6 +920,9 @@ export function createBuildExecutionBridge(options: {
 
         if (!outcome.ok) {
           rec.status = 'failed';
+          rec.executionSucceeded = false;
+          rec.artifactProduced = false;
+          rec.outputVerified = false;
           rec.verificationPassed = false;
           rec.completedAtIso = nowIso();
           rec.errorCode = outcome.errorCode ?? 'STAGE_FAILED';
@@ -811,16 +935,58 @@ export function createBuildExecutionBridge(options: {
           break;
         }
 
-        const digest = (outcome.outputDigestSha256 ?? (await sha256HexBytes(new TextEncoder().encode(stage))))
-          .trim()
-          .toLowerCase();
+        rec.executionSucceeded = true;
+
+        const isValidationStage = NON_ARTIFACT_VALIDATION_STAGES.has(stage);
+        const isArtifactStage = ARTIFACT_PRODUCING_STAGES.has(stage);
+        const rawDigest: string = outcome.outputDigestSha256?.trim().toLowerCase() ?? '';
+        const hasValidDigest = isValidSha256Hex(rawDigest);
+
+        // Never synthesize a fake digest by hashing the stage name.
+        if (!hasValidDigest && (!isValidationStage || (rawDigest as string).length > 0)) {
+          rec.status = 'failed';
+          rec.artifactProduced = false;
+          rec.outputVerified = false;
+          rec.verificationPassed = false;
+          rec.completedAtIso = nowIso();
+          rec.errorCode = 'MISSING_STAGE_ARTIFACT_DIGEST';
+          rec.errorMessage = `Stage ${stage} executed without returning a valid 64-character SHA-256 output digest.`;
+          job.status = 'failed';
+          job.failureSummary = `Stage ${stage} failed (MISSING_STAGE_ARTIFACT_DIGEST): ${rec.errorMessage}`;
+          break;
+        }
+
+        if (outcome.outputVerified === false && !hostWorkerActive) {
+          rec.status = 'failed';
+          rec.artifactProduced = isArtifactStage || Boolean(outcome.outputArtifactId) || Boolean(outcome.artifactBytes?.byteLength);
+          rec.outputVerified = false;
+          rec.verificationPassed = false;
+          rec.completedAtIso = nowIso();
+          rec.errorCode = 'STAGE_OUTPUT_UNVERIFIED';
+          rec.errorMessage = `Stage ${stage} output was explicitly marked unverified.`;
+          job.status = 'failed';
+          job.failureSummary = `Stage ${stage} failed (STAGE_OUTPUT_UNVERIFIED): ${rec.errorMessage}`;
+          break;
+        }
+
+        const digest = hasValidDigest ? rawDigest : input.snapshot.snapshotDigestSha256;
         const byteSize = Math.max(0, outcome.outputByteSize ?? outcome.artifactBytes?.byteLength ?? 0);
         const relPath =
           outcome.outputRelativePath ??
           `${input.snapshot.layout.outputRelativePath}/${stage.toLowerCase()}.bin`;
+        const stageOutputVerified =
+          outcome.outputVerified !== undefined
+            ? outcome.outputVerified
+            : !hostWorkerActive || isValidationStage;
 
+        rec.artifactProduced =
+          isArtifactStage ||
+          Boolean(outcome.outputArtifactId) ||
+          Boolean(outcome.artifactBytes && outcome.artifactBytes.byteLength > 0) ||
+          (!isValidationStage && hasValidDigest);
+        rec.outputVerified = stageOutputVerified;
+        rec.verificationPassed = stageOutputVerified;
         rec.status = 'succeeded';
-        rec.verificationPassed = true;
         rec.completedAtIso = nowIso();
         rec.outputDigestSha256 = digest;
 
@@ -831,7 +997,7 @@ export function createBuildExecutionBridge(options: {
           emittedSigEvidence = outcome.signatureVerification;
         }
 
-        if (stage === 'SIGN_APK' || stage === 'ALIGN_APK' || stage === 'PACKAGE_APK') {
+        if (isArtifactStage) {
           artifacts.push({
             relativePath: relPath,
             kind:
@@ -842,7 +1008,7 @@ export function createBuildExecutionBridge(options: {
                   : 'unsigned_apk',
             sha256Hex: digest,
             byteSize,
-            verified: true,
+            verified: !hostWorkerActive && !outcome.artifactBytes && stageOutputVerified,
           });
         }
 
@@ -860,12 +1026,12 @@ export function createBuildExecutionBridge(options: {
           alignNative16Kb: input.alignNative16Kb,
           outputRelativePath: relPath,
           outputByteSize: byteSize,
-          verificationPassed: true,
+          verificationPassed: rec.verificationPassed,
           createdAtIso: nowIso(),
         });
         await persistence.saveCheckpoint(checkpoint);
 
-        if (stage !== 'SIGN_APK') {
+        if (stage !== 'SIGN_APK' && rec.verificationPassed) {
           cache.set({
             stage,
             cacheKey: stageKeys[stage],
@@ -884,6 +1050,47 @@ export function createBuildExecutionBridge(options: {
 
       let verification: IndependentApkVerificationReport | null = null;
       let manifest: ReproducibleBuildManifest | null = null;
+
+      if (job.status === 'running' && hostWorkerActive) {
+        if (!finalHostArtifact) {
+          job.status = 'failed';
+          job.failureSummary =
+            'Host build did not register a downloadable output artifact (HOST_OUTPUT_ARTIFACT_MISSING).';
+          for (const rec of job.stages) {
+            if (ARTIFACT_PRODUCING_STAGES.has(rec.clientStage) || rec.clientStage === 'VERIFY_OUTPUT') {
+              rec.outputVerified = false;
+              rec.verificationPassed = false;
+              if (rec.clientStage === 'VERIFY_OUTPUT') {
+                rec.status = 'failed';
+                rec.errorCode = 'HOST_OUTPUT_ARTIFACT_MISSING';
+                rec.errorMessage = job.failureSummary;
+              }
+            }
+          }
+        } else {
+          const downloaded = await this.downloadAndVerifyHostArtifact(
+            finalHostArtifact.artifactId,
+            {
+              sha256Hex: finalHostArtifact.sha256Hex,
+              byteSize: finalHostArtifact.byteSize,
+            },
+          );
+          if (!downloaded.ok) {
+            job.status = 'failed';
+            job.failureSummary = `Host output artifact download/verification failed (${downloaded.code}): ${downloaded.message}`;
+            const verifyRec = job.stages.find((s) => s.clientStage === 'VERIFY_OUTPUT');
+            if (verifyRec) {
+              verifyRec.status = 'failed';
+              verifyRec.outputVerified = false;
+              verifyRec.verificationPassed = false;
+              verifyRec.errorCode = downloaded.code;
+              verifyRec.errorMessage = downloaded.message;
+            }
+          } else {
+            emittedApkBytes = downloaded.bytes;
+          }
+        }
+      }
 
       if (job.status === 'running') {
         if (emittedApkBytes) {
@@ -906,38 +1113,65 @@ export function createBuildExecutionBridge(options: {
             packageName: input.sourcePackageName ?? null,
             versionCode: null,
           };
+
+          if (hostWorkerActive && !verification.allChecksPassed) {
+            job.status = 'failed';
+            job.failureSummary = `Independent APK verification failed: ${verification.summary}`;
+            const verifyRec = job.stages.find((s) => s.clientStage === 'VERIFY_OUTPUT');
+            if (verifyRec) {
+              verifyRec.status = 'failed';
+              verifyRec.outputVerified = false;
+              verifyRec.verificationPassed = false;
+              verifyRec.errorCode = 'INDEPENDENT_VERIFICATION_FAILED';
+              verifyRec.errorMessage = verification.summary;
+            }
+          } else if (verification.allChecksPassed) {
+            for (const rec of job.stages) {
+              if (rec.status === 'succeeded' && rec.outputVerified === false) {
+                rec.outputVerified = true;
+                rec.verificationPassed = true;
+              }
+            }
+            for (const art of artifacts) {
+              if (art.kind === 'signed_apk' || art.sha256Hex === outSha) {
+                art.verified = true;
+              }
+            }
+          }
         }
 
-        job.status = 'succeeded';
         job.artifacts = artifacts;
-        manifest = await createReproducibleBuildManifest({
-          buildId: input.jobId,
-          projectId: input.projectId,
-          snapshotId: input.snapshot.snapshotId,
-          sourceApkSha256: input.snapshot.sourceApkSha256,
-          revisionIds: input.revisionIds,
-          mode: input.mode,
-          targetFormat: input.targetFormat,
-          targetApiLevel: input.targetApiLevel,
-          alignNative16Kb: input.alignNative16Kb,
-          toolchainVersions: [
-            { toolId: toolchainId, version: toolchainVersion, executionTarget: target },
-          ],
-          signingProfileRef: input.signingProfile
-            ? {
-                profileId: input.signingProfile.profileId,
-                label: input.signingProfile.label,
-                kind: input.signingProfile.kind,
-                certificateSha256: input.signingProfile.certSha256,
-              }
-            : null,
-          outputApkSha256: job.outputMetadata?.outputApkSha256 ?? null,
-          outputByteSize: job.outputMetadata?.byteSize ?? 0,
-          outputArtifacts: artifacts,
-          createdAtIso: nowIso(),
-        });
-        await manifestStore.save(manifest);
-        await persistence.saveManifestStore(input.projectId, manifestStore);
+        if (job.status === 'running') {
+          job.status = 'succeeded';
+          manifest = await createReproducibleBuildManifest({
+            buildId: input.jobId,
+            projectId: input.projectId,
+            snapshotId: input.snapshot.snapshotId,
+            sourceApkSha256: input.snapshot.sourceApkSha256,
+            revisionIds: input.revisionIds,
+            mode: input.mode,
+            targetFormat: input.targetFormat,
+            targetApiLevel: input.targetApiLevel,
+            alignNative16Kb: input.alignNative16Kb,
+            toolchainVersions: [
+              { toolId: toolchainId, version: toolchainVersion, executionTarget: target },
+            ],
+            signingProfileRef: input.signingProfile
+              ? {
+                  profileId: input.signingProfile.profileId,
+                  label: input.signingProfile.label,
+                  kind: input.signingProfile.kind,
+                  certificateSha256: input.signingProfile.certSha256,
+                }
+              : null,
+            outputApkSha256: job.outputMetadata?.outputApkSha256 ?? null,
+            outputByteSize: job.outputMetadata?.byteSize ?? 0,
+            outputArtifacts: artifacts,
+            createdAtIso: nowIso(),
+          });
+          await manifestStore.save(manifest);
+          await persistence.saveManifestStore(input.projectId, manifestStore);
+        }
       }
 
       job.updatedAtIso = nowIso();

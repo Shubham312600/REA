@@ -1,3 +1,42 @@
+# REA v2.1.18 (`versionCode: 245`, tag `v2.1.18`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Remediation Batches 4–8, live Codespace worker deployment/acceptance run, and Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Audit Remediation Batch 3 — Tenant-Bound Worker Security & Cross-User Isolation (`P0-06`):**
+  - Added `server/rebuild/tenantAssertion.ts` providing opaque filesystem-safe tenant ID derivation (`deriveSafeTenantId` → `t_<24-hex>`) and short-lived HMAC-SHA256 tenant assertions (`signTenantAssertion` / `verifyTenantAssertion`) verified in constant time with `projectId`/`buildId` scope binding and max 900s TTL.
+  - Updated `server/rebuild/hostServer.ts` to verify `X-REA-Tenant-Assertion` whenever `REA_REBUILD_TENANT_SECRET` (or `REA_REBUILD_REQUIRE_TENANT_ASSERTION=true`) is enabled, expose `tenantAssertionsRequired` on `GET /health` without leaking secrets, enforce `projectId`/`buildId` scope checks across uploads, artifacts, stage dispatch, and jobs, overwrite any client-supplied `ownerId`/`tenantId` with the verified tenant identity, and explicitly reject cross-tenant `outputApkRelativePath` values with `403 FORBIDDEN`.
+  - Updated `server/codespaceWorkerClient.ts` (`WorkerClientOptions.tenantAssertion`) and `server.ts` (`buildCodespaceTenantAssertion`) to sign and forward tenant-bound assertions derived from server-verified caller sessions (`resolveMultiAgentCaller`) across all 7 authenticated Codespace worker proxy routes.
+  - Added empty environment placeholders `REA_REBUILD_REQUIRE_TENANT_ASSERTION=` and `REA_REBUILD_TENANT_SECRET=` to `.env.example`.
+  - Added unit and live HTTP cross-tenant isolation test suite `src/engines/auditBatch3TenantIsolation.test.ts` (2/2 suites passed; existing worker suites green).
+  - Updated `docs/REA_APK_RECONSTRUCTION_IMPLEMENTATION_ROADMAP.md` (Batch 3 complete; Batches 4–8 and external gates remain `NOT STARTED`).
+  - Bumped version from `2.1.17` (`versionCode: 244`) to **`2.1.18` (`versionCode: 245`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.18`) via the GitHub panel to trigger CI and the **Public Android Release** workflow.
+
+# REA v2.1.17 (`versionCode: 244`, tag `v2.1.17`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Remediation Batches 3–8, live Codespace worker deployment/acceptance run, and Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Audit Remediation Batch 2 — Remove False Verification & Fix `BuildExecutionBridge` Host Pipeline (`P0-02`, `P0-03`, `P0-04`, `P0-08`):**
+  - Removed the synthetic stage-name SHA-256 fallback digest in `src/features/apkBuild/buildExecutionBridge.ts`; non-validation stages without a valid 64-character hex `outputDigestSha256` now fail closed with `MISSING_STAGE_ARTIFACT_DIGEST`.
+  - Added truthful `executionSucceeded`, `artifactProduced`, and `outputVerified` flags to `BuildStageRecord` (`src/features/apkBuild/buildContracts.ts`) and tightened `validateBuildJobRecord()` to reject succeeded stages when `outputVerified === false`.
+  - Extended `RebuildRequest` and `RebuildArtifactMetadata` (`src/engines/rebuildPipelineEngine.ts`) and extracted `dispatchHostRebuildStage()` (`src/engines/hostRebuildClient.ts`) to validate and forward canonical host stage names, `inputArtifactId`, `registerOutputArtifact`, real `revisions`, and real host `schemesApplied`/`schemesVerified` (removing hardcoded `revisions: []` and hardcoded `schemesVerified: ['v2']`).
+  - Wired `BuildExecutionBridge.runBuildPlan()`'s `OPTIONAL_HOST_WORKER` path to require and upload `sourceApkBytes` via `uploadArtifactToHost()` (or `hostSourceArtifactId`), dispatch canonical host stages with real revisions, download the final registered host APK via `downloadAndVerifyHostArtifact()`, and run `verifyBuiltApkIndependently()` on the real downloaded bytes—failing closed on missing source bytes, missing downloadable output, download mismatch, or failed independent verification.
+  - Added optional `sourceApkBytes` and `revisions` properties on `BuildStudioProjectContext` (`src/features/apkBuild/buildStudioController.ts`) and forwarded them from `src/components/apkBuild/BuildStudioPanel.tsx`.
+  - Added regression and mock-host integration test suite `src/engines/auditBatch2BridgeAndVerification.test.ts` (6/6 passed).
+  - Updated `docs/REA_APK_RECONSTRUCTION_IMPLEMENTATION_ROADMAP.md` (Batch 2 complete; Batches 3–8 and external gates remain `NOT STARTED`).
+  - Bumped version from `2.1.16` (`versionCode: 243`) to **`2.1.17` (`versionCode: 244`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.17`) via the GitHub panel to trigger CI and the **Public Android Release** workflow.
+
+# REA v2.1.16 (`versionCode: 243`, tag `v2.1.16`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Remediation Batches 2–8, live Codespace worker deployment/acceptance run, and Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Audit Remediation Batch 1 — CI Migration Parity, Capability Truth & Instruction Alignment:**
+  - Updated `.github/workflows/ci.yml` PostgreSQL verification step from `001-016` to `001-017` + Level 4 constraint check.
+  - Upgraded `scripts/verify-live-workforce.mjs` (`EXPECTED_MIN_MIGRATIONS = 17`, sequential migration numbering check, `EXPECTED_WORKFORCE_CONSTRAINTS`, and live Postgres check confirming `ai_runs_autonomy_level_check` allows `0..4`).
+  - Reconciled Chat AI (`src/features/ai/reaAgentTools.ts`) and Team AI (`src/features/ai/multiAgent/agentRegistry.ts` Lead, Developer, Testing) system instructions to remove legacy contradictions, explicitly disclose that on-device `compileResources` is blocked pending `libaapt2.so` and Android 12–16 W^X verification, route full resource/manifest rebuilds to the Codespace host worker, keep static/emulator/physical-device verification strictly separated, and require real tool/artifact evidence (`artifactId`, `sha256Hex`, `signerCertSha256`, `schemesApplied`).
+  - Updated `docs/REA_APK_RECONSTRUCTION_COMPLETE_AUDIT.md` (truthful `PARTIALLY IMPLEMENTED` status, migrations `001`–`017`, exact pinned `Dockerfile` vs `inject-android-plugins.mjs` toolchain compatibility matrix) and `docs/REA_APK_RECONSTRUCTION_IMPLEMENTATION_ROADMAP.md` (8-batch remediation tracker with Batches 2–8 marked `NOT STARTED`).
+  - Added regression test suite `src/engines/auditBatch1ParityAndTruth.test.ts`.
+  - Bumped version from `2.1.15` (`versionCode: 242`) to **`2.1.16` (`versionCode: 243`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.16`) via the GitHub panel to trigger CI and the **Public Android Release** workflow.
+
 # REA v2.1.15 (`versionCode: 242`, tag `v2.1.15`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*

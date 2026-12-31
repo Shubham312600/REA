@@ -164,6 +164,12 @@ export interface BuildStageRecord {
   completedAtIso: string | null;
   outputDigestSha256: string | null;
   verificationPassed: boolean;
+  /** True when the stage runner completed without throwing or returning an error. */
+  executionSucceeded?: boolean;
+  /** True when the stage actually produced a non-synthetic artifact or valid hex digest. */
+  artifactProduced?: boolean;
+  /** True only when the stage output passed genuine verification (never a fallback hash). */
+  outputVerified?: boolean;
   errorCode: string | null;
   errorMessage: string | null;
 }
@@ -282,6 +288,9 @@ export function createInitialBuildStageRecords(
     completedAtIso: null,
     outputDigestSha256: null,
     verificationPassed: false,
+    executionSucceeded: false,
+    artifactProduced: false,
+    outputVerified: false,
     errorCode: null,
     errorMessage: null,
   }));
@@ -345,6 +354,9 @@ export function validateBuildJobRecord(job: BuildJobRecord): BuildJobValidationR
     for (const stage of job.stages) {
       if (stage.status === 'succeeded' && !stage.verificationPassed) {
         errors.push(`Stage ${stage.clientStage} cannot be succeeded without verificationPassed=true.`);
+      }
+      if (stage.status === 'succeeded' && stage.outputVerified === false) {
+        errors.push(`Stage ${stage.clientStage} cannot be succeeded when outputVerified=false.`);
       }
     }
   }

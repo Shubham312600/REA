@@ -55,9 +55,13 @@ export interface RebuildRequest {
   revisions: WorkingCopyRevision[];
   signingProfile: SigningProfileSummary | null;
   toolchainId?: string;
+  inputArtifactId?: string;
+  registerOutputArtifact?: boolean;
+  outputApkRelativePath?: string;
 }
 
 export interface RebuildArtifactMetadata {
+  artifactId?: string;
   packageName: string | null;
   versionCode: number | null;
   versionName: string | null;
@@ -65,6 +69,8 @@ export interface RebuildArtifactMetadata {
   sha256Hex: string;
   signatureValid: boolean;
   signingCertSha256: string | null;
+  schemesApplied?: string[];
+  schemesVerified?: string[];
   zipIntegrityOk: boolean;
   supportedAbiSet: string[];
   changedPaths: string[];

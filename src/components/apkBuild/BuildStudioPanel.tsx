@@ -370,7 +370,7 @@ export function BuildStudioPanel({
         targetFormat,
         sourceApkSha256: project.sourceApkSha256 ?? '0'.repeat(64),
         sourceRelativePath: `projects/${project.projectId}/artifacts/base.apk`,
-        revisions: [],
+        revisions: project.revisions ?? [],
       });
       if (!snapshotRes.ok) {
         appendLog('E', 'RECONSTRUCT_STAGING', `Snapshot failed: ${snapshotRes.message}`);
@@ -387,6 +387,8 @@ export function BuildStudioPanel({
         targetApiLevel: project.targetSdkVersion ?? sdkInt ?? 35,
         alignNative16Kb: assessment.requirements.requires16KbAlignment,
         revisionIds: project.revisionIds,
+        revisions: project.revisions ?? [],
+        sourceApkBytes: project.sourceApkBytes ?? undefined,
         signingProfile: selectedProfile,
         sourcePackageName: project.packageName,
         signal: controller.signal,

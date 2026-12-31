@@ -70,6 +70,24 @@ export interface WorkerStageResult {
 export interface WorkerClientOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** Optional server-signed HMAC-SHA256 tenant assertion forwarded as X-REA-Tenant-Assertion. */
+  tenantAssertion?: string;
+}
+
+function buildWorkerAuthHeaders(
+  token: string,
+  extra?: Record<string, string>,
+  tenantAssertion?: string,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    ...(extra ?? {}),
+    Authorization: `Bearer ${token}`,
+  };
+  const assertion = tenantAssertion?.trim();
+  if (assertion) {
+    headers['X-REA-Tenant-Assertion'] = assertion;
+  }
+  return headers;
 }
 
 export class CodespaceWorkerError extends Error {
@@ -262,11 +280,14 @@ export async function runCodespaceWorkerStage(
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: buildWorkerAuthHeaders(
+        token,
+        {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        options?.tenantAssertion,
+      ),
       body: JSON.stringify(payload),
     });
   } catch (err) {
@@ -474,11 +495,14 @@ export async function initCodespaceUpload(
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: buildWorkerAuthHeaders(
+        token,
+        {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        options?.tenantAssertion,
+      ),
       body: JSON.stringify({
         projectId: input.projectId,
         fileName: input.fileName,
@@ -529,11 +553,14 @@ export async function uploadCodespaceChunk(
       `Chunk payload must be between 1 and ${MAX_PROXY_CHUNK_BYTES} bytes.`,
     );
   }
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    'Content-Type': 'application/octet-stream',
-    Authorization: `Bearer ${token}`,
-  };
+  const headers = buildWorkerAuthHeaders(
+    token,
+    {
+      Accept: 'application/json',
+      'Content-Type': 'application/octet-stream',
+    },
+    options?.tenantAssertion,
+  );
   if (input.expectedChunkSha256) {
     const cleanHash = input.expectedChunkSha256.trim().toLowerCase();
     if (!SHA256_RE.test(cleanHash)) {
@@ -590,10 +617,11 @@ export async function finalizeCodespaceUpload(
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: buildWorkerAuthHeaders(
+        token,
+        { Accept: 'application/json' },
+        options?.tenantAssertion,
+      ),
     });
   } catch (err) {
     throw new CodespaceWorkerError(
@@ -627,10 +655,11 @@ export async function getCodespaceArtifactMeta(
       method: 'GET',
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: buildWorkerAuthHeaders(
+        token,
+        { Accept: 'application/json' },
+        options?.tenantAssertion,
+      ),
     });
   } catch (err) {
     throw new CodespaceWorkerError(
@@ -657,9 +686,7 @@ export async function openCodespaceArtifactDownload(
   if (!isValidTransferId(artifactId)) {
     throw new CodespaceWorkerError('INVALID_INPUT', 400, 'Invalid artifactId.');
   }
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-  };
+  const headers = buildWorkerAuthHeaders(token, undefined, options?.tenantAssertion);
   if (typeof rangeHeader === 'string' && /^bytes=\d*-\d*$/.test(rangeHeader.trim())) {
     headers['Range'] = rangeHeader.trim();
   }
@@ -705,10 +732,11 @@ export async function deleteCodespaceArtifact(
       method: 'DELETE',
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: buildWorkerAuthHeaders(
+        token,
+        { Accept: 'application/json' },
+        options?.tenantAssertion,
+      ),
     });
   } catch (err) {
     throw new CodespaceWorkerError(

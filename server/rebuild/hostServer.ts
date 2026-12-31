@@ -21,6 +21,10 @@ import {
   parseSigningProfilesFromEnv,
   type ServerSigningProfile,
 } from './stageExecutor';
+import {
+  TENANT_ASSERTION_HEADER,
+  verifyTenantAssertion,
+} from './tenantAssertion';
 import { probeHostAndroidToolchain, type HostToolchainProbe } from './toolchainRunner';
 
 export const DEFAULT_MAX_REQUEST_BYTES = 2 * 1024 * 1024; // 2 MiB metadata envelope
@@ -58,8 +62,12 @@ export interface HostRebuildServerConfig {
   bearerToken: string;
   /** Optional explicit CORS origin allowlist (never '*'). */
   allowedOrigin?: string;
-  /** Optional owner identity bound to the configured bearer token. */
+  /** Optional owner identity bound to the configured bearer token (legacy single-tenant fallback). */
   tokenOwnerId?: string;
+  /** Optional shared HMAC-SHA256 secret for verifying signed X-REA-Tenant-Assertion headers. */
+  tenantSigningSecret?: string;
+  /** When true (or automatically whenever tenantSigningSecret is configured), every /v1/* call requires a valid signed tenant assertion. */
+  requireTenantAssertion?: boolean;
   /** Maximum JSON request body size in bytes. */
   maxRequestBytes?: number;
   /** Maximum single binary upload chunk size in bytes. */
@@ -206,6 +214,52 @@ function deriveOwnerId(config: HostRebuildServerConfig): string {
   return `owner_${digest}`;
 }
 
+interface ResolvedTenantContext {
+  ownerId: string;
+  projectScope: string | null;
+  buildScope: string | null;
+  asserted: boolean;
+}
+
+function resolveAuthenticatedTenant(
+  req: IncomingMessage,
+  config: HostRebuildServerConfig,
+):
+  | { ok: true; tenant: ResolvedTenantContext }
+  | { ok: false; status: number; code: string; message: string } {
+  const secret = config.tenantSigningSecret?.trim() ?? '';
+  const mustRequire = Boolean(config.requireTenantAssertion || secret.length > 0);
+  if (!mustRequire) {
+    return {
+      ok: true,
+      tenant: {
+        ownerId: deriveOwnerId(config),
+        projectScope: null,
+        buildScope: null,
+        asserted: false,
+      },
+    };
+  }
+  const verified = verifyTenantAssertion(req.headers[TENANT_ASSERTION_HEADER], secret);
+  if (!verified.ok) {
+    return {
+      ok: false,
+      status: verified.status,
+      code: verified.code,
+      message: verified.message,
+    };
+  }
+  return {
+    ok: true,
+    tenant: {
+      ownerId: verified.claims.tenantId,
+      projectScope: verified.claims.projectId ?? null,
+      buildScope: verified.claims.buildId ?? null,
+      asserted: true,
+    },
+  };
+}
+
 /**
  * Standalone HTTP server implementing REA's isolated host rebuild contract:
  *   GET    /health
@@ -280,6 +334,7 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           operations: [...REBUILD_OPERATIONS],
           artifactTransferEnabled: Boolean(artifactStore),
           signingProfilesConfigured: signingProfiles.length > 0,
+          tenantAssertionsRequired: Boolean(config.requireTenantAssertion || config.tenantSigningSecret?.trim()),
         });
         return;
       }
@@ -303,7 +358,17 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
         return;
       }
 
-      const ownerId = deriveOwnerId(config);
+      const tenantRes = resolveAuthenticatedTenant(req, config);
+      if (!tenantRes.ok) {
+        sendJson(res, tenantRes.status, {
+          ok: false,
+          code: tenantRes.code,
+          message: tenantRes.message,
+        });
+        return;
+      }
+      const tenant = tenantRes.tenant;
+      const ownerId = tenant.ownerId;
 
       // POST /v1/rebuild/uploads — initialize chunked binary upload
       if (req.method === 'POST' && pathname === '/v1/rebuild/uploads') {
@@ -325,6 +390,15 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           return;
         }
         const body = parsed.data as Record<string, unknown>;
+        const reqProjectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+        if (tenant.projectScope && reqProjectId !== tenant.projectScope) {
+          sendJson(res, 403, {
+            ok: false,
+            code: 'TENANT_SCOPE_MISMATCH',
+            message: 'Tenant assertion is not authorized for the requested projectId.',
+          });
+          return;
+        }
         const initRes = artifactStore.initUpload({
           ownerId,
           projectId: body.projectId,
@@ -416,6 +490,14 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           sendJson(res, meta.status, { ok: false, code: meta.code, message: meta.message });
           return;
         }
+        if (tenant.projectScope && meta.data.projectId !== tenant.projectScope) {
+          sendJson(res, 403, {
+            ok: false,
+            code: 'TENANT_SCOPE_MISMATCH',
+            message: 'Tenant assertion is not authorized for this artifact project.',
+          });
+          return;
+        }
         const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
         const parsedRange = parseSingleByteRange(rangeHeader, meta.data.byteSize);
         if (!parsedRange.ok) {
@@ -467,6 +549,14 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           sendJson(res, meta.status, { ok: false, code: meta.code, message: meta.message });
           return;
         }
+        if (tenant.projectScope && meta.data.projectId !== tenant.projectScope) {
+          sendJson(res, 403, {
+            ok: false,
+            code: 'TENANT_SCOPE_MISMATCH',
+            message: 'Tenant assertion is not authorized for this artifact project.',
+          });
+          return;
+        }
         sendJson(res, 200, { ok: true, artifact: meta.data });
         return;
       }
@@ -480,6 +570,21 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
             message: 'Host rebuild workspaceRoot is not configured.',
           });
           return;
+        }
+        if (tenant.projectScope) {
+          const checkMeta = artifactStore.getArtifact(artifactMetaMatch[1], ownerId);
+          if (!checkMeta.ok) {
+            sendJson(res, checkMeta.status, { ok: false, code: checkMeta.code, message: checkMeta.message });
+            return;
+          }
+          if (checkMeta.data.projectId !== tenant.projectScope) {
+            sendJson(res, 403, {
+              ok: false,
+              code: 'TENANT_SCOPE_MISMATCH',
+              message: 'Tenant assertion is not authorized to delete this artifact.',
+            });
+            return;
+          }
         }
         const del = artifactStore.deleteArtifact(artifactMetaMatch[1], ownerId);
         if (!del.ok) {
@@ -532,9 +637,18 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           });
           return;
         }
+        if (tenant.projectScope && projectId !== tenant.projectScope) {
+          sendJson(res, 403, {
+            ok: false,
+            code: 'TENANT_SCOPE_MISMATCH',
+            message: 'Tenant assertion is not authorized for the requested projectId.',
+          });
+          return;
+        }
 
         // Resolve optional inputArtifactId -> inputApkRelativePath / targetApkRelativePath for owner.
-        const stagePayload: Record<string, unknown> = { ...body };
+        // Never allow client-supplied ownerId or tenantId fields to override server-verified identity.
+        const stagePayload: Record<string, unknown> = { ...body, ownerId, tenantId: ownerId };
         if (typeof body.inputArtifactId === 'string' && body.inputArtifactId.trim() && artifactStore) {
           const resolvedArt = artifactStore.getArtifact(body.inputArtifactId.trim(), ownerId);
           if (!resolvedArt.ok) {
@@ -545,11 +659,33 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
             });
             return;
           }
+          if (tenant.projectScope && resolvedArt.data.projectId !== tenant.projectScope) {
+            sendJson(res, 403, {
+              ok: false,
+              code: 'TENANT_SCOPE_MISMATCH',
+              message: 'Tenant assertion is not authorized for the referenced inputArtifactId.',
+            });
+            return;
+          }
           if (!stagePayload.inputApkRelativePath) {
             stagePayload.inputApkRelativePath = resolvedArt.data.relativePath;
           }
           if (stage === 'VERIFY_OUTPUT' && !stagePayload.targetApkRelativePath) {
             stagePayload.targetApkRelativePath = resolvedArt.data.relativePath;
+          }
+        }
+
+        // Reject cross-tenant output paths explicitly before invoking the stage executor.
+        if (typeof body.outputApkRelativePath === 'string' && body.outputApkRelativePath.trim()) {
+          const candidateOut = body.outputApkRelativePath.trim();
+          const ownedPrefix = `artifacts/${ownerId}/`;
+          if (candidateOut.startsWith('artifacts/') && !candidateOut.startsWith(ownedPrefix)) {
+            sendJson(res, 403, {
+              ok: false,
+              code: 'FORBIDDEN',
+              message: 'Cannot write or register output artifact inside another tenant namespace.',
+            });
+            return;
           }
         }
 
@@ -592,23 +728,18 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           body.outputApkRelativePath.trim()
         ) {
           const outRel = body.outputApkRelativePath.trim();
-          const ownedArtifactPrefix = `artifacts/${ownerId}/`;
-          const targetsOtherOwner =
-            outRel.startsWith('artifacts/') && !outRel.startsWith(ownedArtifactPrefix);
-          if (!targetsOtherOwner) {
-            const registered = await artifactStore.registerExistingWorkspaceFile({
-              ownerId,
-              projectId,
-              relativePath: outRel,
-            });
-            if (registered.ok) {
-              outputMeta = {
-                ...(outputMeta ?? {}),
-                artifactId: registered.data.artifactId,
-                sha256Hex: registered.data.sha256Hex,
-                byteSize: registered.data.byteSize,
-              };
-            }
+          const registered = await artifactStore.registerExistingWorkspaceFile({
+            ownerId,
+            projectId,
+            relativePath: outRel,
+          });
+          if (registered.ok) {
+            outputMeta = {
+              ...(outputMeta ?? {}),
+              artifactId: registered.data.artifactId,
+              sha256Hex: registered.data.sha256Hex,
+              byteSize: registered.data.byteSize,
+            };
           }
         }
 
@@ -631,8 +762,18 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           sendJson(res, 400, { ok: false, code: 'INVALID_BODY', message: 'Expected JSON object.' });
           return;
         }
+        const jobBody = parsed.data as Record<string, unknown>;
+        const jobProjectId = typeof jobBody.projectId === 'string' ? jobBody.projectId.trim() : '';
+        if (tenant.projectScope && jobProjectId !== tenant.projectScope) {
+          sendJson(res, 403, {
+            ok: false,
+            code: 'TENANT_SCOPE_MISMATCH',
+            message: 'Tenant assertion is not authorized for the requested projectId.',
+          });
+          return;
+        }
         // Owner identity is ALWAYS derived from the verified server auth context, never client input.
-        const submission = { ...(parsed.data as Record<string, unknown>), ownerId };
+        const submission = { ...jobBody, ownerId };
         const result = queue.submitJob(submission);
         if (!result.ok) {
           sendJson(res, result.status, { ok: false, code: result.code, message: result.message });
@@ -645,9 +786,25 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
       // GET /v1/rebuild/jobs/:jobId
       const jobMatch = /^\/v1\/rebuild\/jobs\/([A-Za-z0-9_-]{4,80})$/.exec(pathname);
       if (req.method === 'GET' && jobMatch) {
+        if (tenant.buildScope && jobMatch[1] !== tenant.buildScope) {
+          sendJson(res, 403, {
+            ok: false,
+            code: 'TENANT_SCOPE_MISMATCH',
+            message: 'Tenant assertion is not authorized for the requested jobId.',
+          });
+          return;
+        }
         const result = queue.getJob(jobMatch[1], ownerId);
         if (!result.ok) {
           sendJson(res, result.status, { ok: false, code: result.code, message: result.message });
+          return;
+        }
+        if (tenant.projectScope && result.data.projectId !== tenant.projectScope) {
+          sendJson(res, 403, {
+            ok: false,
+            code: 'TENANT_SCOPE_MISMATCH',
+            message: 'Tenant assertion is not authorized for this job project.',
+          });
           return;
         }
         sendJson(res, 200, { ok: true, job: result.data });
@@ -657,6 +814,14 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
       // POST /v1/rebuild/jobs/:jobId/cancel
       const cancelMatch = /^\/v1\/rebuild\/jobs\/([A-Za-z0-9_-]{4,80})\/cancel$/.exec(pathname);
       if (req.method === 'POST' && cancelMatch) {
+        if (tenant.buildScope && cancelMatch[1] !== tenant.buildScope) {
+          sendJson(res, 403, {
+            ok: false,
+            code: 'TENANT_SCOPE_MISMATCH',
+            message: 'Tenant assertion is not authorized to cancel the requested jobId.',
+          });
+          return;
+        }
         const result = queue.cancelJob(cancelMatch[1], ownerId);
         if (!result.ok) {
           sendJson(res, result.status, { ok: false, code: result.code, message: result.message });
@@ -689,17 +854,22 @@ if (isDirectMain) {
   const bearerToken = process.env.REA_REBUILD_BEARER_TOKEN || '';
   const allowedOrigin = process.env.REA_REBUILD_ALLOWED_ORIGIN || '';
   const workspaceRoot = process.env.REA_REBUILD_WORKSPACE_ROOT || '';
+  const tenantSigningSecret = process.env.REA_REBUILD_TENANT_SECRET || '';
+  const requireTenantAssertion =
+    process.env.REA_REBUILD_REQUIRE_TENANT_ASSERTION === 'true' || Boolean(tenantSigningSecret.trim());
   const signingProfiles = parseSigningProfilesFromEnv(process.env.REA_SIGNING_PROFILES_JSON);
   const { server } = createHostRebuildServer({
     bearerToken,
     allowedOrigin,
     workspaceRoot,
+    tenantSigningSecret: tenantSigningSecret || undefined,
+    requireTenantAssertion,
     signingProfiles,
   });
   server.listen(port, host, () => {
     // Print startup notice without ever logging secret token values or keystore paths.
     console.log(
-      `REA Isolated Host Rebuild Server listening on http://${host}:${port} (authConfigured=${Boolean(bearerToken)}, workspaceConfigured=${Boolean(workspaceRoot)}, signingProfiles=${signingProfiles.length})`,
+      `REA Isolated Host Rebuild Server listening on http://${host}:${port} (authConfigured=${Boolean(bearerToken)}, tenantIsolation=${requireTenantAssertion}, workspaceConfigured=${Boolean(workspaceRoot)}, signingProfiles=${signingProfiles.length})`,
     );
   });
 }

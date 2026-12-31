@@ -63,7 +63,10 @@ function isValidArtifactMetadata(value: unknown): value is RebuildArtifactMetada
     Array.isArray(value.supportedAbiSet) &&
     value.supportedAbiSet.every((x) => typeof x === 'string') &&
     Array.isArray(value.changedPaths) &&
-    value.changedPaths.every((x) => typeof x === 'string')
+    value.changedPaths.every((x) => typeof x === 'string') &&
+    (value.artifactId === undefined || (typeof value.artifactId === 'string' && value.artifactId.trim().length > 0)) &&
+    (value.schemesApplied === undefined || (Array.isArray(value.schemesApplied) && value.schemesApplied.every((x) => typeof x === 'string'))) &&
+    (value.schemesVerified === undefined || (Array.isArray(value.schemesVerified) && value.schemesVerified.every((x) => typeof x === 'string')))
   );
 }
 
@@ -279,6 +282,180 @@ export async function checkHostRebuildHealth(
   }
 }
 
+export type HostRebuildStageDispatchResult =
+  | { ok: true; detail: string; output?: RebuildArtifactMetadata }
+  | { ok: false; code: string; message: string };
+
+/**
+ * Dispatches a single validated stage request to the isolated host rebuild worker.
+ * Accepts canonical host stage names (`DECODE_AND_STAGE`, `APPLY_EDITS`, `REBUILD_RESOURCES`,
+ * `ASSEMBLE_DEX`, `PACKAGE_APK`, `ZIPALIGN`, `SIGN_APK`, `VERIFY_OUTPUT`) as well as client stage names.
+ * Enforces HTTPS/loopback endpoint rules, signing-profile secret hygiene, payload caps,
+ * explicit timeouts, artifact reference forwarding, and token redaction.
+ */
+export async function dispatchHostRebuildStage(
+  config: HostRebuildConfig,
+  stage: string,
+  request: RebuildRequest,
+  options?: {
+    fetchFn?: typeof fetch;
+    signal?: AbortSignal;
+    extraFields?: Record<string, unknown>;
+  },
+): Promise<HostRebuildStageDispatchResult> {
+  const endpointCheck = validateHostRebuildEndpoint(config.endpointUrl);
+  const fetchFn = options?.fetchFn ?? globalThis.fetch;
+  const signal = options?.signal;
+  const timeoutMs = config.timeoutMs ?? DEFAULT_HOST_TIMEOUT_MS;
+  const maxPayloadBytes = config.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
+
+  if (!config.enabled) {
+    return {
+      ok: false,
+      code: 'HOST_SERVICE_DISABLED',
+      message: 'Host rebuild service is disabled.',
+    };
+  }
+
+  if (!endpointCheck.ok) {
+    return {
+      ok: false,
+      code: endpointCheck.code,
+      message: endpointCheck.message,
+    };
+  }
+
+  if (typeof fetchFn !== 'function') {
+    return {
+      ok: false,
+      code: 'FETCH_UNAVAILABLE',
+      message: 'Network fetch API is unavailable in this runtime.',
+    };
+  }
+
+  const hygiene = validateSigningProfileHygiene(request.signingProfile);
+  if (!hygiene.ok) {
+    return {
+      ok: false,
+      code: hygiene.code,
+      message: hygiene.message,
+    };
+  }
+
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      code: 'ABORTED',
+      message: `Stage ${stage} cancelled before dispatch.`,
+    };
+  }
+
+  const payloadObject: Record<string, unknown> = {
+    protocolVersion: '1.0',
+    stage,
+    projectId: request.projectId,
+    sourceApkSha256: request.sourceApkSha256,
+    sourcePackageName: request.sourcePackageName,
+    sourceSigningCertSha256: request.sourceSigningCertSha256,
+    signingProfile: request.signingProfile,
+    revisions: request.revisions,
+    ...(request.inputArtifactId ? { inputArtifactId: request.inputArtifactId } : {}),
+    ...(request.registerOutputArtifact === true ? { registerOutputArtifact: true } : {}),
+    ...(request.outputApkRelativePath ? { outputApkRelativePath: request.outputApkRelativePath } : {}),
+    ...(options?.extraFields ?? {}),
+  };
+
+  const payloadJson = JSON.stringify(payloadObject);
+
+  const payloadBytes = new TextEncoder().encode(payloadJson).byteLength;
+  if (payloadBytes > maxPayloadBytes) {
+    return {
+      ok: false,
+      code: 'PAYLOAD_TOO_LARGE',
+      message: `Rebuild stage payload (${payloadBytes} bytes) exceeds configured cap (${maxPayloadBytes} bytes).`,
+    };
+  }
+
+  const abortLink = linkAbortController(timeoutMs, signal);
+  try {
+    const response = await fetchFn(`${endpointCheck.normalizedBaseUrl}/v1/rebuild/stage`, {
+      method: 'POST',
+      headers: buildHeaders(config, true),
+      body: payloadJson,
+      signal: abortLink.controller.signal,
+    });
+
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      body = null;
+    }
+
+    if (!response.ok) {
+      const serverMsg =
+        isRecord(body) && typeof body.message === 'string'
+          ? body.message
+          : `Host rebuild service returned HTTP ${response.status} on ${stage}.`;
+      const serverCode =
+        isRecord(body) && typeof body.code === 'string'
+          ? body.code.slice(0, 64)
+          : `HTTP_${response.status}`;
+      return {
+        ok: false,
+        code: serverCode,
+        message: redactMessage(serverMsg, config.bearerToken),
+      };
+    }
+
+    if (!isRecord(body) || body.ok !== true || typeof body.detail !== 'string') {
+      return {
+        ok: false,
+        code: 'INVALID_HOST_RESPONSE',
+        message: `Host rebuild service returned a malformed response for ${stage}.`,
+      };
+    }
+
+    let output: RebuildArtifactMetadata | undefined;
+    if (body.output !== undefined) {
+      if (!isValidArtifactMetadata(body.output)) {
+        return {
+          ok: false,
+          code: 'INVALID_OUTPUT_METADATA',
+          message: `Host rebuild service returned invalid output artifact metadata on ${stage}.`,
+        };
+      }
+      output = body.output;
+    }
+
+    return {
+      ok: true,
+      detail: redactMessage(body.detail, config.bearerToken),
+      output,
+    };
+  } catch (err) {
+    if (signal?.aborted && !abortLink.didTimeout()) {
+      return {
+        ok: false,
+        code: 'ABORTED',
+        message: `Stage ${stage} cancelled by user.`,
+      };
+    }
+    const msg = abortLink.didTimeout()
+      ? `Stage ${stage} timed out after ${timeoutMs}ms.`
+      : err instanceof Error
+        ? err.message
+        : `Failed to execute ${stage} on host rebuild service.`;
+    return {
+      ok: false,
+      code: abortLink.didTimeout() ? 'HOST_TIMEOUT' : 'HOST_REQUEST_FAILED',
+      message: redactMessage(msg, config.bearerToken),
+    };
+  } finally {
+    abortLink.cleanup();
+  }
+}
+
 /**
  * Creates a fail-closed RebuildToolchainAdapter backed by an optional isolated host service.
  * Enforces HTTPS/loopback endpoint rules, signing-profile secret hygiene, payload caps,
@@ -290,8 +467,6 @@ export function createHostRebuildAdapter(
 ): RebuildToolchainAdapter {
   const endpointCheck = validateHostRebuildEndpoint(config.endpointUrl);
   const configured = Boolean(config.enabled && endpointCheck.ok && typeof fetchFn === 'function');
-  const timeoutMs = config.timeoutMs ?? DEFAULT_HOST_TIMEOUT_MS;
-  const maxPayloadBytes = config.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
 
   return {
     id: 'isolated_host_rebuild',
@@ -306,145 +481,7 @@ export function createHostRebuildAdapter(
       request: RebuildRequest,
       signal?: AbortSignal,
     ) {
-      if (!config.enabled) {
-        return {
-          ok: false,
-          code: 'HOST_SERVICE_DISABLED',
-          message: 'Host rebuild service is disabled.',
-        };
-      }
-
-      if (!endpointCheck.ok) {
-        return {
-          ok: false,
-          code: endpointCheck.code,
-          message: endpointCheck.message,
-        };
-      }
-
-      if (typeof fetchFn !== 'function') {
-        return {
-          ok: false,
-          code: 'FETCH_UNAVAILABLE',
-          message: 'Network fetch API is unavailable in this runtime.',
-        };
-      }
-
-      const hygiene = validateSigningProfileHygiene(request.signingProfile);
-      if (!hygiene.ok) {
-        return {
-          ok: false,
-          code: hygiene.code,
-          message: hygiene.message,
-        };
-      }
-
-      if (signal?.aborted) {
-        return {
-          ok: false,
-          code: 'ABORTED',
-          message: `Stage ${stage} cancelled before dispatch.`,
-        };
-      }
-
-      const payloadJson = JSON.stringify({
-        protocolVersion: '1.0',
-        stage,
-        projectId: request.projectId,
-        sourceApkSha256: request.sourceApkSha256,
-        sourcePackageName: request.sourcePackageName,
-        sourceSigningCertSha256: request.sourceSigningCertSha256,
-        signingProfile: request.signingProfile,
-        revisions: request.revisions,
-      });
-
-      const payloadBytes = new TextEncoder().encode(payloadJson).byteLength;
-      if (payloadBytes > maxPayloadBytes) {
-        return {
-          ok: false,
-          code: 'PAYLOAD_TOO_LARGE',
-          message: `Rebuild stage payload (${payloadBytes} bytes) exceeds configured cap (${maxPayloadBytes} bytes).`,
-        };
-      }
-
-      const abortLink = linkAbortController(timeoutMs, signal);
-      try {
-        const response = await fetchFn(`${endpointCheck.normalizedBaseUrl}/v1/rebuild/stage`, {
-          method: 'POST',
-          headers: buildHeaders(config, true),
-          body: payloadJson,
-          signal: abortLink.controller.signal,
-        });
-
-        let body: unknown = null;
-        try {
-          body = await response.json();
-        } catch {
-          body = null;
-        }
-
-        if (!response.ok) {
-          const serverMsg =
-            isRecord(body) && typeof body.message === 'string'
-              ? body.message
-              : `Host rebuild service returned HTTP ${response.status} on ${stage}.`;
-          const serverCode =
-            isRecord(body) && typeof body.code === 'string'
-              ? body.code.slice(0, 64)
-              : `HTTP_${response.status}`;
-          return {
-            ok: false,
-            code: serverCode,
-            message: redactMessage(serverMsg, config.bearerToken),
-          };
-        }
-
-        if (!isRecord(body) || body.ok !== true || typeof body.detail !== 'string') {
-          return {
-            ok: false,
-            code: 'INVALID_HOST_RESPONSE',
-            message: `Host rebuild service returned a malformed response for ${stage}.`,
-          };
-        }
-
-        let output: RebuildArtifactMetadata | undefined;
-        if (body.output !== undefined) {
-          if (!isValidArtifactMetadata(body.output)) {
-            return {
-              ok: false,
-              code: 'INVALID_OUTPUT_METADATA',
-              message: `Host rebuild service returned invalid output artifact metadata on ${stage}.`,
-            };
-          }
-          output = body.output;
-        }
-
-        return {
-          ok: true,
-          detail: redactMessage(body.detail, config.bearerToken),
-          output,
-        };
-      } catch (err) {
-        if (signal?.aborted && !abortLink.didTimeout()) {
-          return {
-            ok: false,
-            code: 'ABORTED',
-            message: `Stage ${stage} cancelled by user.`,
-          };
-        }
-        const msg = abortLink.didTimeout()
-          ? `Stage ${stage} timed out after ${timeoutMs}ms.`
-          : err instanceof Error
-            ? err.message
-            : `Failed to execute ${stage} on host rebuild service.`;
-        return {
-          ok: false,
-          code: abortLink.didTimeout() ? 'HOST_TIMEOUT' : 'HOST_REQUEST_FAILED',
-          message: redactMessage(msg, config.bearerToken),
-        };
-      } finally {
-        abortLink.cleanup();
-      }
+      return dispatchHostRebuildStage(config, stage, request, { fetchFn, signal });
     },
   };
 }

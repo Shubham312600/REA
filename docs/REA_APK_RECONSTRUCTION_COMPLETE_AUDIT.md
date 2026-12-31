@@ -1,8 +1,8 @@
 # REA APK Reconstruction — Complete Repository Audit
 
-> **Version Baseline:** `v2.1.15` (`versionCode: 242`) — *Updated through Post-Audit Batch 6 (`apkBuild/` path sync & final in-repo release gate).*  
-> **Overall Autonomous Compiler Status:** **`SOURCE-COMPLETE (PENDING EXTERNAL CI, `libaapt2.so`/HOST WORKER DEPLOY & DEVICE TESTS)`**  
-> **Public Release Decision:** **`NO-GO`** *(pending remote CI Gradle/Kotlin compilation of `apksig:8.7.3` + `smali:3.0.10`, ABI-matched `libaapt2.so` or deployed Docker host worker, external security/dependency audits, and physical Android 12–16 device acceptance).*
+> **Version Baseline:** `v2.1.18` (`versionCode: 245`) — *Updated through Post-Audit Batch 6 (`apkBuild/` path sync & final in-repo release gate).*  
+> **Overall Autonomous Compiler Status:** **`PARTIALLY IMPLEMENTED — END-TO-END REBUILD NOT YET ACCEPTANCE-VERIFIED`**  
+> **Public Release Decision:** **`NO-GO`** *(pending full host/bridge integration Batches 2–8, deployed Codespaces/Docker host worker health + target-APK acceptance run, external security/dependency audits, and physical Android 12–16 device tests including `libaapt2.so` W^X verification).*
 
 ---
 
@@ -10,7 +10,7 @@
 
 REA (`Shubham312600/REA`, Android app ID `com.aistudio.apkinspector.vkmqtr`) currently runs as:
 - **Web / Capacitor Client (`src/`):** React + TypeScript + Vite SPA handling APK inspection, decompilation/preview, isolated working-copy editing (`IndexedDB`), multi-agent chat/War Room UI, rebuild preflight/guardrails, and Capacitor native plugin bridges.
-- **Backend Server (`server.ts`, `server/multiAgent/`):** Express server with Gemini API proxy, durable PostgreSQL multi-agent Workforce V2 store (migrations `001`–`016`, deployed live on Render), 17 dedicated API keys (5 core + 12 specialist helpers), and SSE War Room streaming.
+- **Backend Server (`server.ts`, `server/multiAgent/`):** Express server with Gemini API proxy, durable PostgreSQL multi-agent Workforce V2 store (migrations `001`–`017`, including `017_autonomy_level_4_compile.sql`), 17 dedicated API keys (5 core + 12 specialist helpers), and SSE War Room streaming.
 - **Optional Host Rebuild Service (`server/rebuild/`):** Standalone Node HTTP reference service (`hostServer.ts`) with fail-closed auth, allowlisted job queue (`jobQueue.ts`), toolchain detector (`toolchainRunner.ts`), and rootless Linux Dockerfile (`Dockerfile`).
 - **Staged Android Native Layer (`native/android/`):** 9 Kotlin Capacitor plugins and 3 native services injected during Android CI build via `scripts/inject-android-plugins.mjs`.
 
@@ -65,7 +65,7 @@ Uses the exact audit vocabulary from Section 2.6 of the Master Spec.
 | `server/multiAgent/repoIntelligence/impactAnalyzer.ts` | **Partially implemented** | TS/codebase impact analysis exists; needs APK-specific graph traversal (`DEX` → `class` → `resource` → `manifest` → build stage). |
 | `server/multiAgent/buildFailureInvestigator.ts` | **Partially implemented** | Real error redaction, root-cause line finder, regression memory (`verified: false` until rerun). Regexes need Smali, `aapt2`, `d8`, `zipalign`, and `apksigner` patterns. |
 | `server/multiAgent/resumableRunner.ts` | **Implemented and verified** | Durable checkpoints, unlimited run duration, quota pause/resume. Reuse for build-job recovery coordination. |
-| Multi-Agent Workforce V2 & War Room | **Implemented and verified** *(live on Render `v2.0.103`)* | 5 core + 12 specialist helpers (17/17 dedicated keys live), durable Postgres `016`, leases, fencing tokens, transactions, message bus, blackboard, SSE War Room. Reuse directly — **do not duplicate**. |
+| Multi-Agent Workforce V2 & War Room | **Implemented; migration `017` added & CI parity enforced** | 5 core + 12 specialist helpers, durable Postgres migrations `001`–`017` (verified via `scripts/verify-live-workforce.mjs` incl. `ai_runs_autonomy_level_check` `0..4`), leases, fencing tokens, transactions, message bus, blackboard, SSE War Room. Reuse directly — **do not duplicate**. |
 
 ---
 
@@ -82,6 +82,19 @@ Desktop Linux binaries (standard x86_64 `aapt2`, `zipalign`, `apksigner`, `apkto
 | **ZIP Alignment (`zipalign`)** | **High** (pure JVM/TS or tiny NDK C port) | Pure-Kotlin/TS deterministic 4-byte (and 16 KiB page-aligned `.so` for Android 15+) ZIP aligner | `server/rebuild` `zipalign` |
 | **APK Signing & Verification (v1/v2/v3)** | **High** (pure JVM — Android `apksig`!) | Google's official `com.android.tools.build:apksig` (`ApkSigner` + `ApkVerifier`) running directly inside Android JVM + Android Keystore custody | `server/rebuild` `apksigner` |
 | **Original Key Recovery** | **Impossible** (cryptographic hard limit) | Never claim recovery; always show `MISMATCH_REQUIRES_UNINSTALL` warning before install | User provides own keystore |
+
+### Pinned Toolchain Compatibility Matrix (Exact Source Constants)
+
+| Surface | Component | Pinned Version | Verification Status |
+| --- | --- | --- | --- |
+| Host Worker (`server/rebuild/Dockerfile`) | Base JDK | `eclipse-temurin:17-jdk-jammy` | Source-pinned; Docker build & checksum verification pending |
+| Host Worker (`server/rebuild/Dockerfile`) | Node / `tsx` | Node `22.x` / `tsx@4.23.16` | Source-pinned; live worker health pending |
+| Host Worker (`server/rebuild/Dockerfile`) | Android Build Tools | `35.0.0` (cmdline-tools rev `11076708`) | Source-pinned; archive SHA-256 pinning pending (Batch 5) |
+| Host Worker (`server/rebuild/Dockerfile`) | Apktool | `2.10.0` | Source-pinned; checksum pinning & target-APK fixture test pending |
+| Host Worker (`server/rebuild/Dockerfile`) | Smali / baksmali | `2.5.2` | Source-pinned; drift vs on-device `3.0.10` tracked for Batch 5 |
+| On-Device Android (`scripts/inject-android-plugins.mjs`) | `com.android.tools.build:apksig` | `8.7.3` | Compiled in app CI; physical-device signing acceptance pending |
+| On-Device Android (`scripts/inject-android-plugins.mjs`) | `com.android.tools.smali:{smali,smali-baksmali,smali-dexlib2}` | `3.0.10` | Compiled in app CI; physical-device DEX assembly acceptance pending |
+| On-Device Android (`ReaApkBuilderPlugin.kt`) | `compileResources()` (`libaapt2.so`) | **Not bundled** | **`BLOCKED`** (`TOOLCHAIN_DEPENDENCY_MISSING` / `NATIVE_AAPT2_EXECUTION_GATED`); route resource rebuilds to host worker |
 
 ---
 

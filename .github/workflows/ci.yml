@@ -90,7 +90,7 @@ jobs:
       - name: Verify live Workforce dry-run manifest
         run: node scripts/verify-live-workforce.mjs --dry-run
 
-      - name: Apply migrations 001-016 & verify Workforce tables (cold run)
+      - name: Apply migrations 001-017 & verify Workforce tables + Level 4 constraint (cold run)
         run: node scripts/verify-live-workforce.mjs --postgres
 
       - name: Re-run migrations & verify idempotency (warm run)

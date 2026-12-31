@@ -33,6 +33,9 @@ export const EXPECTED_WORKFORCE_TABLES = [
   'war_room_presence_heartbeats',
 ];
 
+export const EXPECTED_MIN_MIGRATIONS = 17;
+export const EXPECTED_WORKFORCE_CONSTRAINTS = ['ai_runs_autonomy_level_check'];
+
 const DEFAULT_MIGRATIONS_DIR = path.resolve(
   process.cwd(),
   'server/multiAgent/store/migrations',
@@ -77,13 +80,19 @@ export function validateVerifyBaseUrl(rawUrl) {
 
 export function runDryRunReport(migrationsDir = DEFAULT_MIGRATIONS_DIR) {
   const migrations = listMigrationFiles(migrationsDir);
+  const prefixes = migrations.map((name) => Number(name.split('_')[0]));
+  const sequential =
+    prefixes.length > 0 && prefixes.every((num, idx) => Number.isFinite(num) && num === idx + 1);
   return {
-    ok: migrations.length >= 16,
+    ok: migrations.length >= EXPECTED_MIN_MIGRATIONS && sequential,
     mode: 'dry_run',
     migrationCount: migrations.length,
+    expectedMinMigrations: EXPECTED_MIN_MIGRATIONS,
+    sequentialMigrations: sequential,
     latestMigration: migrations[migrations.length - 1] ?? null,
     migrations,
     expectedWorkforceTables: [...EXPECTED_WORKFORCE_TABLES],
+    expectedWorkforceConstraints: [...EXPECTED_WORKFORCE_CONSTRAINTS],
     requiredSqlEnvVars: ['SQL_HOST', 'SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME'],
     optionalHttpEnvVars: ['REA_VERIFY_BASE_URL', 'REA_VERIFY_BEARER_TOKEN', 'REA_VERIFY_PROJECT_ID'],
   };
@@ -139,8 +148,10 @@ async function runPostgresVerification(env) {
     }
 
     const files = listMigrationFiles(DEFAULT_MIGRATIONS_DIR);
-    if (files.length < 16) {
-      throw new Error(`Expected at least 16 migration files, found ${files.length}.`);
+    if (files.length < EXPECTED_MIN_MIGRATIONS) {
+      throw new Error(
+        `Expected at least ${EXPECTED_MIN_MIGRATIONS} migration files, found ${files.length}.`,
+      );
     }
 
     const applied = [];
@@ -184,6 +195,23 @@ async function runPostgresVerification(env) {
     const missingTables = EXPECTED_WORKFORCE_TABLES.filter((t) => !tableSet.has(t));
     if (missingTables.length > 0) {
       throw new Error(`Missing expected Workforce tables: ${missingTables.join(', ')}`);
+    }
+
+    // 2b. Confirm migration 017 expanded ai_runs.autonomy_level CHECK constraint to allow Level 4.
+    const constraintRes = await client.query(
+      `SELECT conname, pg_get_constraintdef(oid) AS def
+       FROM pg_constraint
+       WHERE conrelid = 'ai_runs'::regclass
+         AND conname = 'ai_runs_autonomy_level_check'`,
+    );
+    const level4Def = String(constraintRes.rows[0]?.def ?? '');
+    if (
+      constraintRes.rows.length === 0 ||
+      !/(BETWEEN\s+0\s+AND\s+4|autonomy_level\s*>=\s*0.*autonomy_level\s*<=\s*4)/i.test(level4Def)
+    ) {
+      throw new Error(
+        `Expected ai_runs_autonomy_level_check to allow 0..4 (migration 017), got: ${level4Def || 'missing'}.`,
+      );
     }
 
     // 3. Rolled-back smoke write/read/isolation probe (zero test residue).

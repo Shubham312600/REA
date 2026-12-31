@@ -3,6 +3,7 @@
  * Never fabricates progress, never stores signing secrets, and reports truthful platform blockers.
  */
 
+import type { WorkingCopyRevision } from '../../core/models';
 import {
   CANONICAL_STAGE_MAP,
   REBUILD_PIPELINE_STAGES,
@@ -51,6 +52,10 @@ export interface BuildStudioProjectContext {
   isSplitSet: boolean;
   targetSdkVersion: number | null;
   revisionIds: string[];
+  /** Optional raw source APK bytes for host-worker upload. */
+  sourceApkBytes?: Uint8Array | null;
+  /** Optional working-copy revisions forwarded to the snapshot and host worker. */
+  revisions?: WorkingCopyRevision[];
 }
 
 export interface BuildStudioStageRow {

@@ -69,6 +69,11 @@ import {
   uploadCodespaceChunk,
 } from './server/codespaceWorkerClient.ts';
 import {
+  MIN_TENANT_SECRET_LENGTH,
+  deriveSafeTenantId,
+  signTenantAssertion,
+} from './server/rebuild/tenantAssertion.ts';
+import {
   GIT_PROVIDERS,
   buildWorkspaceChangesetPreview,
   cloneRepository,
@@ -1371,6 +1376,64 @@ async function startServer() {
     }
   });
 
+  function buildCodespaceTenantAssertion(
+    req: express.Request,
+    scope?: { projectId?: string; buildId?: string },
+  ):
+    | { ok: true; tenantAssertion?: string }
+    | { ok: false; status: number; code: string; message: string } {
+    const secret = process.env['REA_REBUILD_TENANT_SECRET']?.trim() ?? '';
+    const requireAssertion =
+      process.env['REA_REBUILD_REQUIRE_TENANT_ASSERTION'] === 'true' || secret.length > 0;
+    if (!requireAssertion) {
+      return { ok: true, tenantAssertion: undefined };
+    }
+    if (secret.length < MIN_TENANT_SECRET_LENGTH) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'TENANT_AUTH_NOT_CONFIGURED',
+        message: 'REA_REBUILD_TENANT_SECRET must be at least 16 characters when tenant isolation is enabled.',
+      };
+    }
+    const caller = resolveMultiAgentCaller(req);
+    if (!caller) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'AUTH_REQUIRED',
+        message: 'Sign in or initialize a workspace session before accessing the rebuild worker.',
+      };
+    }
+    try {
+      const tenantId = deriveSafeTenantId(caller.ownerId);
+      const validProjectId =
+        scope?.projectId && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(scope.projectId) && !scope.projectId.includes('..')
+          ? scope.projectId
+          : undefined;
+      const validBuildId =
+        scope?.buildId && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(scope.buildId) && !scope.buildId.includes('..')
+          ? scope.buildId
+          : undefined;
+      return {
+        ok: true,
+        tenantAssertion: signTenantAssertion({
+          secret,
+          tenantId,
+          projectId: validProjectId,
+          buildId: validBuildId,
+        }),
+      };
+    } catch {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_TENANT_SCOPE',
+        message: 'Unable to bind tenant assertion scope for this request.',
+      };
+    }
+  }
+
   app.post('/api/github/codespaces/worker/stage', async (req, res) => {
     if (!isTrustedMutationOrigin(req)) {
       res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
@@ -1400,16 +1463,27 @@ async function startServer() {
       });
       return;
     }
+    const stageProjectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    const tenantAuth = buildCodespaceTenantAssertion(req, { projectId: stageProjectId || undefined });
+    if (!tenantAuth.ok) {
+      res.status(tenantAuth.status).json({ ok: false, code: tenantAuth.code, message: tenantAuth.message });
+      return;
+    }
     try {
-      const result = await runCodespaceWorkerStage(workerUrl, bearerToken, {
-        stage: body.stage,
-        projectId: typeof body.projectId === 'string' ? body.projectId.trim() : '',
-        sourceApkSha256: typeof body.sourceApkSha256 === 'string' ? body.sourceApkSha256.trim() : '',
-        options:
-          body.options && typeof body.options === 'object' && !Array.isArray(body.options)
-            ? (body.options as Record<string, unknown>)
-            : {},
-      });
+      const result = await runCodespaceWorkerStage(
+        workerUrl,
+        bearerToken,
+        {
+          stage: body.stage,
+          projectId: stageProjectId,
+          sourceApkSha256: typeof body.sourceApkSha256 === 'string' ? body.sourceApkSha256.trim() : '',
+          options:
+            body.options && typeof body.options === 'object' && !Array.isArray(body.options)
+              ? (body.options as Record<string, unknown>)
+              : {},
+        },
+        { tenantAssertion: tenantAuth.tenantAssertion },
+      );
       res.json({
         ok: true,
         stage: result.stage,
@@ -1437,15 +1511,26 @@ async function startServer() {
       return;
     }
     const body = (req.body ?? {}) as Record<string, unknown>;
+    const uploadProjectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    const tenantAuth = buildCodespaceTenantAssertion(req, { projectId: uploadProjectId || undefined });
+    if (!tenantAuth.ok) {
+      res.status(tenantAuth.status).json({ ok: false, code: tenantAuth.code, message: tenantAuth.message });
+      return;
+    }
     try {
-      const upload = await initCodespaceUpload(workerUrl, bearerToken, {
-        projectId: typeof body.projectId === 'string' ? body.projectId.trim() : '',
-        fileName: typeof body.fileName === 'string' ? body.fileName.trim() : '',
-        totalBytes: typeof body.totalBytes === 'number' ? body.totalBytes : Number.NaN,
-        expectedSha256: typeof body.expectedSha256 === 'string' ? body.expectedSha256.trim() : '',
-        chunkSizeBytes: typeof body.chunkSizeBytes === 'number' ? body.chunkSizeBytes : undefined,
-        ttlMs: typeof body.ttlMs === 'number' ? body.ttlMs : undefined,
-      });
+      const upload = await initCodespaceUpload(
+        workerUrl,
+        bearerToken,
+        {
+          projectId: uploadProjectId,
+          fileName: typeof body.fileName === 'string' ? body.fileName.trim() : '',
+          totalBytes: typeof body.totalBytes === 'number' ? body.totalBytes : Number.NaN,
+          expectedSha256: typeof body.expectedSha256 === 'string' ? body.expectedSha256.trim() : '',
+          chunkSizeBytes: typeof body.chunkSizeBytes === 'number' ? body.chunkSizeBytes : undefined,
+          ttlMs: typeof body.ttlMs === 'number' ? body.ttlMs : undefined,
+        },
+        { tenantAssertion: tenantAuth.tenantAssertion },
+      );
       res.status(201).json({ ok: true, upload });
     } catch (err) {
       handleCodespaceWorkerError(res, err);
@@ -1485,13 +1570,23 @@ async function startServer() {
         typeof req.headers['x-chunk-sha256'] === 'string'
           ? req.headers['x-chunk-sha256'].trim()
           : undefined;
+      const tenantAuth = buildCodespaceTenantAssertion(req);
+      if (!tenantAuth.ok) {
+        res.status(tenantAuth.status).json({ ok: false, code: tenantAuth.code, message: tenantAuth.message });
+        return;
+      }
       try {
-        const upload = await uploadCodespaceChunk(workerUrl, bearerToken, {
-          uploadId,
-          chunkIndex,
-          data: new Uint8Array(bodyBuf.buffer, bodyBuf.byteOffset, bodyBuf.byteLength),
-          expectedChunkSha256: chunkSha,
-        });
+        const upload = await uploadCodespaceChunk(
+          workerUrl,
+          bearerToken,
+          {
+            uploadId,
+            chunkIndex,
+            data: new Uint8Array(bodyBuf.buffer, bodyBuf.byteOffset, bodyBuf.byteLength),
+            expectedChunkSha256: chunkSha,
+          },
+          { tenantAssertion: tenantAuth.tenantAssertion },
+        );
         res.json({ ok: true, upload });
       } catch (err) {
         handleCodespaceWorkerError(res, err);
@@ -1519,8 +1614,15 @@ async function startServer() {
       res.status(400).json({ ok: false, code: 'INVALID_INPUT', message: 'Invalid uploadId.' });
       return;
     }
+    const tenantAuth = buildCodespaceTenantAssertion(req);
+    if (!tenantAuth.ok) {
+      res.status(tenantAuth.status).json({ ok: false, code: tenantAuth.code, message: tenantAuth.message });
+      return;
+    }
     try {
-      const artifact = await finalizeCodespaceUpload(workerUrl, bearerToken, uploadId);
+      const artifact = await finalizeCodespaceUpload(workerUrl, bearerToken, uploadId, {
+        tenantAssertion: tenantAuth.tenantAssertion,
+      });
       res.status(201).json({ ok: true, artifact });
     } catch (err) {
       handleCodespaceWorkerError(res, err);
@@ -1547,9 +1649,16 @@ async function startServer() {
       res.status(400).json({ ok: false, code: 'INVALID_INPUT', message: 'Invalid artifactId.' });
       return;
     }
+    const tenantAuth = buildCodespaceTenantAssertion(req);
+    if (!tenantAuth.ok) {
+      res.status(tenantAuth.status).json({ ok: false, code: tenantAuth.code, message: tenantAuth.message });
+      return;
+    }
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
     try {
-      const upstream = await openCodespaceArtifactDownload(workerUrl, bearerToken, artifactId, rangeHeader);
+      const upstream = await openCodespaceArtifactDownload(workerUrl, bearerToken, artifactId, rangeHeader, {
+        tenantAssertion: tenantAuth.tenantAssertion,
+      });
       res.status(upstream.status);
       for (const headerName of [
         'content-type',
@@ -1600,8 +1709,15 @@ async function startServer() {
       res.status(400).json({ ok: false, code: 'INVALID_INPUT', message: 'Invalid artifactId.' });
       return;
     }
+    const tenantAuth = buildCodespaceTenantAssertion(req);
+    if (!tenantAuth.ok) {
+      res.status(tenantAuth.status).json({ ok: false, code: tenantAuth.code, message: tenantAuth.message });
+      return;
+    }
     try {
-      const artifact = await getCodespaceArtifactMeta(workerUrl, bearerToken, artifactId);
+      const artifact = await getCodespaceArtifactMeta(workerUrl, bearerToken, artifactId, {
+        tenantAssertion: tenantAuth.tenantAssertion,
+      });
       res.json({ ok: true, artifact });
     } catch (err) {
       handleCodespaceWorkerError(res, err);
@@ -1628,8 +1744,15 @@ async function startServer() {
       res.status(400).json({ ok: false, code: 'INVALID_INPUT', message: 'Invalid artifactId.' });
       return;
     }
+    const tenantAuth = buildCodespaceTenantAssertion(req);
+    if (!tenantAuth.ok) {
+      res.status(tenantAuth.status).json({ ok: false, code: tenantAuth.code, message: tenantAuth.message });
+      return;
+    }
     try {
-      const result = await deleteCodespaceArtifact(workerUrl, bearerToken, artifactId);
+      const result = await deleteCodespaceArtifact(workerUrl, bearerToken, artifactId, {
+        tenantAssertion: tenantAuth.tenantAssertion,
+      });
       res.json({ ok: true, ...result });
     } catch (err) {
       handleCodespaceWorkerError(res, err);
