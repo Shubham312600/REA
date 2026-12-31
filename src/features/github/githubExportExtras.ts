@@ -21,8 +21,8 @@ import type {
   GitHubExportExtras,
 } from './githubExportBuilder';
 
-const MAX_TEXT_ASSET_FILES = 120;
-const MAX_TEXT_ASSET_BYTES = 512_000;
+const MAX_TEXT_ASSET_FILES = 500;
+const MAX_TEXT_ASSET_BYTES = 50_000_000;
 const MAX_NATIVE_LIBS = 40;
 const MAX_NATIVE_READ_BYTES = 16 * 1024 * 1024;
 const MAX_DATABASES = 20;
@@ -73,7 +73,7 @@ export async function collectGitHubExportExtras(
         continue;
       }
       if (art.byteSize > MAX_TEXT_ASSET_BYTES) {
-        skippedAssets.push({ path: art.archivePath, reason: 'Exceeded 512 KB text asset limit' });
+        skippedAssets.push({ path: art.archivePath, reason: 'Exceeded 50 MB text asset limit' });
         continue;
       }
       const fetched = await readProjectArchiveEntry(project, art.archivePath, {

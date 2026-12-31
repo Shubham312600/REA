@@ -62,32 +62,30 @@ describe('Multi-provider bulk push validation & chunking', () => {
     assert.throws(
       () =>
         normalizeAndValidateBulkFiles([
-          { path: 'p1.txt', content: 'a'.repeat(1_400_000) },
-          { path: 'p2.txt', content: 'b'.repeat(1_400_000) },
-          { path: 'p3.txt', content: 'c'.repeat(200_000) },
+          { path: 'p1.txt', content: 'a'.repeat(30_000_000) },
+          { path: 'p2.txt', content: 'b'.repeat(23_000_000) },
         ]),
       /size limit/,
     );
-    assert.ok(MAX_BULK_CHUNK_BYTES >= 2_400_000);
+    assert.ok(MAX_BULK_CHUNK_BYTES >= 52_000_000);
   });
 
-  it('splits 240+ files into bounded chunks, deduplicates paths, and tracks oversized skips', () => {
+  it('splits 240+ files into bounded chunks, keeps >1.4 MB files, deduplicates paths, and tracks >50 MB skips', () => {
     const files: GitBulkPushFile[] = [
       ...Array.from({ length: 240 }, (_, i) => ({
         path: `sources/Class${i}.java`,
         content: `class Class${i} {}`,
       })),
       { path: 'sources/Class0.java', content: 'duplicate ignored' },
-      { path: 'lib/arm64-v8a/big.so', content: Buffer.alloc(1_600_000, 7).toString('base64'), encoding: 'base64' },
+      { path: 'assets/large.json', content: Buffer.alloc(1_600_000, 7).toString('base64'), encoding: 'base64' },
+      { path: 'lib/arm64-v8a/huge.bin', content: Buffer.alloc(50_000_100, 1).toString('base64'), encoding: 'base64' },
     ];
 
     const { chunks, skippedOversized } = splitFilesIntoBulkChunks(files);
-    assert.equal(chunks.length, 3);
-    assert.equal(chunks[0].length, 80);
-    assert.equal(chunks[1].length, 80);
-    assert.equal(chunks[2].length, 80);
+    assert.ok(chunks.length >= 3);
+    assert.ok(chunks.flat().some((f) => f.path === 'assets/large.json'));
     assert.equal(skippedOversized.length, 1);
-    assert.equal(skippedOversized[0].path, 'lib/arm64-v8a/big.so');
+    assert.equal(skippedOversized[0].path, 'lib/arm64-v8a/huge.bin');
   });
 });
 

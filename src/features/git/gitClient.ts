@@ -492,7 +492,7 @@ export interface GitBulkPushResult {
 
 export const DEFAULT_BULK_FILES_PER_CHUNK = 80;
 export const DEFAULT_BULK_CHUNK_BYTES = 2_400_000;
-export const DEFAULT_BULK_MAX_FILE_BYTES = 1_500_000;
+export const DEFAULT_BULK_MAX_FILE_BYTES = 50_000_000;
 
 function estimateBulkFileBytes(file: GitBulkPushFile): number {
   if (file.encoding === 'base64') {
@@ -519,8 +519,8 @@ export function splitFilesIntoBulkChunks(
   skippedOversized: Array<{ path: string; reason: string }>;
 } {
   const maxFilesPerChunk = Math.max(1, Math.min(options?.maxFilesPerChunk ?? DEFAULT_BULK_FILES_PER_CHUNK, 100));
-  const maxChunkBytes = Math.max(16_384, Math.min(options?.maxChunkBytes ?? DEFAULT_BULK_CHUNK_BYTES, 2_800_000));
-  const maxFileBytes = Math.max(1024, Math.min(options?.maxFileBytes ?? DEFAULT_BULK_MAX_FILE_BYTES, 1_500_000));
+  const maxChunkBytes = Math.max(16_384, Math.min(options?.maxChunkBytes ?? DEFAULT_BULK_CHUNK_BYTES, 52_000_000));
+  const maxFileBytes = Math.max(1024, Math.min(options?.maxFileBytes ?? DEFAULT_BULK_MAX_FILE_BYTES, 50_000_000));
 
   const chunks: GitBulkPushFile[][] = [];
   const skippedOversized: Array<{ path: string; reason: string }> = [];

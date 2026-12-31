@@ -61,6 +61,10 @@ const LEVEL_2_BLOCKED_TOOLS = new Set<string>([
   'git_write_cloned_file',
   'git_push_changes',
   'git_export_project_to_repo',
+  'codespace_run_rebuild_stage',
+]);
+const LEVEL_4_AUTO_COMPILE_TOOLS = new Set<string>([
+  'codespace_run_rebuild_stage',
 ]);
 const CROSS_PROJECT_ALLOWED_TOOLS = new Set<string>([
   'list_projects',
@@ -217,9 +221,11 @@ export function evaluateToolPolicy(input: ToolPolicyInput): ToolPolicyDecision {
     }
   }
 
-  // Explicit single-use approval requirement
+  // Explicit single-use approval requirement (Autonomy Level 4 pre-authorizes allowlisted build stages)
+  const autoCompileAllowed =
+    input.autonomyLevel === 4 && LEVEL_4_AUTO_COMPILE_TOOLS.has(tool.name);
   const needsApproval =
-    tool.alwaysRequiresApproval ||
+    (!autoCompileAllowed && tool.alwaysRequiresApproval) ||
     Boolean(input.requireEditApproval && isEditToolName(tool.name));
 
   if (needsApproval && !input.approved) {

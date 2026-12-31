@@ -139,7 +139,7 @@ describe('Multi-Agent Control Room View Models (Batch 13)', () => {
     );
     assert.deepEqual(
       AUTONOMY_OPTIONS.map((o) => o.level),
-      [0, 1, 2, 3],
+      [0, 1, 2, 3, 4],
     );
     assert.equal(formatRunStatusLabel('PLAN_VALIDATION'), 'Validating Plan');
     assert.equal(formatRunStatusLabel('WAITING_FOR_APPROVAL'), 'Awaiting Approval');

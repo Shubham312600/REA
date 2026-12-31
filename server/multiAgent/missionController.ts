@@ -252,7 +252,7 @@ export class MissionController {
         .slice(0, 20),
       stage: 'intake',
       status: 'active',
-      autonomyLevel: Math.max(1, Math.min(3, Math.floor(input.autonomyLevel ?? 1))),
+      autonomyLevel: Math.max(1, Math.min(4, Math.floor(input.autonomyLevel ?? 1))),
       planVersion: 1,
       completedMilestones: [],
       budget: {

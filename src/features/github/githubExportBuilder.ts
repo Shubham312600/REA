@@ -110,7 +110,7 @@ export interface ProjectGitHubLink {
 }
 
 const GITHUB_LINKS_STORAGE_KEY = 'apkinspector.github_links.v1';
-const MAX_SINGLE_FILE_BYTES = 1_400_000;
+const MAX_SINGLE_FILE_BYTES = 50_000_000;
 
 export const DEFAULT_GITHUB_EXPORT_OPTIONS: GitHubExportOptions = {
   includeJavaLike: true,
@@ -556,7 +556,7 @@ export function buildGitHubExportBundle(
     `- **Saved user/AI edits overlaid:** ${counts.edits}`,
     `- **Verification checks & CI files:** ${counts.ciAndChecks}`,
     ...(skippedOversized.length > 0
-      ? [`- **Skipped oversized files (>1.4 MB):** ${skippedOversized.length}`]
+      ? [`- **Skipped oversized files (>50 MB):** ${skippedOversized.length}`]
       : []),
     ...(skippedAssets.length > 0
       ? [`- **Skipped binary/oversized assets:** ${skippedAssets.length}`]

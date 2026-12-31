@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock,
   FileSearch,
+  Hammer,
   ListChecks,
   Loader2,
   LogIn,
@@ -29,15 +30,20 @@ import { WarRoomPanelsPart1 } from './WarRoomPanelsPart1';
 import {
   AGENT_MODE_OPTIONS,
   AUTONOMY_OPTIONS,
+  DEFAULT_SIGNING_PROFILE_ID,
   MultiAgentApiClient,
+  SIGNING_PROFILE_PRESETS,
   computeLiveAgentCards,
   computeLiveRunTimingTotals,
   formatDuration,
   formatRunStatusLabel,
+  getAutonomyOption,
   getAgentLivePreviewLine,
+  getCompileTaskSummary,
   getRunStatusTone,
   getTaskStatusTone,
   isTerminalRunStatus,
+  isValidSigningProfileId,
   startMultiAgentPoller,
   deleteTeamRunHistory,
   upsertTeamRunHistory,
@@ -171,6 +177,8 @@ export function MultiAgentControlRoom({
 
   const [agentMode, setAgentMode] = useState<AgentMode>('multi');
   const [autonomyLevel, setAutonomyLevel] = useState<AutonomyLevel>(2);
+  const [signingProfileChoice, setSigningProfileChoice] = useState<'debug' | 'release' | 'custom'>('debug');
+  const [customSigningProfileId, setCustomSigningProfileId] = useState('');
   const [goalInput, setGoalInput] = useState('');
   const [activeTab, setActiveTab] = useState<DetailTab>('tasks');
   const [workspaceView, setWorkspaceView] = useState<'runs' | 'war_room'>('runs');
@@ -442,6 +450,11 @@ export function MultiAgentControlRoom({
     [activeRun, snapshot?.tasks, nowMs],
   );
 
+  const compileSummary = useMemo(
+    () => getCompileTaskSummary(activeRun, snapshot?.tasks ?? [], nowMs),
+    [activeRun, snapshot?.tasks, nowMs],
+  );
+
   const pendingApprovals = useMemo(
     () => (snapshot?.approvals ?? []).filter((a) => a.status === 'PENDING'),
     [snapshot?.approvals],
@@ -458,6 +471,16 @@ export function MultiAgentControlRoom({
   const handleLaunch = async (promptOverride?: string) => {
     const prompt = (promptOverride ?? goalInput).trim();
     if (!prompt || launching) return;
+    const resolvedSigningProfile =
+      signingProfileChoice === 'custom'
+        ? customSigningProfileId.trim()
+        : signingProfileChoice || DEFAULT_SIGNING_PROFILE_ID;
+    if (autonomyLevel === 4 && !isValidSigningProfileId(resolvedSigningProfile)) {
+      setErrorBanner(
+        'Enter a valid signing profile ID (1–64 chars: letters, numbers, dot, underscore, or hyphen).',
+      );
+      return;
+    }
     setLaunching(true);
     setErrorBanner(null);
     try {
@@ -467,6 +490,9 @@ export function MultiAgentControlRoom({
         projectId: selectedProjectId,
         agentMode,
         autonomyLevel,
+        ...(autonomyLevel === 4
+          ? { preferences: { signingProfileId: resolvedSigningProfile } }
+          : {}),
         startImmediately: true,
       });
       setGoalInput('');
@@ -819,6 +845,62 @@ export function MultiAgentControlRoom({
           </label>
         </div>
 
+        <div className="text-[11px] text-ink-secondary -mt-1">
+          {getAutonomyOption(autonomyLevel).description}
+        </div>
+
+        {autonomyLevel === 4 && (
+          <div className="rounded-xl border border-primary/35 bg-primary-container/15 px-3 py-2.5 flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-primary">
+                <Hammer className="h-3.5 w-3.5 text-primary shrink-0" />
+                Compile &amp; Build · Codespace Worker
+              </div>
+              <span className="text-[10px] font-mono-code text-ink-secondary">
+                Git pushes stay approval-gated
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label className="flex flex-col gap-1 text-[11px] text-ink-secondary">
+                <span>Signing Profile</span>
+                <select
+                  aria-label="Signing profile"
+                  value={signingProfileChoice}
+                  onChange={(e) =>
+                    setSigningProfileChoice(e.target.value as 'debug' | 'release' | 'custom')
+                  }
+                  className="w-full rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-xs text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  {SIGNING_PROFILE_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                  <option value="custom">Custom worker profile ID…</option>
+                </select>
+              </label>
+              {signingProfileChoice === 'custom' ? (
+                <label className="flex flex-col gap-1 text-[11px] text-ink-secondary">
+                  <span>Custom Profile ID</span>
+                  <input
+                    type="text"
+                    value={customSigningProfileId}
+                    onChange={(e) => setCustomSigningProfileId(e.target.value)}
+                    placeholder="e.g. staging-key"
+                    aria-label="Custom signing profile ID"
+                    maxLength={64}
+                    className="w-full rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-xs font-mono-code text-ink-primary placeholder:text-ink-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  />
+                </label>
+              ) : (
+                <div className="flex items-end text-[11px] text-ink-secondary pb-1">
+                  Uses the profile configured on your Codespace worker; no keystore secrets are stored here.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-col sm:flex-row gap-2">
           <input
             type="text"
@@ -873,6 +955,12 @@ export function MultiAgentControlRoom({
               >
                 {formatRunStatusLabel(activeRun.status)}
               </span>
+              {activeRun.autonomyLevel === 4 && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary-container/25 px-1.5 py-0.5 text-[10px] font-semibold text-primary shrink-0">
+                  <Hammer className="h-3 w-3" />
+                  L4 Compile
+                </span>
+              )}
               {runs.length > 1 ? (
                 <select
                   aria-label="Select run"
@@ -962,6 +1050,48 @@ export function MultiAgentControlRoom({
               </div>
             </div>
           </div>
+
+          {compileSummary && (
+            <div className="rounded-lg border border-primary/35 bg-primary-container/15 px-2.5 py-2 flex flex-col gap-1 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Hammer className="h-3.5 w-3.5 text-primary shrink-0" />
+                  <span className="font-semibold text-ink-primary truncate">
+                    Compile Pipeline
+                  </span>
+                  <span
+                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${toneBorderBg(
+                      compileSummary.tone,
+                    )}`}
+                  >
+                    {compileSummary.statusLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 font-mono-code text-ink-secondary tabular-nums shrink-0">
+                  <span>profile: {compileSummary.signingProfileId}</span>
+                  <span>{compileSummary.formattedActive}</span>
+                  {compileSummary.status === 'FAILED' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRetryTask(compileSummary.taskId)}
+                      disabled={busyAction !== null}
+                      className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-surface px-2 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary-container/40 disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-3 w-3" /> Retry
+                    </button>
+                  )}
+                </div>
+              </div>
+              {compileSummary.waitsOn.length > 0 && compileSummary.status !== 'COMPLETED' && (
+                <div className="text-[10px] font-mono-code text-ink-secondary">
+                  Waits on: {compileSummary.waitsOn.join(', ')}
+                </div>
+              )}
+              {compileSummary.lastError && (
+                <div className="text-[11px] text-error break-words">{compileSummary.lastError}</div>
+              )}
+            </div>
+          )}
 
           {snapshot?.latestJob && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-[11px]">
@@ -1202,14 +1332,28 @@ export function MultiAgentControlRoom({
               (snapshot.tasks.length === 0 ? (
                 <div className="text-ink-secondary py-2">No tasks scheduled yet.</div>
               ) : (
-                snapshot.tasks.map((task) => (
+                snapshot.tasks.map((task) => {
+                  const isCompileTask = task.taskId === 'task_dev_compile';
+                  return (
                   <div
                     key={task.taskId}
-                    className="rounded-lg border border-outline-variant bg-surface px-3 py-2 flex flex-col gap-1"
+                    className={`rounded-lg border px-3 py-2 flex flex-col gap-1 ${
+                      isCompileTask
+                        ? 'border-primary/45 bg-primary-container/10'
+                        : 'border-outline-variant bg-surface'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-semibold text-ink-primary break-words">{task.title}</div>
+                        <div className="font-semibold text-ink-primary break-words flex items-center gap-1.5">
+                          {isCompileTask && <Hammer className="h-3.5 w-3.5 text-primary shrink-0" />}
+                          <span>{task.title}</span>
+                          {isCompileTask && (
+                            <span className="rounded-md border border-primary/40 bg-primary-container/25 px-1.5 py-0.5 text-[10px] font-medium text-primary shrink-0">
+                              Compile
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] font-mono-code text-ink-secondary">
                           {task.assignedAgent} · active {formatDuration(task.timing.activeDurationMs)}
                           {task.timing.pausedDurationMs > 0
@@ -1244,7 +1388,8 @@ export function MultiAgentControlRoom({
                       <div className="text-[11px] text-error break-words">{task.lastError}</div>
                     )}
                   </div>
-                ))
+                  );
+                })
               ))}
 
             {activeTab === 'messages' &&

@@ -32,6 +32,12 @@ export type ValidationResult<T> =
 export const MAX_MESSAGE_PAYLOAD_BYTES = 32 * 1024;
 export const MAX_EVIDENCE_SUMMARY_BYTES = 8 * 1024;
 export const MAX_USER_INPUT_CHARS = 32_000;
+export const DEFAULT_SIGNING_PROFILE_ID = 'debug';
+const SIGNING_PROFILE_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+export function isValidSigningProfileId(value: unknown): value is string {
+  return typeof value === 'string' && SIGNING_PROFILE_ID_REGEX.test(value.trim());
+}
 
 const utf8Encoder = new TextEncoder();
 
@@ -72,7 +78,7 @@ export function isAgentId(value: unknown): value is AgentId {
 }
 
 export function isAutonomyLevel(value: unknown): value is AutonomyLevel {
-  return value === 0 || value === 1 || value === 2 || value === 3;
+  return value === 0 || value === 1 || value === 2 || value === 3 || value === 4;
 }
 
 export function isAgentMode(value: unknown): value is AgentMode {
@@ -526,7 +532,7 @@ export function validateCreateRunRequest(raw: unknown): ValidationResult<CreateR
   }
   const autonomyLevel = raw.autonomyLevel ?? 1;
   if (!isAutonomyLevel(autonomyLevel)) {
-    errors.push('autonomyLevel must be 0, 1, 2, or 3.');
+    errors.push('autonomyLevel must be 0, 1, 2, 3, or 4.');
   }
   const agentMode = raw.agentMode ?? 'auto';
   if (!isAgentMode(agentMode)) {
@@ -547,6 +553,15 @@ export function validateCreateRunRequest(raw: unknown): ValidationResult<CreateR
       }
       if (typeof raw.preferences.runAvailableTests === 'boolean') {
         preferences.runAvailableTests = raw.preferences.runAvailableTests;
+      }
+      if (raw.preferences.signingProfileId !== undefined) {
+        if (!isValidSigningProfileId(raw.preferences.signingProfileId)) {
+          errors.push(
+            'preferences.signingProfileId must be 1-64 characters using letters, numbers, dot, underscore, or hyphen.',
+          );
+        } else {
+          preferences.signingProfileId = raw.preferences.signingProfileId.trim();
+        }
       }
     }
   }

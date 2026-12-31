@@ -490,6 +490,9 @@ export class MultiAgentOrchestrator {
         includeResearch: req.preferences?.includeResearch ?? true,
         includeIndependentReview: req.preferences?.includeIndependentReview ?? true,
         runAvailableTests: req.preferences?.runAvailableTests ?? true,
+        ...(req.preferences?.signingProfileId
+          ? { signingProfileId: req.preferences.signingProfileId.trim() }
+          : {}),
       },
       budget: {
         ...DEFAULT_RUN_BUDGET,
@@ -516,6 +519,9 @@ export class MultiAgentOrchestrator {
         selectedAgents: selection.selectedAgents,
         selectionReason: selection.reason,
         unlimitedDuration: saved.budget.maxRunDurationMs === null,
+        ...(saved.autonomyLevel === 4
+          ? { signingProfileId: saved.preferences.signingProfileId ?? 'debug' }
+          : {}),
       },
       createdAt: nowIso,
     });
@@ -596,6 +602,23 @@ export class MultiAgentOrchestrator {
     }
 
     const devId = tasks.find((t) => t.agent === 'developer')?.taskId;
+    const allowCompileBuild = run.autonomyLevel === 4;
+    if (allowCompileBuild && devId) {
+      const signingProfileId = run.preferences.signingProfileId?.trim() || 'debug';
+      tasks.push({
+        taskId: 'task_dev_compile',
+        agent: 'developer',
+        title: 'Compile, Align, Sign & Verify APK',
+        objective: `Probe codespace_worker_health first, then run the allowlisted Codespace rebuild pipeline for the active project (DECODE_AND_STAGE -> APPLY_EDITS -> PACKAGE_APK -> ZIPALIGN -> SIGN_APK with signingProfileId "${signingProfileId}" -> VERIFY_OUTPUT) using exact option keys and report the output APK path, SHA-256 digest, signer certificate SHA-256, and verified signing schemes. Request: ${run.userRequest.slice(0, 300)}`,
+        dependsOn: [devId],
+        priority: 'high',
+        readOnly: false,
+        requiresApproval: false,
+        requiredTools: ['codespace_worker_health', 'codespace_run_rebuild_stage'],
+      });
+    }
+
+    const compileId = tasks.find((t) => t.taskId === 'task_dev_compile')?.taskId;
     if (selectedAgents.includes('reviewer') && devId) {
       tasks.push({
         taskId: 'task_review',
@@ -612,12 +635,15 @@ export class MultiAgentOrchestrator {
 
     if (selectedAgents.includes('testing') && devId) {
       const reviewId = tasks.find((t) => t.agent === 'reviewer')?.taskId;
+      const deps: string[] = [devId];
+      if (reviewId) deps.push(reviewId);
+      if (compileId) deps.push(compileId);
       tasks.push({
         taskId: 'task_testing',
         agent: 'testing',
         title: 'Verification & Test Evidence',
-        objective: `Run available diagnostics/preflight tools (run_self_diagnostics, run_rebuild_preflight) and report truthful PASSED/FAILED/NOT_RUN verification status for: ${run.userRequest.slice(0, 300)}`,
-        dependsOn: isParallelTeam ? [] : reviewId ? [devId, reviewId] : [devId],
+        objective: `Run available diagnostics/preflight tools (run_self_diagnostics, run_rebuild_preflight) and report truthful PASSED/FAILED/NOT_RUN verification status${compileId ? ' including final compiled APK verification results' : ''} for: ${run.userRequest.slice(0, 300)}`,
+        dependsOn: isParallelTeam ? (compileId ? [compileId] : []) : deps,
         priority: 'normal',
         readOnly: true,
       });

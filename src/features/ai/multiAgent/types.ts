@@ -15,13 +15,14 @@ export const CORE_AGENT_IDS = [
 
 export type AgentId = (typeof CORE_AGENT_IDS)[number];
 
-export type AutonomyLevel = 0 | 1 | 2 | 3;
+export type AutonomyLevel = 0 | 1 | 2 | 3 | 4;
 
 export const AUTONOMY_LEVEL_LABELS: Record<AutonomyLevel, string> = {
   0: 'Explain only',
   1: 'Read and analyze',
   2: 'Prepare proposed changes',
   3: 'Execute approved local workflow',
+  4: 'Compile, sign, and verify on build worker',
 };
 
 export type AgentMode = 'auto' | 'single' | 'multi';
@@ -514,6 +515,7 @@ export interface RunPreferences {
   includeResearch: boolean;
   includeIndependentReview: boolean;
   runAvailableTests: boolean;
+  signingProfileId?: string;
 }
 
 export interface CreateRunRequest {

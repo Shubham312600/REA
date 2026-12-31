@@ -23,7 +23,17 @@ export const AUTONOMY_OPTIONS: readonly AutonomyOption[] = [
   { level: 1, label: '1 · Safe Inspect', shortLabel: 'L1 Inspect', description: 'Run read-only inspection and search tools automatically.' },
   { level: 2, label: '2 · Scoped Edit', shortLabel: 'L2 Scoped Edit', description: 'Allow working-copy edits inside the active APK project.' },
   { level: 3, label: '3 · Supervised Action', shortLabel: 'L3 Supervised', description: 'Require human single-use approval for sensitive actions.' },
+  { level: 4, label: '4 · Compile & Build', shortLabel: 'L4 Compile', description: 'Edit working copies and automatically compile, align, sign, and verify APKs on the Codespace worker.' },
 ];
+
+export const SIGNING_PROFILE_PRESETS = [
+  { id: 'debug', label: 'debug (default worker profile)' },
+  { id: 'release', label: 'release (worker release profile)' },
+] as const;
+
+export function getAutonomyOption(level: AutonomyLevel): AutonomyOption {
+  return AUTONOMY_OPTIONS.find((opt) => opt.level === level) ?? AUTONOMY_OPTIONS[1];
+}
 
 export interface AgentModeOption {
   mode: AgentMode;
@@ -227,3 +237,51 @@ export function computeLiveRunTimingTotals(
     formattedPaused: formatDuration(totalPausedMs),
   };
 }
+
+export interface CompileTaskSummary {
+  taskId: string;
+  title: string;
+  status: TaskStatus;
+  tone: StatusTone;
+  statusLabel: string;
+  activeMs: number;
+  formattedActive: string;
+  signingProfileId: string;
+  waitsOn: string[];
+  lastError: string | null;
+}
+
+export function getCompileTaskSummary(
+  run: RunRecord | null,
+  tasks: readonly TaskRecord[],
+  nowMs: number = Date.now(),
+): CompileTaskSummary | null {
+  const compileTask = tasks.find((t) => t.taskId === 'task_dev_compile');
+  if (!compileTask) return null;
+  const baseActive = compileTask.timing?.activeDurationMs ?? 0;
+  const liveDelta =
+    compileTask.status === 'RUNNING'
+      ? getLiveElapsedMs(compileTask.timing?.lastHeartbeatAt ?? compileTask.timing?.startedAt, nowMs)
+      : 0;
+  const activeMs = baseActive + liveDelta;
+  const statusLabel =
+    compileTask.status === 'WAITING_FOR_APPROVAL'
+      ? 'Awaiting Approval'
+      : compileTask.status === 'WAITING_FOR_AGENT'
+        ? 'Waiting'
+        : compileTask.status.charAt(0) + compileTask.status.slice(1).toLowerCase();
+
+  return {
+    taskId: compileTask.taskId,
+    title: compileTask.title,
+    status: compileTask.status,
+    tone: getTaskStatusTone(compileTask.status),
+    statusLabel,
+    activeMs,
+    formattedActive: formatDuration(activeMs),
+    signingProfileId: run?.preferences.signingProfileId?.trim() || 'debug',
+    waitsOn: [...compileTask.dependsOn],
+    lastError: compileTask.lastError ?? null,
+  };
+}
+

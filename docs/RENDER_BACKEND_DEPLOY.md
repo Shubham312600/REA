@@ -14,7 +14,7 @@ This repository includes a ready-to-deploy Render Blueprint (`render.yaml`) and 
    - **Durable PostgreSQL (required in production by default):**
      - `render.yaml` provisions a managed Render Postgres database (`apk-inspector-rea-db`, `plan: free`) and wires `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, and `SQL_DB_NAME` automatically via `fromDatabase` (zero `DATABASE_URL` needed).
      - `REA_REQUIRE_DURABLE_STORE`: `"true"` *(prevents silent fallback to volatile in-memory storage; set `REA_ALLOW_MEMORY_STORE=true` + `REA_REQUIRE_DURABLE_STORE=false` only for temporary non-durable testing)*
-     - `REA_AUTO_MIGRATE`: `"true"` *(automatically runs idempotent migrations `001_multi_agent.sql` through `016_war_room_alerts_and_read_models.sql` using `SQL_USER`/`SQL_PASSWORD` on a fresh database before accepting traffic)*
+     - `REA_AUTO_MIGRATE`: `"true"` *(automatically runs idempotent migrations `001_multi_agent.sql` through `016_war_room_alerts_and_read_models.sql` and `017_autonomy_level_4_compile.sql` using `SQL_USER`/`SQL_PASSWORD` on a fresh database before accepting traffic)*
      - `SQL_SSL`: `"true"` and `SQL_SSL_REJECT_UNAUTHORIZED`: `"false"` *(encrypted TLS for Render's internal Postgres self-signed cert; omit `SQL_SSL_REJECT_UNAUTHORIZED=false` or keep it `true` for CA-verified hosts like Cloud SQL / Neon / Supabase)*.
      - Optional: `SQL_ADMIN_USER` / `SQL_ADMIN_PASSWORD` if startup migrations require elevated DDL privileges.
    - If attaching a Render Postgres database manually to an existing web service instead of syncing the Blueprint, create the Postgres DB in the **same Render region** and copy its internal **Hostname** (`SQL_HOST`), **Port** (`SQL_PORT=5432`), **Username** (`SQL_USER`), **Password** (`SQL_PASSWORD`), and **Database** (`SQL_DB_NAME`) into the web service's **Environment** tab alongside `REA_AUTO_MIGRATE=true`, `SQL_SSL=true`, and `SQL_SSL_REJECT_UNAUTHORIZED=false`.
@@ -36,7 +36,7 @@ This repository includes a ready-to-deploy Render Blueprint (`render.yaml`) and 
      ```
    - `REA_AI_RATE_LIMIT_PER_MIN`: *(Optional, defaults to `30`)* Per-IP requests/min limit for `/api/ai/step` and multi-agent run creation/resume.
 5. Deploy and verify:
-   - `GET https://<your-service>.onrender.com/api/ai/ready` returns `{ "ok": true, "storageMode": "postgres", "durable": true, "dbReady": true, "schemaVersion": "016_war_room_alerts_and_read_models" }`.
+   - `GET https://<your-service>.onrender.com/api/ai/ready` returns `{ "ok": true, "storageMode": "postgres", "durable": true, "dbReady": true, "schemaVersion": "017_autonomy_level_4_compile" }`.
    - `GET https://<your-service>.onrender.com/api/ai/health` returns `{ "ok": true, "configured": true, "model": "gemini-3.5-flash-lite", "toolCount": 40, "multiAgent": { "agentCount": 5, "storageMode": "postgres", "durable": true, "unlimitedRunDuration": true, ... } }`.
 
 ### Optional Workforce V2 Feature Flags (`REA_FF_*`)
@@ -60,7 +60,7 @@ The GitHub Actions workflow (`.github/workflows/android-apk.yml`) automatically 
    ```text
    https://apk-inspector-rea-backend.onrender.com
    ```
-3. Push a new version tag (e.g., `v2.1.7`) or run the **Public Android Release** workflow.
+3. Push a new version tag (e.g., `v2.1.11`) or run the **Public Android Release** workflow.
 
 ### Security Guarantees
 - `GEMINI_API_KEY` and all optional `GEMINI_*_API_KEY` role keys are read strictly on the Render server from `process.env`.

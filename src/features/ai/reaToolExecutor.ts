@@ -2107,7 +2107,7 @@ export async function executeReaTool(
           combinedSkipped.push({ path, reason });
         };
         for (const p of bundle.skippedOversized) {
-          pushSkip(p, 'Oversized (>1.4 MB per-file export limit)');
+          pushSkip(p, 'Oversized (>50 MB per-file export limit)');
         }
         for (const item of bundle.skippedAssets) {
           pushSkip(item.path, item.reason);

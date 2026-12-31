@@ -451,7 +451,7 @@ export function ProjectGitHubSyncCard({
             ) : (
               <span className="text-[11px] text-ink-secondary">
                 {bundle.skippedOversized.length > 0
-                  ? `${bundle.skippedOversized.length} oversized file(s) skipped (>1.4 MB)`
+                  ? `${bundle.skippedOversized.length} oversized file(s) skipped (>50 MB)`
                   : 'All edits saved in REA are overlaid automatically.'}
               </span>
             )}

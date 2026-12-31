@@ -301,7 +301,11 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '4mb' }));
+  const defaultJsonParser = express.json({ limit: '4mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/git/bulk-push') return next();
+    return defaultJsonParser(req, res, next);
+  });
   app.use(cookieParser());
 
   const baseCookieOptions = {
@@ -1941,7 +1945,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/git/bulk-push', async (req, res) => {
+  app.post('/api/git/bulk-push', express.json({ limit: '70mb' }), async (req, res) => {
     if (!isTrustedMutationOrigin(req)) {
       res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
       return;

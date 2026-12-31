@@ -530,9 +530,15 @@ export function createHostStageExecutor(
           }
           const frameDir = path.join(cwd, '.apktool-framework');
           if (usingDefaultExec) mkdirSync(frameDir, { recursive: true });
+          const aapt2 = toolByName.get('aapt2');
+          const apktoolBuildArgs = ['b', '-q', '--frame-path', frameDir];
+          if (aapt2?.available) {
+            apktoolBuildArgs.push('--aapt', aapt2.binary);
+          }
+          apktoolBuildArgs.push(stagingDir, '-o', outApk);
           const res = await runExec(
             apktool.binary,
-            ['b', '-q', '--frame-path', frameDir, stagingDir, '-o', outApk],
+            apktoolBuildArgs,
             { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
           );
           const digest = await readOutputFileDigestIfExists(outApk);

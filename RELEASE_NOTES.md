@@ -1,3 +1,44 @@
+# REA v2.1.11 (`versionCode: 238`, tag `v2.1.11`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Feature — Team AI Batch 2: Level 4 UI Polish, Signing Profile Selector & Unit Tests:**
+  - Added optional non-secret `preferences.signingProfileId` validation (`isValidSigningProfileId`, default `debug`) in `src/features/ai/multiAgent/types.ts`, `schemas.ts`, and `server/multiAgent/orchestrator.ts` (persisted in existing JSONB `preferences_json` and passed into `task_dev_compile` and `RUN_CREATED`).
+  - Enhanced `MultiAgentControlRoom.tsx` with selected autonomy level description helper, a conditional **Signing Profile** selector (`debug`, `release`, or validated custom profile ID) when `4 · Compile & Build` is selected, an `L4 Compile` badge on active runs, a live **Compile Pipeline** progress row (status, profile ID, active duration, wait dependency, error + retry button), and `task_dev_compile` highlighting in the Tasks tab.
+  - Added view helpers (`SIGNING_PROFILE_PRESETS`, `getAutonomyOption`, `getCompileTaskSummary`) in `src/features/ai/multiAgent/controlRoomView.ts`.
+  - Added dedicated Level 4 test suite `src/engines/multiAgentLevel4Compile.test.ts` verifying schema validation, policy gates across levels 0–4, `task_dev_compile` orchestration & `signingProfileId` propagation, and live view summaries.
+  - Bumped version from `2.1.10` (`versionCode: 237`) to **`2.1.11` (`versionCode: 238`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.11`) via the GitHub panel to trigger the **Public Android Release** workflow.
+
+# REA v2.1.10 (`versionCode: 237`, tag `v2.1.10`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Feature — Team AI Batch 1: Autonomy Level `4 · Compile & Build`:**
+  - Added Autonomy Level **`4`** (`4 · Compile & Build` / `L4 Compile`) across `src/features/ai/multiAgent/types.ts`, `schemas.ts`, `controlRoomView.ts`, `toolPolicy.ts`, `agentRegistry.ts`, `server/multiAgent/missionController.ts`, and `server/multiAgent/orchestrator.ts`.
+  - At Level 4, `codespace_run_rebuild_stage` runs without interactive approval gates while keeping destructive/external writes (`git_push_changes`, `git_export_project_to_repo`, `git_write_cloned_file`, `restore_working_copy_revision`, `codespace_start`, `codespace_stop`) approval-gated.
+  - Added a dedicated `task_dev_compile` stage in `server/multiAgent/orchestrator.ts` (depending on the developer edit task and blocking `task_testing` even in parallel mode) so Team AI automatically decodes, applies edits, compiles, zipaligns, signs, and verifies APKs on the Codespace worker.
+  - Added Postgres migration `server/multiAgent/store/migrations/017_autonomy_level_4_compile.sql` expanding `ai_runs.autonomy_level` CHECK constraint to `BETWEEN 0 AND 4` and synced `workforceBatch11LiveHarness.test.ts` and `docs/RENDER_BACKEND_DEPLOY.md`.
+  - Bumped version from `2.1.9` (`versionCode: 236`) to **`2.1.10` (`versionCode: 237`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.10`) via the GitHub panel to trigger the **Public Android Release** workflow.
+
+# REA v2.1.9 (`versionCode: 236`, tag `v2.1.9`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Enhancement — Removed Artificial 1.4 MB GitHub Export File Cap:**
+  - Raised `MAX_SINGLE_FILE_BYTES` (`githubExportBuilder.ts`) and `MAX_TEXT_ASSET_BYTES` (`githubExportExtras.ts`) to **50 MB** (and `MAX_TEXT_ASSET_FILES` to **500**), eliminating the 1.4 MB / 512 KB artificial caps while staying safely under GitHub's hard 100 MB single-file blob ceiling.
+  - Aligned bulk push limits in `gitClient.ts` and `server/gitService.ts` (`MAX_BULK_FILE_BYTES = 50 MB`, `MAX_BULK_CHUNK_BYTES = 52 MB`) and added a route-scoped `70mb` JSON parser solely on `POST /api/git/bulk-push` (keeping the global `4mb` parser on all other routes).
+  - Updated UI/AI skip labels and `gitBulkPush.test.ts` to reflect the 50 MB ceiling.
+  - Bumped version from `2.1.8` (`versionCode: 235`) to **`2.1.9` (`versionCode: 236`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.9`) via the GitHub panel to trigger the **Public Android Release** workflow.
+
+# REA v2.1.8 (`versionCode: 235`, tag `v2.1.8`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Fix — Pass System `aapt2` via `--aapt` to `apktool b` on `noexec` `/tmp` Containers:**
+  - In `server/rebuild/stageExecutor.ts`, `REBUILD_RESOURCES` and `PACKAGE_APK` now pass `--aapt <aapt2.binary>` (the pre-installed executable SDK `aapt2`) to `apktool b` so it never fails trying to execute its bundled `/tmp/brut_util_Jar_*.tmp` under the hardened `noexec` `/tmp` mount.
+  - Keeps `noexec,nosuid,nodev` security hardening on `/tmp` intact.
+  - Bumped version from `2.1.7` (`versionCode: 234`) to **`2.1.8` (`versionCode: 235`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.8`) via the GitHub panel to trigger the **Public Android Release** workflow.
+
 # REA v2.1.7 (`versionCode: 234`, tag `v2.1.7`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
