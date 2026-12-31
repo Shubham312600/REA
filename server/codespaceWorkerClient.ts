@@ -316,3 +316,411 @@ export async function runCodespaceWorkerStage(
     output,
   };
 }
+
+const TRANSFER_ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
+const SAFE_UPLOAD_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const ALLOWED_TRANSFER_EXTENSIONS = new Set([
+  '.apk',
+  '.apks',
+  '.xapk',
+  '.zip',
+  '.dex',
+  '.smali',
+  '.xml',
+  '.arsc',
+  '.json',
+]);
+
+export const MAX_PROXY_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB
+export const MAX_PROXY_ARTIFACT_BYTES = 250 * 1024 * 1024; // 250 MiB
+
+export interface WorkerUploadSession {
+  uploadId: string;
+  projectId: string;
+  fileName: string;
+  totalBytes: number;
+  chunkSizeBytes: number;
+  expectedChunkCount: number;
+  expectedSha256: string;
+  receivedChunkIndices: number[];
+  bytesReceived: number;
+  expiresAtEpochMs: number;
+  finalized: boolean;
+}
+
+export interface WorkerStoredArtifact {
+  artifactId: string;
+  projectId: string;
+  fileName: string;
+  relativePath: string;
+  byteSize: number;
+  sha256Hex: string;
+  contentType: string;
+  createdAtEpochMs: number;
+  expiresAtEpochMs: number;
+}
+
+export function isValidTransferId(id: unknown): id is string {
+  return typeof id === 'string' && TRANSFER_ID_RE.test(id);
+}
+
+export function isValidUploadFileName(fileName: unknown): fileName is string {
+  if (typeof fileName !== 'string' || !SAFE_UPLOAD_FILENAME_RE.test(fileName) || fileName.includes('..')) {
+    return false;
+  }
+  const dot = fileName.lastIndexOf('.');
+  if (dot <= 0) return false;
+  return ALLOWED_TRANSFER_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
+}
+
+function assertConfiguredWorker(workerUrl: string, bearerToken: string): { baseUrl: string; token: string } {
+  const baseUrl = validateWorkerBaseUrl(workerUrl);
+  const token = bearerToken.trim();
+  if (!token) {
+    throw new CodespaceWorkerError(
+      'NOT_CONFIGURED',
+      503,
+      'REA_REBUILD_BEARER_TOKEN is not configured on the backend server.',
+    );
+  }
+  return { baseUrl, token };
+}
+
+async function parseWorkerJson(res: Response): Promise<Record<string, unknown>> {
+  try {
+    const parsed: unknown = await res.json();
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Non-JSON response body
+  }
+  return {};
+}
+
+function throwForWorkerHttpError(res: Response, json: Record<string, unknown>, fallback: string): never {
+  if (res.status === 401) {
+    throw new CodespaceWorkerError(
+      'UNAUTHORIZED',
+      401,
+      'Codespace rebuild worker rejected the server bearer token.',
+    );
+  }
+  const nestedError =
+    json.error && typeof json.error === 'object' && !Array.isArray(json.error)
+      ? (json.error as Record<string, unknown>)
+      : null;
+  const message =
+    typeof json.message === 'string'
+      ? json.message
+      : typeof nestedError?.message === 'string'
+        ? nestedError.message
+        : fallback;
+  throw new CodespaceWorkerError(
+    'WORKER_ERROR',
+    res.status >= 400 && res.status < 600 ? res.status : 502,
+    message,
+  );
+}
+
+export async function initCodespaceUpload(
+  workerUrl: string,
+  bearerToken: string,
+  input: {
+    projectId: string;
+    fileName: string;
+    totalBytes: number;
+    expectedSha256: string;
+    chunkSizeBytes?: number;
+    ttlMs?: number;
+  },
+  options?: WorkerClientOptions,
+): Promise<WorkerUploadSession> {
+  const { baseUrl, token } = assertConfiguredWorker(workerUrl, bearerToken);
+  if (!PROJECT_ID_RE.test(input.projectId)) {
+    throw new CodespaceWorkerError('INVALID_INPUT', 400, 'Invalid projectId.');
+  }
+  if (!isValidUploadFileName(input.fileName)) {
+    throw new CodespaceWorkerError(
+      'INVALID_INPUT',
+      400,
+      'Invalid fileName. Allowed extensions: .apk, .apks, .xapk, .zip, .dex, .smali, .xml, .arsc, .json.',
+    );
+  }
+  if (!Number.isInteger(input.totalBytes) || input.totalBytes <= 0 || input.totalBytes > MAX_PROXY_ARTIFACT_BYTES) {
+    throw new CodespaceWorkerError(
+      'INVALID_INPUT',
+      400,
+      `totalBytes must be between 1 and ${MAX_PROXY_ARTIFACT_BYTES}.`,
+    );
+  }
+  const expectedSha256 = input.expectedSha256.trim().toLowerCase();
+  if (!SHA256_RE.test(expectedSha256)) {
+    throw new CodespaceWorkerError(
+      'INVALID_INPUT',
+      400,
+      'expectedSha256 must be a 64-character lowercase hex SHA-256.',
+    );
+  }
+  const chunkSizeBytes = input.chunkSizeBytes
+    ? Math.max(1024, Math.min(MAX_PROXY_CHUNK_BYTES, Math.floor(input.chunkSizeBytes)))
+    : 2 * 1024 * 1024;
+
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
+  let res: Response;
+  try {
+    res = await fetchImpl(`${baseUrl}/v1/rebuild/uploads`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        projectId: input.projectId,
+        fileName: input.fileName,
+        totalBytes: input.totalBytes,
+        expectedSha256,
+        chunkSizeBytes,
+        ...(typeof input.ttlMs === 'number' && Number.isFinite(input.ttlMs) && input.ttlMs > 0
+          ? { ttlMs: Math.floor(input.ttlMs) }
+          : {}),
+      }),
+    });
+  } catch (err) {
+    throw new CodespaceWorkerError(
+      'WORKER_UNREACHABLE',
+      502,
+      err instanceof Error ? err.message : 'Unable to reach Codespace rebuild worker.',
+    );
+  }
+  const json = await parseWorkerJson(res);
+  if (!res.ok || json.ok === false || !json.upload || typeof json.upload !== 'object') {
+    throwForWorkerHttpError(res, json, `Worker upload init failed (HTTP ${res.status}).`);
+  }
+  return json.upload as WorkerUploadSession;
+}
+
+export async function uploadCodespaceChunk(
+  workerUrl: string,
+  bearerToken: string,
+  input: {
+    uploadId: string;
+    chunkIndex: number;
+    data: Uint8Array;
+    expectedChunkSha256?: string;
+  },
+  options?: WorkerClientOptions,
+): Promise<WorkerUploadSession> {
+  const { baseUrl, token } = assertConfiguredWorker(workerUrl, bearerToken);
+  if (!isValidTransferId(input.uploadId)) {
+    throw new CodespaceWorkerError('INVALID_INPUT', 400, 'Invalid uploadId.');
+  }
+  if (!Number.isInteger(input.chunkIndex) || input.chunkIndex < 0 || input.chunkIndex > 999_999) {
+    throw new CodespaceWorkerError('INVALID_INPUT', 400, 'Invalid chunkIndex.');
+  }
+  if (input.data.byteLength === 0 || input.data.byteLength > MAX_PROXY_CHUNK_BYTES) {
+    throw new CodespaceWorkerError(
+      'INVALID_INPUT',
+      400,
+      `Chunk payload must be between 1 and ${MAX_PROXY_CHUNK_BYTES} bytes.`,
+    );
+  }
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/octet-stream',
+    Authorization: `Bearer ${token}`,
+  };
+  if (input.expectedChunkSha256) {
+    const cleanHash = input.expectedChunkSha256.trim().toLowerCase();
+    if (!SHA256_RE.test(cleanHash)) {
+      throw new CodespaceWorkerError('INVALID_INPUT', 400, 'Invalid X-Chunk-Sha256 header.');
+    }
+    headers['X-Chunk-Sha256'] = cleanHash;
+  }
+
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? 120_000;
+  let res: Response;
+  try {
+    const bodyCopy = new Uint8Array(input.data.byteLength);
+    bodyCopy.set(input.data);
+    res = await fetchImpl(
+      `${baseUrl}/v1/rebuild/uploads/${encodeURIComponent(input.uploadId)}/chunks/${input.chunkIndex}`,
+      {
+        method: 'PUT',
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+        headers,
+        body: bodyCopy,
+      },
+    );
+  } catch (err) {
+    throw new CodespaceWorkerError(
+      'WORKER_UNREACHABLE',
+      502,
+      err instanceof Error ? err.message : 'Unable to reach Codespace rebuild worker.',
+    );
+  }
+  const json = await parseWorkerJson(res);
+  if (!res.ok || json.ok === false || !json.upload || typeof json.upload !== 'object') {
+    throwForWorkerHttpError(res, json, `Worker chunk ${input.chunkIndex} upload failed (HTTP ${res.status}).`);
+  }
+  return json.upload as WorkerUploadSession;
+}
+
+export async function finalizeCodespaceUpload(
+  workerUrl: string,
+  bearerToken: string,
+  uploadId: string,
+  options?: WorkerClientOptions,
+): Promise<WorkerStoredArtifact> {
+  const { baseUrl, token } = assertConfiguredWorker(workerUrl, bearerToken);
+  if (!isValidTransferId(uploadId)) {
+    throw new CodespaceWorkerError('INVALID_INPUT', 400, 'Invalid uploadId.');
+  }
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? 120_000;
+  let res: Response;
+  try {
+    res = await fetchImpl(`${baseUrl}/v1/rebuild/uploads/${encodeURIComponent(uploadId)}/finalize`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+    });
+  } catch (err) {
+    throw new CodespaceWorkerError(
+      'WORKER_UNREACHABLE',
+      502,
+      err instanceof Error ? err.message : 'Unable to reach Codespace rebuild worker.',
+    );
+  }
+  const json = await parseWorkerJson(res);
+  if (!res.ok || json.ok === false || !json.artifact || typeof json.artifact !== 'object') {
+    throwForWorkerHttpError(res, json, `Worker upload finalize failed (HTTP ${res.status}).`);
+  }
+  return json.artifact as WorkerStoredArtifact;
+}
+
+export async function getCodespaceArtifactMeta(
+  workerUrl: string,
+  bearerToken: string,
+  artifactId: string,
+  options?: WorkerClientOptions,
+): Promise<WorkerStoredArtifact> {
+  const { baseUrl, token } = assertConfiguredWorker(workerUrl, bearerToken);
+  if (!isValidTransferId(artifactId)) {
+    throw new CodespaceWorkerError('INVALID_INPUT', 400, 'Invalid artifactId.');
+  }
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
+  let res: Response;
+  try {
+    res = await fetchImpl(`${baseUrl}/v1/rebuild/artifacts/${encodeURIComponent(artifactId)}`, {
+      method: 'GET',
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+    });
+  } catch (err) {
+    throw new CodespaceWorkerError(
+      'WORKER_UNREACHABLE',
+      502,
+      err instanceof Error ? err.message : 'Unable to reach Codespace rebuild worker.',
+    );
+  }
+  const json = await parseWorkerJson(res);
+  if (!res.ok || json.ok === false || !json.artifact || typeof json.artifact !== 'object') {
+    throwForWorkerHttpError(res, json, `Worker artifact metadata lookup failed (HTTP ${res.status}).`);
+  }
+  return json.artifact as WorkerStoredArtifact;
+}
+
+export async function openCodespaceArtifactDownload(
+  workerUrl: string,
+  bearerToken: string,
+  artifactId: string,
+  rangeHeader?: string,
+  options?: WorkerClientOptions,
+): Promise<Response> {
+  const { baseUrl, token } = assertConfiguredWorker(workerUrl, bearerToken);
+  if (!isValidTransferId(artifactId)) {
+    throw new CodespaceWorkerError('INVALID_INPUT', 400, 'Invalid artifactId.');
+  }
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+  };
+  if (typeof rangeHeader === 'string' && /^bytes=\d*-\d*$/.test(rangeHeader.trim())) {
+    headers['Range'] = rangeHeader.trim();
+  }
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? 300_000;
+  let res: Response;
+  try {
+    res = await fetchImpl(`${baseUrl}/v1/rebuild/artifacts/${encodeURIComponent(artifactId)}/download`, {
+      method: 'GET',
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers,
+    });
+  } catch (err) {
+    throw new CodespaceWorkerError(
+      'WORKER_UNREACHABLE',
+      502,
+      err instanceof Error ? err.message : 'Unable to reach Codespace rebuild worker.',
+    );
+  }
+  if (!res.ok && res.status !== 206) {
+    const json = await parseWorkerJson(res);
+    throwForWorkerHttpError(res, json, `Worker artifact download failed (HTTP ${res.status}).`);
+  }
+  return res;
+}
+
+export async function deleteCodespaceArtifact(
+  workerUrl: string,
+  bearerToken: string,
+  artifactId: string,
+  options?: WorkerClientOptions,
+): Promise<{ deleted: true; artifactId: string }> {
+  const { baseUrl, token } = assertConfiguredWorker(workerUrl, bearerToken);
+  if (!isValidTransferId(artifactId)) {
+    throw new CodespaceWorkerError('INVALID_INPUT', 400, 'Invalid artifactId.');
+  }
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
+  let res: Response;
+  try {
+    res = await fetchImpl(`${baseUrl}/v1/rebuild/artifacts/${encodeURIComponent(artifactId)}`, {
+      method: 'DELETE',
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+    });
+  } catch (err) {
+    throw new CodespaceWorkerError(
+      'WORKER_UNREACHABLE',
+      502,
+      err instanceof Error ? err.message : 'Unable to reach Codespace rebuild worker.',
+    );
+  }
+  const json = await parseWorkerJson(res);
+  if (!res.ok || json.ok === false) {
+    throwForWorkerHttpError(res, json, `Worker artifact delete failed (HTTP ${res.status}).`);
+  }
+  return { deleted: true, artifactId };
+}
+

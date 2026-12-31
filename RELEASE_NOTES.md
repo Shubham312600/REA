@@ -1,3 +1,15 @@
+# REA v2.1.12 (`versionCode: 239`, tag `v2.1.12`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Feature — Team AI Batch 3: Automatic Chunked APK Upload/Download Bridge:**
+  - Added strictly validated Codespace worker artifact proxy helpers (`initCodespaceUpload`, `uploadCodespaceChunk`, `finalizeCodespaceUpload`, `getCodespaceArtifactMeta`, `openCodespaceArtifactDownload`, `deleteCodespaceArtifact`) in `server/codespaceWorkerClient.ts` keeping `REA_REBUILD_BEARER_TOKEN` strictly server-side.
+  - Added 6 authenticated proxy routes in `server.ts` under `/api/github/codespaces/worker/uploads*` and `/api/github/codespaces/worker/artifacts*` (route-scoped `9mb` `application/octet-stream` raw parser on chunk PUTs and streaming `Readable.fromWeb` downloads with `Range` and `X-Artifact-Sha256` forwarding).
+  - Created `src/features/github/codespacesArtifactBridge.ts` and client helpers in `codespacesClient.ts` for SHA-256-verified chunked uploads (default `2 MiB`, automatic retry on transient errors, filename sanitization) and verified streaming downloads directly to/from browser IndexedDB.
+  - Added `codespace_upload_active_apk` and `codespace_download_artifact` AI tools (bringing catalog parity to **50** tools: 35 client / 15 server), wired into Autonomy Level 4 (`task_dev_compile` + `LEVEL_4_AUTO_COMPILE_TOOLS`), and documented `inputArtifactId` and `registerOutputArtifact: true` on `codespace_run_rebuild_stage`.
+  - Added `src/engines/codespaceArtifactBridge.test.ts` verifying chunking, sanitization, validation, full end-to-end loopback `hostServer` transfer + Range download + retry + mismatch rejection + delete, and Level 0–4 tool policies.
+  - Bumped version from `2.1.11` (`versionCode: 238`) to **`2.1.12` (`versionCode: 239`)** across all 26 parity files, docs, lockfile, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.12`) via the GitHub panel to trigger the **Public Android Release** workflow.
+
 # REA v2.1.11 (`versionCode: 238`, tag `v2.1.11`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Batch 9 physical Android 12–16 device acceptance tests are recorded).*

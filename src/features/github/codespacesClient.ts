@@ -271,3 +271,132 @@ export async function runCodespaceWorkerStageClient(params: {
     }),
   );
 }
+
+export interface CodespaceUploadSession {
+  uploadId: string;
+  projectId: string;
+  fileName: string;
+  totalBytes: number;
+  chunkSizeBytes: number;
+  expectedChunkCount: number;
+  expectedSha256: string;
+  receivedChunkIndices: number[];
+  bytesReceived: number;
+  expiresAtEpochMs: number;
+  finalized: boolean;
+}
+
+export interface CodespaceStoredArtifact {
+  artifactId: string;
+  projectId: string;
+  fileName: string;
+  relativePath: string;
+  byteSize: number;
+  sha256Hex: string;
+  contentType: string;
+  createdAtEpochMs: number;
+  expiresAtEpochMs: number;
+}
+
+const TRANSFER_ID_CLIENT_RE = /^[A-Za-z0-9_-]{4,80}$/;
+
+export function buildCodespaceAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  return buildHeaders(extra);
+}
+
+export function getCodespaceArtifactDownloadUrl(artifactId: string): string {
+  return resolveAiApiUrl(`/api/github/codespaces/worker/artifacts/${encodeURIComponent(artifactId.trim())}/download`);
+}
+
+export async function initCodespaceUploadClient(params: {
+  projectId: string;
+  fileName: string;
+  totalBytes: number;
+  expectedSha256: string;
+  chunkSizeBytes?: number;
+  ttlMs?: number;
+}): Promise<CodespacesApiResult<CodespaceUploadSession> | CodespacesApiFailure> {
+  return callCodespacesApi(
+    '/api/github/codespaces/worker/uploads',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    (json) => json.upload as CodespaceUploadSession,
+  );
+}
+
+export async function uploadCodespaceChunkClient(params: {
+  uploadId: string;
+  chunkIndex: number;
+  data: Uint8Array;
+  chunkSha256: string;
+  signal?: AbortSignal;
+}): Promise<CodespacesApiResult<CodespaceUploadSession> | CodespacesApiFailure> {
+  const uploadId = params.uploadId.trim();
+  if (!TRANSFER_ID_CLIENT_RE.test(uploadId)) {
+    return { ok: false, code: 'INVALID_INPUT', message: 'Invalid uploadId.', status: 400 };
+  }
+  const bodyCopy = new Uint8Array(params.data.byteLength);
+  bodyCopy.set(params.data);
+  return callCodespacesApi(
+    `/api/github/codespaces/worker/uploads/${encodeURIComponent(uploadId)}/chunks/${params.chunkIndex}`,
+    {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Chunk-Sha256': params.chunkSha256,
+      },
+      body: bodyCopy,
+      signal: params.signal,
+    },
+    (json) => json.upload as CodespaceUploadSession,
+  );
+}
+
+export async function finalizeCodespaceUploadClient(
+  uploadId: string,
+): Promise<CodespacesApiResult<CodespaceStoredArtifact> | CodespacesApiFailure> {
+  const cleanId = uploadId.trim();
+  if (!TRANSFER_ID_CLIENT_RE.test(cleanId)) {
+    return { ok: false, code: 'INVALID_INPUT', message: 'Invalid uploadId.', status: 400 };
+  }
+  return callCodespacesApi(
+    `/api/github/codespaces/worker/uploads/${encodeURIComponent(cleanId)}/finalize`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    (json) => json.artifact as CodespaceStoredArtifact,
+  );
+}
+
+export async function getCodespaceArtifactMetaClient(
+  artifactId: string,
+): Promise<CodespacesApiResult<CodespaceStoredArtifact> | CodespacesApiFailure> {
+  const cleanId = artifactId.trim();
+  if (!TRANSFER_ID_CLIENT_RE.test(cleanId)) {
+    return { ok: false, code: 'INVALID_INPUT', message: 'Invalid artifactId.', status: 400 };
+  }
+  return callCodespacesApi(
+    `/api/github/codespaces/worker/artifacts/${encodeURIComponent(cleanId)}`,
+    { method: 'GET' },
+    (json) => json.artifact as CodespaceStoredArtifact,
+  );
+}
+
+export async function deleteCodespaceArtifactClient(
+  artifactId: string,
+): Promise<CodespacesApiResult<{ deleted: boolean; artifactId: string }> | CodespacesApiFailure> {
+  const cleanId = artifactId.trim();
+  if (!TRANSFER_ID_CLIENT_RE.test(cleanId)) {
+    return { ok: false, code: 'INVALID_INPUT', message: 'Invalid artifactId.', status: 400 };
+  }
+  return callCodespacesApi(
+    `/api/github/codespaces/worker/artifacts/${encodeURIComponent(cleanId)}`,
+    { method: 'DELETE' },
+    (json) => ({
+      deleted: Boolean(json.deleted),
+      artifactId: typeof json.artifactId === 'string' ? json.artifactId : cleanId,
+    }),
+  );
+}
+

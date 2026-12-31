@@ -33,16 +33,16 @@ describe('Multi-Agent Batch 2: Shared Types, Schemas & 5-Agent Registry', () => 
     assert.equal(envVars.size, 5);
   });
 
-  it('maps all 48 live REA_AGENT_TOOL_DECLARATIONS 1:1 with execution targets', () => {
+  it('maps all 50 live REA_AGENT_TOOL_DECLARATIONS 1:1 with execution targets', () => {
     const liveNames = REA_AGENT_TOOL_DECLARATIONS.map((t) => t.name).sort();
     const catalogNames = REA_TOOL_CATALOG.map((t) => t.name).sort();
 
-    assert.equal(liveNames.length, 48);
+    assert.equal(liveNames.length, 50);
     assert.deepEqual(catalogNames, liveNames);
 
     const clientTools = REA_TOOL_CATALOG.filter((t) => t.executionTarget === 'client_indexeddb');
     const serverTools = REA_TOOL_CATALOG.filter((t) => t.executionTarget === 'server_git_proxy');
-    assert.equal(clientTools.length, 33);
+    assert.equal(clientTools.length, 35);
     assert.equal(serverTools.length, 15);
   });
 
@@ -57,6 +57,8 @@ describe('Multi-Agent Batch 2: Shared Types, Schemas & 5-Agent Registry', () => 
       'codespace_start',
       'codespace_stop',
       'codespace_run_rebuild_stage',
+      'codespace_upload_active_apk',
+      'codespace_download_artifact',
     ];
 
     for (const tool of mutatingTools) {

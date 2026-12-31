@@ -79,6 +79,11 @@ import {
   stopCodespaceClient,
 } from '../github/codespacesClient';
 import {
+  downloadAndVerifyCodespaceArtifact,
+  saveBytesAsBrowserDownload,
+  uploadApkBytesToCodespace,
+} from '../github/codespacesArtifactBridge';
+import {
   buildTeamRunHistoryEntry,
   loadTeamRunHistory,
   upsertTeamRunHistory,
@@ -2569,6 +2574,118 @@ export async function executeReaTool(
             stage: res.data.stage,
             detail: res.data.detail,
             output: res.data.output,
+          },
+        };
+      }
+
+      case 'codespace_upload_active_apk': {
+        const project = resolveProject(ctx, args.projectId);
+        if (!project) {
+          return {
+            ok: false,
+            summary: 'No active APK project selected to upload.',
+            data: { error: 'Import or select an APK project first.' },
+          };
+        }
+        const archiveBytes = await localStore.getProjectArchive(project.id);
+        if (!archiveBytes || archiveBytes.byteLength === 0) {
+          return {
+            ok: false,
+            summary: `Original APK bytes for "${project.name}" are not stored in IndexedDB.`,
+            data: {
+              projectId: project.id,
+              error: 'Re-import the APK on this device before uploading to the Codespace worker.',
+            },
+          };
+        }
+        const fileName = asString(args.fileName).trim() || project.fileMetadata.displayName || 'input.apk';
+        const chunkSizeRaw = typeof args.chunkSizeBytes === 'number' ? args.chunkSizeBytes : undefined;
+        ctx.onToolProgress?.(`Uploading ${fileName} to Codespace worker…`);
+        const uploaded = await uploadApkBytesToCodespace({
+          projectId: project.id,
+          fileName,
+          bytes: archiveBytes,
+          chunkSizeBytes: chunkSizeRaw,
+          signal: ctx.signal,
+          onProgress: (p) => {
+            if (p.phase === 'uploading' && p.totalChunks) {
+              ctx.onToolProgress?.(
+                `Uploading chunk ${p.chunkIndex}/${p.totalChunks} (${p.percent}%)…`,
+              );
+            } else if (p.phase === 'finalizing') {
+              ctx.onToolProgress?.('Verifying uploaded APK on Codespace worker…');
+            }
+          },
+        });
+        if (!uploaded.ok) {
+          return {
+            ok: false,
+            summary: `Failed to upload "${fileName}" to Codespace worker (${uploaded.code}).`,
+            data: { code: uploaded.code, error: uploaded.message, status: uploaded.status },
+          };
+        }
+        ctx.recordActivity('AI Uploaded APK to Worker', `${uploaded.artifact.fileName} (${uploaded.chunkCount} chunks)`);
+        return {
+          ok: true,
+          summary: `Uploaded "${uploaded.artifact.fileName}" (${uploaded.artifact.byteSize} bytes in ${uploaded.chunkCount} verified chunk(s)). Ready for DECODE_AND_STAGE with inputArtifactId "${uploaded.artifact.artifactId}".`,
+          data: {
+            artifactId: uploaded.artifact.artifactId,
+            relativePath: uploaded.artifact.relativePath,
+            fileName: uploaded.artifact.fileName,
+            byteSize: uploaded.artifact.byteSize,
+            sha256Hex: uploaded.sha256Hex,
+            chunkCount: uploaded.chunkCount,
+          },
+        };
+      }
+
+      case 'codespace_download_artifact': {
+        const artifactId = asString(args.artifactId).trim();
+        if (!artifactId) {
+          return {
+            ok: false,
+            summary: 'Missing artifactId.',
+            data: { error: 'Provide the artifactId returned by SIGN_APK (with registerOutputArtifact: true) or codespace_upload_active_apk.' },
+          };
+        }
+        const expectedSha256 = asString(args.expectedSha256).trim() || undefined;
+        ctx.onToolProgress?.(`Downloading artifact ${artifactId}…`);
+        const downloaded = await downloadAndVerifyCodespaceArtifact({
+          artifactId,
+          expectedSha256,
+          signal: ctx.signal,
+          onProgress: (p) => {
+            if (p.phase === 'downloading' && p.percent > 0) {
+              ctx.onToolProgress?.(`Downloading built APK (${p.percent}%)…`);
+            } else if (p.phase === 'verifying') {
+              ctx.onToolProgress?.('Verifying downloaded APK SHA-256…');
+            }
+          },
+        });
+        if (!downloaded.ok) {
+          return {
+            ok: false,
+            summary: `Failed to download/verify artifact "${artifactId}" (${downloaded.code}).`,
+            data: { code: downloaded.code, error: downloaded.message, status: downloaded.status },
+          };
+        }
+        const savedLocally = saveBytesAsBrowserDownload(
+          downloaded.bytes,
+          downloaded.fileName,
+          downloaded.contentType,
+        );
+        ctx.recordActivity('AI Downloaded Built APK', `${downloaded.fileName} (${downloaded.byteSize} bytes)`);
+        return {
+          ok: true,
+          summary: savedLocally
+            ? `Downloaded and SHA-256 verified "${downloaded.fileName}" (${downloaded.byteSize} bytes); local save triggered.`
+            : `Downloaded and SHA-256 verified "${downloaded.fileName}" (${downloaded.byteSize} bytes).`,
+          data: {
+            artifactId,
+            fileName: downloaded.fileName,
+            byteSize: downloaded.byteSize,
+            sha256Hex: downloaded.sha256Hex,
+            savedLocally,
           },
         };
       }

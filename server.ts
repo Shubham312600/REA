@@ -3,6 +3,8 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { Readable } from 'node:stream';
+import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
 import {
@@ -55,9 +57,16 @@ import {
 } from './server/codespacesClient.ts';
 import {
   CodespaceWorkerError,
+  deleteCodespaceArtifact,
+  finalizeCodespaceUpload,
+  getCodespaceArtifactMeta,
+  initCodespaceUpload,
+  isValidTransferId,
   isValidWorkerStage,
+  openCodespaceArtifactDownload,
   probeCodespaceWorkerHealth,
   runCodespaceWorkerStage,
+  uploadCodespaceChunk,
 } from './server/codespaceWorkerClient.ts';
 import {
   GIT_PROVIDERS,
@@ -1407,6 +1416,221 @@ async function startServer() {
         detail: result.detail,
         output: result.output,
       });
+    } catch (err) {
+      handleCodespaceWorkerError(res, err);
+    }
+  });
+
+  app.post('/api/github/codespaces/worker/uploads', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const workerUrl = process.env['REA_REBUILD_WORKER_URL']?.trim() ?? '';
+    const bearerToken = process.env['REA_REBUILD_BEARER_TOKEN']?.trim() ?? '';
+    if (!workerUrl || !bearerToken) {
+      res.status(503).json({
+        ok: false,
+        code: 'NOT_CONFIGURED',
+        message: 'Set REA_REBUILD_WORKER_URL and REA_REBUILD_BEARER_TOKEN on the backend server before uploading APKs.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    try {
+      const upload = await initCodespaceUpload(workerUrl, bearerToken, {
+        projectId: typeof body.projectId === 'string' ? body.projectId.trim() : '',
+        fileName: typeof body.fileName === 'string' ? body.fileName.trim() : '',
+        totalBytes: typeof body.totalBytes === 'number' ? body.totalBytes : Number.NaN,
+        expectedSha256: typeof body.expectedSha256 === 'string' ? body.expectedSha256.trim() : '',
+        chunkSizeBytes: typeof body.chunkSizeBytes === 'number' ? body.chunkSizeBytes : undefined,
+        ttlMs: typeof body.ttlMs === 'number' ? body.ttlMs : undefined,
+      });
+      res.status(201).json({ ok: true, upload });
+    } catch (err) {
+      handleCodespaceWorkerError(res, err);
+    }
+  });
+
+  app.put(
+    '/api/github/codespaces/worker/uploads/:uploadId/chunks/:chunkIndex',
+    express.raw({ type: 'application/octet-stream', limit: '9mb' }),
+    async (req, res) => {
+      if (!isTrustedMutationOrigin(req)) {
+        res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+        return;
+      }
+      const workerUrl = process.env['REA_REBUILD_WORKER_URL']?.trim() ?? '';
+      const bearerToken = process.env['REA_REBUILD_BEARER_TOKEN']?.trim() ?? '';
+      if (!workerUrl || !bearerToken) {
+        res.status(503).json({
+          ok: false,
+          code: 'NOT_CONFIGURED',
+          message: 'Set REA_REBUILD_WORKER_URL and REA_REBUILD_BEARER_TOKEN on the backend server before uploading chunks.',
+        });
+        return;
+      }
+      const uploadId = String(req.params.uploadId ?? '').trim();
+      const chunkIndex = Number(req.params.chunkIndex);
+      if (!isValidTransferId(uploadId) || !Number.isInteger(chunkIndex) || chunkIndex < 0) {
+        res.status(400).json({ ok: false, code: 'INVALID_INPUT', message: 'Invalid uploadId or chunkIndex.' });
+        return;
+      }
+      const bodyBuf = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!bodyBuf || bodyBuf.byteLength === 0) {
+        res.status(400).json({ ok: false, code: 'INVALID_INPUT', message: 'Expected non-empty application/octet-stream chunk.' });
+        return;
+      }
+      const chunkSha =
+        typeof req.headers['x-chunk-sha256'] === 'string'
+          ? req.headers['x-chunk-sha256'].trim()
+          : undefined;
+      try {
+        const upload = await uploadCodespaceChunk(workerUrl, bearerToken, {
+          uploadId,
+          chunkIndex,
+          data: new Uint8Array(bodyBuf.buffer, bodyBuf.byteOffset, bodyBuf.byteLength),
+          expectedChunkSha256: chunkSha,
+        });
+        res.json({ ok: true, upload });
+      } catch (err) {
+        handleCodespaceWorkerError(res, err);
+      }
+    },
+  );
+
+  app.post('/api/github/codespaces/worker/uploads/:uploadId/finalize', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const workerUrl = process.env['REA_REBUILD_WORKER_URL']?.trim() ?? '';
+    const bearerToken = process.env['REA_REBUILD_BEARER_TOKEN']?.trim() ?? '';
+    if (!workerUrl || !bearerToken) {
+      res.status(503).json({
+        ok: false,
+        code: 'NOT_CONFIGURED',
+        message: 'Set REA_REBUILD_WORKER_URL and REA_REBUILD_BEARER_TOKEN on the backend server before finalizing uploads.',
+      });
+      return;
+    }
+    const uploadId = String(req.params.uploadId ?? '').trim();
+    if (!isValidTransferId(uploadId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_INPUT', message: 'Invalid uploadId.' });
+      return;
+    }
+    try {
+      const artifact = await finalizeCodespaceUpload(workerUrl, bearerToken, uploadId);
+      res.status(201).json({ ok: true, artifact });
+    } catch (err) {
+      handleCodespaceWorkerError(res, err);
+    }
+  });
+
+  app.get('/api/github/codespaces/worker/artifacts/:artifactId/download', async (req, res) => {
+    if (!isTrustedCodespacesReadOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const workerUrl = process.env['REA_REBUILD_WORKER_URL']?.trim() ?? '';
+    const bearerToken = process.env['REA_REBUILD_BEARER_TOKEN']?.trim() ?? '';
+    if (!workerUrl || !bearerToken) {
+      res.status(503).json({
+        ok: false,
+        code: 'NOT_CONFIGURED',
+        message: 'Set REA_REBUILD_WORKER_URL and REA_REBUILD_BEARER_TOKEN on the backend server before downloading artifacts.',
+      });
+      return;
+    }
+    const artifactId = String(req.params.artifactId ?? '').trim();
+    if (!isValidTransferId(artifactId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_INPUT', message: 'Invalid artifactId.' });
+      return;
+    }
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    try {
+      const upstream = await openCodespaceArtifactDownload(workerUrl, bearerToken, artifactId, rangeHeader);
+      res.status(upstream.status);
+      for (const headerName of [
+        'content-type',
+        'content-length',
+        'accept-ranges',
+        'content-range',
+        'x-artifact-sha256',
+        'content-disposition',
+      ]) {
+        const val = upstream.headers.get(headerName);
+        if (val) res.setHeader(headerName, val);
+      }
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as NodeWebReadableStream<Uint8Array>);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) {
+          res.status(502).json({ ok: false, code: 'STREAM_ERROR', message: 'Interrupted while streaming artifact.' });
+        } else {
+          res.destroy();
+        }
+      });
+      nodeStream.pipe(res);
+    } catch (err) {
+      handleCodespaceWorkerError(res, err);
+    }
+  });
+
+  app.get('/api/github/codespaces/worker/artifacts/:artifactId', async (req, res) => {
+    if (!isTrustedCodespacesReadOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const workerUrl = process.env['REA_REBUILD_WORKER_URL']?.trim() ?? '';
+    const bearerToken = process.env['REA_REBUILD_BEARER_TOKEN']?.trim() ?? '';
+    if (!workerUrl || !bearerToken) {
+      res.status(503).json({
+        ok: false,
+        code: 'NOT_CONFIGURED',
+        message: 'Set REA_REBUILD_WORKER_URL and REA_REBUILD_BEARER_TOKEN on the backend server.',
+      });
+      return;
+    }
+    const artifactId = String(req.params.artifactId ?? '').trim();
+    if (!isValidTransferId(artifactId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_INPUT', message: 'Invalid artifactId.' });
+      return;
+    }
+    try {
+      const artifact = await getCodespaceArtifactMeta(workerUrl, bearerToken, artifactId);
+      res.json({ ok: true, artifact });
+    } catch (err) {
+      handleCodespaceWorkerError(res, err);
+    }
+  });
+
+  app.delete('/api/github/codespaces/worker/artifacts/:artifactId', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const workerUrl = process.env['REA_REBUILD_WORKER_URL']?.trim() ?? '';
+    const bearerToken = process.env['REA_REBUILD_BEARER_TOKEN']?.trim() ?? '';
+    if (!workerUrl || !bearerToken) {
+      res.status(503).json({
+        ok: false,
+        code: 'NOT_CONFIGURED',
+        message: 'Set REA_REBUILD_WORKER_URL and REA_REBUILD_BEARER_TOKEN on the backend server.',
+      });
+      return;
+    }
+    const artifactId = String(req.params.artifactId ?? '').trim();
+    if (!isValidTransferId(artifactId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_INPUT', message: 'Invalid artifactId.' });
+      return;
+    }
+    try {
+      const result = await deleteCodespaceArtifact(workerUrl, bearerToken, artifactId);
+      res.json({ ok: true, ...result });
     } catch (err) {
       handleCodespaceWorkerError(res, err);
     }

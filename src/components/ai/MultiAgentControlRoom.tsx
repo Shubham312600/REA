@@ -894,7 +894,7 @@ export function MultiAgentControlRoom({
                 </label>
               ) : (
                 <div className="flex items-end text-[11px] text-ink-secondary pb-1">
-                  Uses the profile configured on your Codespace worker; no keystore secrets are stored here.
+                  Auto-uploads your active APK in verified chunks and downloads signed builds; no keystore secrets are stored here.
                 </div>
               )}
             </div>

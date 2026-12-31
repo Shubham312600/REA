@@ -609,12 +609,17 @@ export class MultiAgentOrchestrator {
         taskId: 'task_dev_compile',
         agent: 'developer',
         title: 'Compile, Align, Sign & Verify APK',
-        objective: `Probe codespace_worker_health first, then run the allowlisted Codespace rebuild pipeline for the active project (DECODE_AND_STAGE -> APPLY_EDITS -> PACKAGE_APK -> ZIPALIGN -> SIGN_APK with signingProfileId "${signingProfileId}" -> VERIFY_OUTPUT) using exact option keys and report the output APK path, SHA-256 digest, signer certificate SHA-256, and verified signing schemes. Request: ${run.userRequest.slice(0, 300)}`,
+        objective: `Probe codespace_worker_health first, call codespace_upload_active_apk to upload the active APK from IndexedDB in verified chunks, then run the allowlisted Codespace rebuild pipeline (DECODE_AND_STAGE with inputArtifactId -> APPLY_EDITS -> PACKAGE_APK -> ZIPALIGN -> SIGN_APK with signingProfileId "${signingProfileId}" and registerOutputArtifact: true -> VERIFY_OUTPUT) using exact option keys, download the verified build via codespace_download_artifact, and report the output APK path, SHA-256 digest, signer certificate SHA-256, and verified signing schemes. Request: ${run.userRequest.slice(0, 300)}`,
         dependsOn: [devId],
         priority: 'high',
         readOnly: false,
         requiresApproval: false,
-        requiredTools: ['codespace_worker_health', 'codespace_run_rebuild_stage'],
+        requiredTools: [
+          'codespace_worker_health',
+          'codespace_upload_active_apk',
+          'codespace_run_rebuild_stage',
+          'codespace_download_artifact',
+        ],
       });
     }
 
