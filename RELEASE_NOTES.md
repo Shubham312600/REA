@@ -1,3 +1,14 @@
+# REA v2.1.38 (`versionCode: 265`, tag `v2.1.38`)
+
+- **Version:** `2.1.38` (`versionCode: 265`, tag `v2.1.38`)
+- **AAPT2 Batch 1 — Safety, Contracts & Error Parity (`v2.1.38`):**
+  - **Migration `018` Render checksum safety:** Restored `server/multiAgent/store/migrations/018_apk_rebuild_jobs.sql` to its original schema (`signer_cert_sha256 TEXT NOT NULL`, without the 6 new payload columns) so existing Render PostgreSQL databases do not fail checksum verification on boot; `019_apk_rebuild_job_payloads.sql` continues to apply the upgrade idempotently for both fresh and existing databases.
+  - **16-code AAPT2 error & state parity:** Aligned C++ (`aapt2_bridge.h`, `aapt2_diagnostics.cpp`), Kotlin (`ReaAapt2Bridge.kt`), and TypeScript (`AAPT2_ERROR_CODES` in `nativeApkBuildBridge.ts`) on all 16 stable `AAPT2_*` error codes (adding `AAPT2_BACKEND_NOT_LINKED`, `AAPT2_REVISION_MISMATCH`, `AAPT2_FRAMEWORK_JAR_INVALID`, `AAPT2_FIXTURE_MISSING`) plus `BACKEND_NOT_LINKED` / `REVISION_MISMATCH` readiness states.
+  - **JNI & runner hardening:** Added `kMaxJniArrayLength = 4096`, `kMaxResponseJsonBytes = 512 KiB`, pending `ExceptionCheck()`/`ExceptionClear()`, safe ASCII/UTF-8 escaping, and `SafeNewStringUTF()` in `aapt2_jni.cpp`. Added bounded FIFO cancellation registry (`512` max), deadline enforcement, containment checks on `resourceRoot`/`includeDirectories`/`resourceDirectories`/`assetsDirectory`, ZIP header validation on `android.jar` and `.ap_`, `fs::relative` error checking, and `durationMs`/`cancellationRequested` fields in `aapt2_runner.cpp`.
+  - **Kotlin bridge & docs:** Gated `ReaAapt2Bridge.compile()` on `localResourceCompileReady` and `link()` on `localResourceLinkReady`, kept `cancelAapt2Operation` wording explicitly cooperative (`Cancellation requested...`), forwarded `forceRerun` in `nativeApkBuildBridge.selfTestAapt2()`, updated `native/android/README.md` to reflect all 9 plugins and `native/android/aapt2/`, and added `src/engines/aapt2Batch1ContractsAndSafety.test.ts`.
+  - **Release gate:** Remains **`NO-GO`** pending Batches 2–6 (deterministic self-test fixtures, canonical compile/link stage split + executor integration, pinned AOSP adapter & external NDK build, GitHub Actions packaging, and physical Android device/16 KB verification).
+
+---
 # REA v2.1.37 (`versionCode: 264`, tag `v2.1.37`)
 
 - **Version:** `2.1.37` (`versionCode: 264`, tag `v2.1.37`)

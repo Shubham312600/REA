@@ -14,6 +14,10 @@ const char* ErrorCodeToString(ErrorCode code) {
       return "AAPT2_LIBRARY_LOAD_FAILED";
     case ErrorCode::kJniInitFailed:
       return "AAPT2_JNI_INIT_FAILED";
+    case ErrorCode::kBackendNotLinked:
+      return "AAPT2_BACKEND_NOT_LINKED";
+    case ErrorCode::kRevisionMismatch:
+      return "AAPT2_REVISION_MISMATCH";
     case ErrorCode::kCompileFailed:
       return "AAPT2_COMPILE_FAILED";
     case ErrorCode::kLinkFailed:
@@ -28,6 +32,10 @@ const char* ErrorCodeToString(ErrorCode code) {
       return "AAPT2_TIMEOUT";
     case ErrorCode::kResourceLimit:
       return "AAPT2_RESOURCE_LIMIT";
+    case ErrorCode::kFrameworkJarInvalid:
+      return "AAPT2_FRAMEWORK_JAR_INVALID";
+    case ErrorCode::kFixtureMissing:
+      return "AAPT2_FIXTURE_MISSING";
     case ErrorCode::kInternalError:
     default:
       return "AAPT2_INTERNAL_ERROR";

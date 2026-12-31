@@ -14,6 +14,8 @@ enum class ErrorCode {
   kUnsupportedAbi,
   kLibraryLoadFailed,
   kJniInitFailed,
+  kBackendNotLinked,
+  kRevisionMismatch,
   kCompileFailed,
   kLinkFailed,
   kInputInvalid,
@@ -21,6 +23,8 @@ enum class ErrorCode {
   kCancelled,
   kTimeout,
   kResourceLimit,
+  kFrameworkJarInvalid,
+  kFixtureMissing,
   kInternalError,
 };
 
@@ -33,6 +37,9 @@ struct ResourceLimits {
   std::uint64_t default_timeout_ms = 120000ULL;
   std::size_t max_diagnostics = 256;
   std::size_t max_diagnostic_length = 512;
+  std::size_t max_jni_array_length = 4096;
+  std::size_t max_response_json_bytes = 512ULL * 1024ULL;
+  std::size_t max_cancel_registry_entries = 512;
 };
 
 struct DiagnosticsCollector {
@@ -54,6 +61,7 @@ struct OperationResult {
   std::uint64_t duration_ms = 0;
   std::string version;
   std::string abi;
+  bool cancellation_requested = false;
 };
 
 struct CompileRequest {
@@ -90,6 +98,7 @@ struct SelfTestResult {
   std::string version;
   std::string abi;
   std::string message;
+  std::uint64_t duration_ms = 0;
 };
 
 bool Initialize();

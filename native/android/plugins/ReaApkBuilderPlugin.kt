@@ -743,6 +743,14 @@ class ReaApkBuilderPlugin : Plugin() {
             JSObject().apply {
                 put("operationId", opId)
                 put("cancellationRequested", requested)
+                put(
+                    "message",
+                    if (requested) {
+                        "Cancellation requested; active native AAPT2 call may finish before outputs are discarded."
+                    } else {
+                        "Unable to register cancellation because native AAPT2 library is unavailable."
+                    },
+                )
                 put("evidenceType", "OBSERVED_DEVICE")
             }
         )

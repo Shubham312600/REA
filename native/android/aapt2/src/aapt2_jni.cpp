@@ -7,28 +7,43 @@
 
 namespace {
 
+constexpr jsize kMaxJniArrayLength = 4096;
+constexpr std::size_t kMaxResponseJsonBytes = 512ULL * 1024ULL;
+
+bool CheckAndClearException(JNIEnv* env) {
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    return true;
+  }
+  return false;
+}
+
 std::string JStringToStd(JNIEnv* env, jstring jstr) {
   if (!jstr) return {};
   const char* chars = env->GetStringUTFChars(jstr, nullptr);
-  if (!chars) return {};
+  if (!chars || CheckAndClearException(env)) return {};
   std::string out(chars);
   env->ReleaseStringUTFChars(jstr, chars);
   return out;
 }
 
-std::vector<std::string> JStringArrayToVec(JNIEnv* env, jobjectArray arr) {
-  std::vector<std::string> out;
-  if (!arr) return out;
+bool JStringArrayToVec(JNIEnv* env, jobjectArray arr, std::vector<std::string>* out) {
+  out->clear();
+  if (!arr) return true;
   const jsize len = env->GetArrayLength(arr);
-  out.reserve(static_cast<std::size_t>(len));
+  if (CheckAndClearException(env) || len < 0 || len > kMaxJniArrayLength) {
+    return false;
+  }
+  out->reserve(static_cast<std::size_t>(len));
   for (jsize i = 0; i < len; ++i) {
     auto* elem = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
+    if (CheckAndClearException(env)) return false;
     if (elem) {
-      out.push_back(JStringToStd(env, elem));
+      out->push_back(JStringToStd(env, elem));
       env->DeleteLocalRef(elem);
     }
   }
-  return out;
+  return true;
 }
 
 std::string JsonEscape(const std::string& s) {
@@ -43,13 +58,17 @@ std::string JsonEscape(const std::string& s) {
       case '\n': out += "\\n"; break;
       case '\r': out += "\\r"; break;
       case '\t': out += "\\t"; break;
-      default:
-        if (static_cast<unsigned char>(c) < 0x20) {
+      default: {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        if (uc < 0x20 || uc == 0x7f) {
           out += ' ';
+        } else if (uc >= 0x80) {
+          out += '?';
         } else {
           out += c;
         }
         break;
+      }
     }
   }
   return out;
@@ -83,8 +102,47 @@ std::string OperationResultToJson(const rea::aapt2::OperationResult& res) {
   json += ",\"durationMs\":" + std::to_string(res.duration_ms);
   json += ",\"version\":\"" + JsonEscape(res.version) + "\"";
   json += ",\"abi\":\"" + JsonEscape(res.abi) + "\"";
+  json += ",\"cancellationRequested\":" + std::string(res.cancellation_requested ? "true" : "false");
   json += "}";
+  if (json.size() > kMaxResponseJsonBytes) {
+    rea::aapt2::OperationResult bounded;
+    bounded.success = res.success;
+    bounded.operation_id = res.operation_id;
+    bounded.stage = res.stage;
+    bounded.error_code = res.error_code;
+    bounded.message = res.message.substr(0, 256);
+    bounded.output_files = res.output_files;
+    bounded.duration_ms = res.duration_ms;
+    bounded.version = res.version;
+    bounded.abi = res.abi;
+    bounded.cancellation_requested = res.cancellation_requested;
+    bounded.diagnostics.push_back("Diagnostics truncated to enforce JNI response size limit.");
+    std::string fallback = "{";
+    fallback += "\"success\":" + std::string(bounded.success ? "true" : "false");
+    fallback += ",\"operationId\":\"" + JsonEscape(bounded.operation_id) + "\"";
+    fallback += ",\"stage\":\"" + JsonEscape(bounded.stage) + "\"";
+    fallback += bounded.error_code != rea::aapt2::ErrorCode::kNone
+                    ? ",\"errorCode\":\"" + std::string(rea::aapt2::ErrorCodeToString(bounded.error_code)) + "\""
+                    : ",\"errorCode\":null";
+    fallback += ",\"message\":\"" + JsonEscape(bounded.message) + "\"";
+    fallback += ",\"diagnostics\":" + StringVecToJson(bounded.diagnostics);
+    fallback += ",\"outputFiles\":" + StringVecToJson(bounded.output_files);
+    fallback += ",\"durationMs\":" + std::to_string(bounded.duration_ms);
+    fallback += ",\"version\":\"" + JsonEscape(bounded.version) + "\"";
+    fallback += ",\"abi\":\"" + JsonEscape(bounded.abi) + "\"";
+    fallback += ",\"cancellationRequested\":" + std::string(bounded.cancellation_requested ? "true" : "false");
+    fallback += "}";
+    return fallback;
+  }
   return json;
+}
+
+jstring SafeNewStringUTF(JNIEnv* env, const std::string& utf8) {
+  jstring out = env->NewStringUTF(utf8.c_str());
+  if (!out || CheckAndClearException(env)) {
+    return nullptr;
+  }
+  return out;
 }
 
 }  // namespace
@@ -103,9 +161,9 @@ Java_com_aistudio_apkinspector_vkmqtr_plugins_ReaAapt2Bridge_nativeInitialize(JN
 JNIEXPORT jstring JNICALL
 Java_com_aistudio_apkinspector_vkmqtr_plugins_ReaAapt2Bridge_nativeGetVersion(JNIEnv* env, jclass) {
   try {
-    return env->NewStringUTF(rea::aapt2::GetVersion().c_str());
+    return SafeNewStringUTF(env, rea::aapt2::GetVersion());
   } catch (...) {
-    return env->NewStringUTF("unknown");
+    return SafeNewStringUTF(env, "unknown");
   }
 }
 
@@ -127,19 +185,26 @@ Java_com_aistudio_apkinspector_vkmqtr_plugins_ReaAapt2Bridge_nativeCompile(
     rea::aapt2::CompileRequest req;
     req.workspace_root = JStringToStd(env, workspace_root);
     req.operation_id = JStringToStd(env, operation_id);
-    req.input_files = JStringArrayToVec(env, input_files);
+    if (!JStringArrayToVec(env, input_files, &req.input_files)) {
+      rea::aapt2::OperationResult fail;
+      fail.operation_id = req.operation_id;
+      fail.stage = "COMPILE";
+      fail.error_code = rea::aapt2::ErrorCode::kResourceLimit;
+      fail.message = "inputFiles array exceeded JNI safety cap.";
+      return SafeNewStringUTF(env, OperationResultToJson(fail));
+    }
     req.resource_root = JStringToStd(env, resource_root);
     req.output_directory = JStringToStd(env, output_directory);
     req.pseudo_localize = pseudo_localize == JNI_TRUE;
     req.timeout_ms = timeout_ms > 0 ? static_cast<std::uint64_t>(timeout_ms) : 120000ULL;
     const auto res = rea::aapt2::Compile(req);
-    return env->NewStringUTF(OperationResultToJson(res).c_str());
+    return SafeNewStringUTF(env, OperationResultToJson(res));
   } catch (...) {
     rea::aapt2::OperationResult fail;
     fail.stage = "COMPILE";
     fail.error_code = rea::aapt2::ErrorCode::kInternalError;
     fail.message = "Unexpected native exception in AAPT2 compile.";
-    return env->NewStringUTF(OperationResultToJson(fail).c_str());
+    return SafeNewStringUTF(env, OperationResultToJson(fail));
   }
 }
 
@@ -152,7 +217,14 @@ Java_com_aistudio_apkinspector_vkmqtr_plugins_ReaAapt2Bridge_nativeLink(
     rea::aapt2::LinkRequest req;
     req.workspace_root = JStringToStd(env, workspace_root);
     req.operation_id = JStringToStd(env, operation_id);
-    req.compiled_resource_files = JStringArrayToVec(env, compiled_resource_files);
+    if (!JStringArrayToVec(env, compiled_resource_files, &req.compiled_resource_files)) {
+      rea::aapt2::OperationResult fail;
+      fail.operation_id = req.operation_id;
+      fail.stage = "LINK";
+      fail.error_code = rea::aapt2::ErrorCode::kResourceLimit;
+      fail.message = "compiledResourceFiles array exceeded JNI safety cap.";
+      return SafeNewStringUTF(env, OperationResultToJson(fail));
+    }
     req.manifest = JStringToStd(env, manifest);
     req.android_jar = JStringToStd(env, android_jar);
     req.output_apk = JStringToStd(env, output_apk);
@@ -161,13 +233,13 @@ Java_com_aistudio_apkinspector_vkmqtr_plugins_ReaAapt2Bridge_nativeLink(
     req.target_sdk = target_sdk;
     req.timeout_ms = timeout_ms > 0 ? static_cast<std::uint64_t>(timeout_ms) : 120000ULL;
     const auto res = rea::aapt2::Link(req);
-    return env->NewStringUTF(OperationResultToJson(res).c_str());
+    return SafeNewStringUTF(env, OperationResultToJson(res));
   } catch (...) {
     rea::aapt2::OperationResult fail;
     fail.stage = "LINK";
     fail.error_code = rea::aapt2::ErrorCode::kInternalError;
     fail.message = "Unexpected native exception in AAPT2 link.";
-    return env->NewStringUTF(OperationResultToJson(fail).c_str());
+    return SafeNewStringUTF(env, OperationResultToJson(fail));
   }
 }
 
@@ -187,14 +259,16 @@ Java_com_aistudio_apkinspector_vkmqtr_plugins_ReaAapt2Bridge_nativeSelfTest(
     }
     json += ",\"version\":\"" + JsonEscape(st.version) + "\"";
     json += ",\"abi\":\"" + JsonEscape(st.abi) + "\"";
+    json += ",\"durationMs\":" + std::to_string(st.duration_ms);
     json += ",\"message\":\"" + JsonEscape(st.message) + "\"";
     json += "}";
-    return env->NewStringUTF(json.c_str());
+    return SafeNewStringUTF(env, json);
   } catch (...) {
-    return env->NewStringUTF(
+    return SafeNewStringUTF(
+        env,
         "{\"jniInitialized\":false,\"compilePassed\":false,\"linkPassed\":false,"
         "\"failureCode\":\"AAPT2_INTERNAL_ERROR\",\"version\":null,\"abi\":null,"
-        "\"message\":\"Unexpected native exception during AAPT2 self-test.\"}");
+        "\"durationMs\":0,\"message\":\"Unexpected native exception during AAPT2 self-test.\"}");
   }
 }
 

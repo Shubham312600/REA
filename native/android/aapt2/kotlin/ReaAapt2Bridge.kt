@@ -201,6 +201,8 @@ object ReaAapt2Bridge {
             val state = when {
                 !jniInit -> "JNI_INITIALIZATION_FAILED"
                 failureCode == "AAPT2_NOT_PACKAGED" -> "NOT_PACKAGED"
+                failureCode == "AAPT2_BACKEND_NOT_LINKED" -> "BACKEND_NOT_LINKED"
+                failureCode == "AAPT2_REVISION_MISMATCH" -> "REVISION_MISMATCH"
                 compileOk && linkOk -> "LOCAL_RESOURCE_TOOLCHAIN_READY"
                 compileOk && !linkOk -> "LINK_SELF_TEST_FAILED"
                 else -> "COMPILE_SELF_TEST_FAILED"
@@ -254,18 +256,19 @@ object ReaAapt2Bridge {
         timeoutMs: Long,
     ): org.json.JSONObject {
         val status = runSelfTest(context)
-        if (!status.optBoolean("libraryLoadable", false)) {
+        if (!status.optBoolean("localResourceCompileReady", false)) {
             return org.json.JSONObject().apply {
                 put("success", false)
                 put("operationId", operationId)
                 put("stage", "COMPILE")
-                put("errorCode", status.optString("failureCode", "AAPT2_NOT_PACKAGED"))
-                put("message", status.optString("message", "On-device AAPT2 is not available."))
+                put("errorCode", status.optString("failureCode", "AAPT2_BACKEND_NOT_LINKED"))
+                put("message", status.optString("message", "On-device AAPT2 compile backend is not ready."))
                 put("diagnostics", org.json.JSONArray())
                 put("outputFiles", org.json.JSONArray())
                 put("durationMs", 0L)
                 put("version", status.opt("version") ?: org.json.JSONObject.NULL)
                 put("abi", status.optString("abi", primaryAbi()))
+                put("cancellationRequested", false)
             }
         }
         return org.json.JSONObject(
@@ -295,18 +298,19 @@ object ReaAapt2Bridge {
         timeoutMs: Long,
     ): org.json.JSONObject {
         val status = runSelfTest(context)
-        if (!status.optBoolean("libraryLoadable", false)) {
+        if (!status.optBoolean("localResourceLinkReady", false)) {
             return org.json.JSONObject().apply {
                 put("success", false)
                 put("operationId", operationId)
                 put("stage", "LINK")
-                put("errorCode", status.optString("failureCode", "AAPT2_NOT_PACKAGED"))
-                put("message", status.optString("message", "On-device AAPT2 is not available."))
+                put("errorCode", status.optString("failureCode", "AAPT2_BACKEND_NOT_LINKED"))
+                put("message", status.optString("message", "On-device AAPT2 link backend is not ready."))
                 put("diagnostics", org.json.JSONArray())
                 put("outputFiles", org.json.JSONArray())
                 put("durationMs", 0L)
                 put("version", status.opt("version") ?: org.json.JSONObject.NULL)
                 put("abi", status.optString("abi", primaryAbi()))
+                put("cancellationRequested", false)
             }
         }
         return org.json.JSONObject(

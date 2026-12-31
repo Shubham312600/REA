@@ -23,25 +23,34 @@ export type Aapt2ReadinessState =
   | 'UNSUPPORTED_ABI'
   | 'LIBRARY_LOAD_FAILED'
   | 'JNI_INITIALIZATION_FAILED'
+  | 'BACKEND_NOT_LINKED'
+  | 'REVISION_MISMATCH'
   | 'COMPILE_SELF_TEST_FAILED'
   | 'LINK_SELF_TEST_FAILED'
   | 'LOCAL_COMPILE_READY'
   | 'LOCAL_LINK_READY'
   | 'LOCAL_RESOURCE_TOOLCHAIN_READY';
 
-export type Aapt2ErrorCode =
-  | 'AAPT2_NOT_PACKAGED'
-  | 'AAPT2_UNSUPPORTED_ABI'
-  | 'AAPT2_LIBRARY_LOAD_FAILED'
-  | 'AAPT2_JNI_INIT_FAILED'
-  | 'AAPT2_COMPILE_FAILED'
-  | 'AAPT2_LINK_FAILED'
-  | 'AAPT2_INPUT_INVALID'
-  | 'AAPT2_OUTPUT_INVALID'
-  | 'AAPT2_CANCELLED'
-  | 'AAPT2_TIMEOUT'
-  | 'AAPT2_RESOURCE_LIMIT'
-  | 'AAPT2_INTERNAL_ERROR';
+export const AAPT2_ERROR_CODES = [
+  'AAPT2_NOT_PACKAGED',
+  'AAPT2_UNSUPPORTED_ABI',
+  'AAPT2_LIBRARY_LOAD_FAILED',
+  'AAPT2_JNI_INIT_FAILED',
+  'AAPT2_BACKEND_NOT_LINKED',
+  'AAPT2_REVISION_MISMATCH',
+  'AAPT2_COMPILE_FAILED',
+  'AAPT2_LINK_FAILED',
+  'AAPT2_INPUT_INVALID',
+  'AAPT2_OUTPUT_INVALID',
+  'AAPT2_CANCELLED',
+  'AAPT2_TIMEOUT',
+  'AAPT2_RESOURCE_LIMIT',
+  'AAPT2_FRAMEWORK_JAR_INVALID',
+  'AAPT2_FIXTURE_MISSING',
+  'AAPT2_INTERNAL_ERROR',
+] as const;
+
+export type Aapt2ErrorCode = (typeof AAPT2_ERROR_CODES)[number];
 
 export interface Aapt2CapabilityStatus {
   state: Aapt2ReadinessState;
@@ -81,6 +90,7 @@ export interface Aapt2CompileResult {
   durationMs: number;
   version: string;
   abi: string;
+  cancellationRequested?: boolean;
   evidenceType: string;
 }
 
@@ -111,12 +121,14 @@ export interface Aapt2LinkResult {
   durationMs: number;
   version: string;
   abi: string;
+  cancellationRequested?: boolean;
   evidenceType: string;
 }
 
 export interface Aapt2CancelResult {
   operationId: string;
   cancellationRequested: boolean;
+  message?: string;
   evidenceType: string;
 }
 
@@ -333,7 +345,7 @@ export interface ReaApkBuilderNativePlugin {
   }): Promise<NativeDexDisassembleResult>;
   compileResources(opts: Record<string, unknown> | Aapt2CompileRequest): Promise<Aapt2CompileResult>;
   linkResources?(opts: Aapt2LinkRequest): Promise<Aapt2LinkResult>;
-  selfTestAapt2?(): Promise<Aapt2CapabilityStatus>;
+  selfTestAapt2?(opts?: { forceRerun?: boolean }): Promise<Aapt2CapabilityStatus>;
   cancelAapt2Operation?(opts: { operationId: string }): Promise<Aapt2CancelResult>;
   readBuildTextFile?(opts: {
     projectId: string;
@@ -404,7 +416,7 @@ export interface NativeApkBuildBridge {
     opts: Record<string, unknown> | Aapt2CompileRequest,
   ): Promise<NativeBuildResult<Aapt2CompileResult>>;
   linkResources?(opts: Aapt2LinkRequest): Promise<NativeBuildResult<Aapt2LinkResult>>;
-  selfTestAapt2?(): Promise<NativeBuildResult<Aapt2CapabilityStatus>>;
+  selfTestAapt2?(opts?: { forceRerun?: boolean }): Promise<NativeBuildResult<Aapt2CapabilityStatus>>;
   cancelAapt2Operation?(opts: { operationId: string }): Promise<NativeBuildResult<Aapt2CancelResult>>;
   readBuildTextFile?(opts: {
     projectId: string;
@@ -568,14 +580,14 @@ export function createNativeApkBuildBridge(options?: {
       });
     },
 
-    selfTestAapt2() {
+    selfTestAapt2(opts) {
       return invoke((p) => {
         if (typeof p.apkBuilder.selfTestAapt2 !== 'function') {
           throw Object.assign(new Error('Native plugin does not implement selfTestAapt2.'), {
             code: 'AAPT2_NOT_PACKAGED',
           });
         }
-        return p.apkBuilder.selfTestAapt2();
+        return opts ? p.apkBuilder.selfTestAapt2(opts) : p.apkBuilder.selfTestAapt2();
       });
     },
 
