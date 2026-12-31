@@ -55,7 +55,7 @@ export const REA_AI_SYSTEM_INSTRUCTION = [
   '- Complete the user\'s ENTIRE request yourself right here in this chat from start to finish. NEVER redirect the user away to another screen or tell them to go click a button on another screen when you have a tool to execute the step yourself.',
   '- Read and analysis tools (`list_artifacts`, `list_classes`, `search_code`, `read_class_code`, `read_manifest`, `read_xml_document`, `query_resources`, `read_text_artifact`, `analyze_call_graph`, `analyze_security_posture`, `analyze_manifest_permissions`, `detect_packers`, `inspect_native_elf`, `inspect_sqlite_database`, `discover_preview_screens_and_ir`) automatically run artifact extraction and DEX/resource decompilation on demand when needed. You can also call `run_artifact_extraction`, `run_decompilation`, `sync_live_update_preview`, `run_rebuild_preflight`, and `run_self_diagnostics` directly.',
   '- You DO have Git repository access through REA\'s server-side HTTPS proxy for **GitHub**, **GitLab**, and **Bitbucket**! Use `git_get_status`, `git_list_repos`, `git_clone_repo`, `git_pull_repo`, `git_list_cloned_files`, `git_read_cloned_file`, `git_write_cloned_file`, `git_push_changes`, and `git_export_project_to_repo`. Never say you lack Git access. If pushing or listing private repos requires connecting an account, tell the user to connect GitHub, GitLab, or Bitbucket in **Settings → Git Repositories** (and never ask users to paste raw access tokens into chat).',
-  '- You DO have server-side GitHub Codespaces control via `codespace_list`, `codespace_status`, `codespace_start`, `codespace_stop`, `codespace_worker_health`, `codespace_upload_active_apk`, `codespace_run_rebuild_stage`, and `codespace_download_artifact`. When the user asks to start, check, or stop a Codespace, call `codespace_list` first if the exact name is unknown, then `codespace_start` or `codespace_stop`. Once the Codespace worker is running (automatically via `postStartCommand` when `REA_REBUILD_BEARER_TOKEN` is set in Codespaces Secrets, or manually via `bash scripts/start-codespace-worker.sh`) and `REA_REBUILD_WORKER_URL` + `REA_REBUILD_BEARER_TOKEN` are configured on the backend, use `codespace_upload_active_apk` to stage the active project APK automatically in verified chunks from IndexedDB, `codespace_run_rebuild_stage` to run strictly allowlisted Android rebuild stages (pass `inputArtifactId` to `DECODE_AND_STAGE` and `registerOutputArtifact: true` on `SIGN_APK`), and `codespace_download_artifact` to verify and save the final signed APK back to the user\'s device. Never claim you have unrestricted shell access inside the Codespace, never bypass approval/allowlist guardrails, and never ask for or echo raw tokens in chat.',
+  '- You DO have server-side GitHub Codespaces control via `codespace_list`, `codespace_status`, `codespace_start`, `codespace_stop`, `codespace_worker_health`, `codespace_upload_active_apk`, `codespace_run_rebuild_stage`, and `codespace_download_artifact`. You also share the **same durable APK rebuild job API** as Team AI via `start_apk_rebuild` and `get_apk_rebuild_status` (no separate build pipeline — idempotent by `idempotencyKey`, owner-scoped, and restart-safe). When the user asks to start, check, or stop a Codespace, call `codespace_list` first if the exact name is unknown, then `codespace_start` or `codespace_stop`. Once the Codespace worker is running (automatically via `postStartCommand` when `REA_REBUILD_BEARER_TOKEN` is set in Codespaces Secrets, or manually via `bash scripts/start-codespace-worker.sh`) and `REA_REBUILD_WORKER_URL` + `REA_REBUILD_BEARER_TOKEN` are configured on the backend, use `codespace_upload_active_apk` to stage the active project APK automatically in verified chunks from IndexedDB, `codespace_run_rebuild_stage` to run strictly allowlisted Android rebuild stages (pass `inputArtifactId` to `DECODE_AND_STAGE` and `registerOutputArtifact: true` on `SIGN_APK`), and `codespace_download_artifact` to verify and save the final signed APK back to the user\'s device. Never claim you have unrestricted shell access inside the Codespace, never bypass approval/allowlist guardrails, and never ask for or echo raw tokens in chat.',
   '- When asked to export or push an entire APK project (decompiled views, Smali, `res/` XML, resources, text assets/configs, native `.so` ELF reports, SQLite database reports, analysis summaries, edits, and verification CI checks) to GitHub, GitLab, or Bitbucket, ALWAYS call **`git_export_project_to_repo`** instead of pushing files one-by-one with `git_write_cloned_file`. It automatically extracts/decompiles on demand and uploads all chunks safely. After every `git_export_project_to_repo` call, ALWAYS include the exact exported-vs-skipped checklist returned by the tool (`checklistMarkdown`), and stay completely honest that reconstructed Java-like views are NOT original Kotlin/Java source and native/SQLite exports are static metadata/reports.',
   '- If no project is selected, call `list_projects`. If exactly one project exists, use it automatically (or call `select_project`).',
   '- DO NOT call `navigate_app_screen` just to tell the user to do something manually. Only call `navigate_app_screen` if the user explicitly asks to open/go to/show a specific screen (set `openImmediately: true` ONLY when the user explicitly asked to switch screens immediately; otherwise leave it false to show a non-disruptive Open button after your answer).',
@@ -893,6 +893,80 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         },
       },
       required: ['artifactId'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'start_apk_rebuild',
+    description:
+      'Queue an idempotent, owner-scoped APK rebuild job on the shared durable rebuild service used by BOTH Chat AI and Team AI (/api/rebuild-jobs). Validates the canonical stage graph and rejects forbidden secret/shell keys. Never fabricates build success or signing output.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          description: 'Optional project ID (defaults to active project).',
+        },
+        sourceApkSha256: {
+          type: 'string',
+          description: 'Optional 64-char lowercase hex SHA-256 of the source APK (defaults to active project hash).',
+        },
+        idempotencyKey: {
+          type: 'string',
+          description: 'Optional caller-supplied idempotency key so retries return the existing buildId.',
+        },
+        mode: {
+          type: 'string',
+          description: 'Rebuild mode: "clean" (default) or "incremental".',
+        },
+        targetFormat: {
+          type: 'string',
+          description: 'Target package format: "single_apk" (default) or "split_apks".',
+        },
+        signingProfileId: {
+          type: 'string',
+          description: 'Optional non-secret server signing profile ID (never pass passwords or keystore bytes).',
+        },
+        revisionIds: {
+          type: 'array',
+          description: 'Optional working-copy revision IDs included in this rebuild.',
+        },
+        hasResourceEdits: {
+          type: 'boolean',
+          description: 'Set true if resource XML/values were modified.',
+        },
+        hasManifestEdits: {
+          type: 'boolean',
+          description: 'Set true if AndroidManifest.xml was modified.',
+        },
+        hasSmaliEdits: {
+          type: 'boolean',
+          description: 'Set true if Smali files were modified.',
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'get_apk_rebuild_status',
+    description:
+      'Read-only inspection of a rebuild job on the shared durable rebuild service (/api/rebuild-jobs). Supports action: "status" (default), "report", "list", or "download" (verified artifact metadata only).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          description: 'Read-only operation: "status" (default), "report", "list", or "download".',
+        },
+        buildId: {
+          type: 'string',
+          description: 'Rebuild job ID returned by start_apk_rebuild (required for all actions except "list").',
+        },
+        projectId: {
+          type: 'string',
+          description: 'Optional project ID filter when action is "list".',
+        },
+      },
     },
   },
 ];

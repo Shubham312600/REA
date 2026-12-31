@@ -28,24 +28,31 @@ export const REBUILD_JOB_STATES = [
   'FAILED',
   'CANCELLED',
   'EXPIRED',
+  'DEAD_LETTER',
 ] as const;
 
 export type RebuildJobState = (typeof REBUILD_JOB_STATES)[number];
 
-export const TERMINAL_JOB_STATES = new Set<RebuildJobState>(['FAILED', 'CANCELLED', 'EXPIRED']);
+export const TERMINAL_JOB_STATES = new Set<RebuildJobState>([
+  'FAILED',
+  'CANCELLED',
+  'EXPIRED',
+  'DEAD_LETTER',
+]);
 
 export const ALLOWED_JOB_TRANSITIONS: Record<RebuildJobState, ReadonlyArray<RebuildJobState>> = {
-  QUEUED: ['VALIDATING', 'CANCELLED', 'FAILED'],
-  VALIDATING: ['PREPARING', 'CANCELLED', 'FAILED'],
-  PREPARING: ['BUILDING', 'CANCELLED', 'FAILED'],
-  BUILDING: ['ALIGNING', 'CANCELLED', 'FAILED'],
-  ALIGNING: ['SIGNING', 'CANCELLED', 'FAILED'],
-  SIGNING: ['VERIFYING', 'CANCELLED', 'FAILED'],
-  VERIFYING: ['READY', 'CANCELLED', 'FAILED'],
+  QUEUED: ['VALIDATING', 'CANCELLED', 'FAILED', 'DEAD_LETTER'],
+  VALIDATING: ['PREPARING', 'QUEUED', 'CANCELLED', 'FAILED', 'DEAD_LETTER'],
+  PREPARING: ['BUILDING', 'QUEUED', 'CANCELLED', 'FAILED', 'DEAD_LETTER'],
+  BUILDING: ['ALIGNING', 'QUEUED', 'CANCELLED', 'FAILED', 'DEAD_LETTER'],
+  ALIGNING: ['SIGNING', 'QUEUED', 'CANCELLED', 'FAILED', 'DEAD_LETTER'],
+  SIGNING: ['VERIFYING', 'QUEUED', 'CANCELLED', 'FAILED', 'DEAD_LETTER'],
+  VERIFYING: ['READY', 'QUEUED', 'CANCELLED', 'FAILED', 'DEAD_LETTER'],
   READY: ['EXPIRED'],
-  FAILED: [],
+  FAILED: ['QUEUED'],
   CANCELLED: [],
   EXPIRED: [],
+  DEAD_LETTER: ['QUEUED'],
 };
 
 export interface PinnedToolchainInfo {
@@ -72,7 +79,16 @@ export interface RebuildJobSubmission {
   operations: RebuildOperation[];
   transformations: TransformationEntry[];
   signingProfileId: string;
+  maxRetries?: number;
   ttlMs?: number;
+}
+
+export interface RebuildJobCheckpoint {
+  stage: RebuildJobState;
+  outputSha256Hex: string | null;
+  attempt: number;
+  completedAtEpochMs: number;
+  detail: string;
 }
 
 export interface RebuildJobOutputInfo {
@@ -102,6 +118,14 @@ export interface RebuildJobRecord {
   errorMessage: string | null;
   output: RebuildJobOutputInfo | null;
   workerCleanedUp: boolean;
+  /** Optional durable execution metadata (leases, heartbeats, retries, checkpoints, dead-letter). */
+  workerLeaseId?: string | null;
+  leaseExpiresAtEpochMs?: number | null;
+  heartbeatAtEpochMs?: number | null;
+  retryCount?: number;
+  maxRetries?: number;
+  checkpoints?: RebuildJobCheckpoint[];
+  deadLetterReason?: string | null;
 }
 
 export type RebuildServiceResult<T> =

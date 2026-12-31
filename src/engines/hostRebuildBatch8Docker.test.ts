@@ -19,6 +19,10 @@ describe('Batch 8 — Docker Host Rebuild Worker Recipe & Runtime Smoke', () => 
     assert.match(dockerfile, /bitbucket\.org\/JesusFreke\/smali\/downloads\/baksmali-\$\{SMALI_VERSION\}\.jar/);
     assert.match(dockerfile, /bitbucket\.org\/JesusFreke\/smali\/downloads\/smali-\$\{SMALI_VERSION\}\.jar/);
     assert.doesNotMatch(dockerfile, /github\.com\/JesusFreke\/smali\/releases/);
+    assert.match(dockerfile, /ARG ANDROID_CMDLINE_TOOLS_SHA256=[a-f0-9]{64}/);
+    assert.match(dockerfile, /ARG APKTOOL_SHA256=[a-f0-9]{64}/);
+    assert.match(dockerfile, /sha256sum -c -/);
+    assert.match(dockerfile, /\/opt\/rea-toolchain-digests\.json/);
     assert.doesNotMatch(dockerfile, /storePassword|keyPassword|PRIVATE KEY/i);
   });
 
@@ -30,7 +34,11 @@ describe('Batch 8 — Docker Host Rebuild Worker Recipe & Runtime Smoke', () => 
     assert.match(compose, /cap_drop:\s*\n\s*-\s*ALL/);
     assert.match(compose, /REA_REBUILD_BEARER_TOKEN:\s*"\$\{REA_REBUILD_BEARER_TOKEN:\?/);
     assert.match(compose, /REA_REBUILD_WORKSPACE_ROOT:\s*"\/home\/rea\/workspace"/);
-    assert.doesNotMatch(compose, /mem_limit:/);
+    assert.match(compose, /REA_REBUILD_DURABLE_QUEUE:\s*"true"/);
+    assert.match(compose, /REA_REBUILD_MAX_WORKSPACE_BYTES:/);
+    assert.match(compose, /REA_REBUILD_MAX_JOB_DISK_BYTES:/);
+    assert.match(compose, /mem_limit:\s*"\$\{REA_REBUILD_MEM_LIMIT:-3072m\}"/);
+    assert.match(compose, /memswap_limit:\s*"\$\{REA_REBUILD_MEMSWAP_LIMIT:-3072m\}"/);
     assert.match(compose, /pids_limit:/);
   });
 

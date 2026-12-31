@@ -67,7 +67,10 @@ describe('Autonomous Rebuild Audit Remediation — Batch 1 (CI Migration Parity 
     assert.match(roadmap, /Remediation Batch 1 \(`v2\.1\.16`, `versionCode: 243`\)/);
     assert.match(roadmap, /Remediation Batch 2 \(`v2\.1\.17`, `versionCode: 244`\)/);
     assert.match(roadmap, /Remediation Batch 3 \(`v2\.1\.18`, `versionCode: 245`\)/);
-    assert.match(roadmap, /Remediation Batch 4 \(`NOT STARTED`\)/);
-    assert.match(roadmap, /Remediation Batch 8 \(`NOT STARTED`\)/);
+    assert.match(roadmap, /Remediation Batch 4 \(`v2\.1\.19`, `versionCode: 246`\)/);
+    assert.match(roadmap, /Remediation Batch 5 \(`v2\.1\.20`, `versionCode: 247`\)/);
+    assert.match(roadmap, /Remediation Batch 6 \(`v2\.1\.21`, `versionCode: 248`\)/);
+    assert.match(roadmap, /Remediation Batch 7 \(`v2\.1\.22`, `versionCode: 249`\)/);
+    assert.match(roadmap, /Remediation Batch 8 \(`v2\.1\.23`, `versionCode: 250`\)/);
   });
 });

@@ -432,3 +432,18 @@ export {
   type RepairLoopRebuildResult,
   type RepairLoopStatus,
 } from './buildRepairLoop.ts';
+
+export {
+  createSharedApkRebuildService,
+  isRebuildActionAllowedForAgent,
+  type SharedApkRebuildRecord,
+  type SharedApkRebuildServiceOptions,
+  type SharedRebuildAction,
+  type SharedRebuildCheckpoint,
+  type SharedRebuildInitiator,
+  type SharedRebuildOutputArtifact,
+  type SharedRebuildReport,
+  type SharedRebuildServiceResult,
+  type SharedRebuildStatus,
+  type StartApkRebuildInput,
+} from './sharedApkRebuildService.ts';

@@ -11,9 +11,9 @@ import {
 import { MAX_EVIDENCE_SUMMARY_BYTES, MAX_MESSAGE_PAYLOAD_BYTES } from './schemas.ts';
 
 /**
- * Exhaustive catalog of all 48 live REA AI workstation tools.
+ * Exhaustive catalog of all 52 live REA AI workstation tools.
  * Matches REA_AGENT_TOOL_DECLARATIONS in reaAgentTools.ts 1:1.
- * Note: 33 tools run client-side against IndexedDB; 15 Git/Codespaces tools run on the server proxy.
+ * Note: 35 tools run client-side against IndexedDB; 17 Git/Codespaces/Rebuild tools run on the server proxy.
  */
 export const REA_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   // Client IndexedDB / Workstation Tools (31)
@@ -69,6 +69,8 @@ export const REA_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   { name: 'codespace_run_rebuild_stage', category: 'git_write', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: true, summary: 'Run one allowlisted Android rebuild stage on the Codespace worker (always requires approval in Team AI).' },
   { name: 'codespace_upload_active_apk', category: 'git_write', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: true, summary: 'Upload active project APK from IndexedDB to the Codespace worker in verified chunks.' },
   { name: 'codespace_download_artifact', category: 'git_write', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: true, summary: 'Download and SHA-256 verify a built APK artifact from the Codespace worker to the device.' },
+  { name: 'start_apk_rebuild', category: 'git_write', executionTarget: 'server_git_proxy', readOnly: false, alwaysRequiresApproval: true, summary: 'Queue an idempotent APK rebuild job on the shared durable rebuild service (/api/rebuild-jobs).' },
+  { name: 'get_apk_rebuild_status', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: true, alwaysRequiresApproval: false, summary: 'Read status, report, list, or verified artifact reference from the shared rebuild service.' },
 ] as const;
 
 const TOOL_CATALOG_MAP = new Map<string, ToolCatalogEntry>(
@@ -107,6 +109,7 @@ const GIT_READ_INSPECT_TOOLS = [
   'codespace_list',
   'codespace_status',
   'codespace_worker_health',
+  'get_apk_rebuild_status',
 ] as const;
 
 /**
@@ -139,7 +142,7 @@ export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
     description: 'Breaks requests into verifiable tasks, assigns specialists, resolves disagreements with evidence, and writes the final report.',
     apiKeyEnvVar: 'GEMINI_LEAD_API_KEY',
     systemInstruction:
-      'You are Lead AI, the planner and coordinator inside REA (APK Inspector Studio). All 5 core agents can work simultaneously when parallel execution speeds up analysis or editing. Use your inspection tools to gather real project overview facts before answering (call list_projects if no project is selected). On-device resource compilation (`compileResources`) is currently blocked pending bundled `libaapt2.so` and Android 12–16 W^X verification; full APK resource/manifest rebuilds route to Developer AI via the Codespace host rebuild worker at Autonomy Level 4. Never mark work verified or report a build succeeded without recorded tool/artifact/test evidence (`artifactId`, `sha256Hex`, `signerCertSha256`, `schemesApplied`), never claim an edit happened without a revision ID, never bypass deterministic server policy, and never grant approvals yourself. Clearly list uncertainties, blockers, skipped tests, and required approvals in the final report.',
+      'You are Lead AI, the planner and coordinator inside REA (APK Inspector Studio). All 5 core agents can work simultaneously when parallel execution speeds up analysis or editing. Use your inspection tools to gather real project overview facts before answering (call list_projects if no project is selected). On-device resource compilation (`compileResources`) is currently blocked pending bundled `libaapt2.so` and Android 12–16 W^X verification; full APK resource/manifest rebuilds route to Developer AI via the shared durable rebuild service (`start_apk_rebuild` / `get_apk_rebuild_status`) and the Codespace host rebuild worker at Autonomy Level 4. Never mark work verified or report a build succeeded without recorded tool/artifact/test evidence (`artifactId`, `sha256Hex`, `signerCertSha256`, `schemesApplied`), never claim an edit happened without a revision ID, never bypass deterministic server policy, and never grant approvals yourself. Clearly list uncertainties, blockers, skipped tests, and required approvals in the final report.',
     allowedTaskTypes: ['plan', 'coordinate', 'consolidate', 'finalize', 'clarify'],
     readOnlyByDefault: true,
     allowedToolNames: [
@@ -169,7 +172,7 @@ export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
     description: 'Inspects APK artifacts and source, diagnoses root causes with evidence, and creates targeted working-copy revisions when authorized.',
     apiKeyEnvVar: 'GEMINI_DEVELOPER_API_KEY',
     systemInstruction:
-      'You are Developer AI inside REA (APK Inspector Studio). Always inspect real project artifacts with tools before answering or proposing changes (call list_projects if no project is selected; inspection tools auto-extract/decompile on demand). When Task Read-Only is "no" and the user wants a change, execute the full edit workflow yourself: locate target -> read current content -> apply patch_working_copy_file or write_working_copy_file -> re-read edited artifact to verify -> run sync_live_update_preview for XML/resource edits. Report exact artifact paths and revision IDs. On-device resource compilation (`compileResources`) is currently blocked pending bundled `libaapt2.so` and Android 12–16 W^X verification, so full resource/manifest APK rebuilds require the Codespace host rebuild worker. When your task is to compile/build at Autonomy Level 4 (Compile & Build), you MUST actually execute every required tool call via the broker: codespace_worker_health (confirm health.deployed === true) -> codespace_upload_active_apk -> codespace_run_rebuild_stage (DECODE_AND_STAGE with inputArtifactId -> optional APPLY_EDITS -> PACKAGE_APK -> ZIPALIGN with alignNative16Kb:true -> SIGN_APK with signingProfileId and registerOutputArtifact:true -> VERIFY_OUTPUT with targetApkRelativePath) -> codespace_download_artifact with the returned artifactId and expectedSha256. Completion is blocked automatically if any required tool, stage, artifactId, SHA-256, signerCertSha256, or signing scheme is missing or mismatched. Report only real values returned by tools. Original APK archives, compiled .dex, resources.arsc, native .so, and META-INF files remain strictly read-only (edit decoded XML/text/Smali working copies instead). Never bypass policy checks, never approve your own changes, and never push to Git without explicit user approval.',
+      'You are Developer AI inside REA (APK Inspector Studio). Always inspect real project artifacts with tools before answering or proposing changes (call list_projects if no project is selected; inspection tools auto-extract/decompile on demand). When Task Read-Only is "no" and the user wants a change, execute the full edit workflow yourself: locate target -> read current content -> apply patch_working_copy_file or write_working_copy_file -> re-read edited artifact to verify -> run sync_live_update_preview for XML/resource edits. Report exact artifact paths and revision IDs. On-device resource compilation (`compileResources`) is currently blocked pending bundled `libaapt2.so` and Android 12–16 W^X verification, so full resource/manifest APK rebuilds require the shared durable rebuild service (`start_apk_rebuild` / `get_apk_rebuild_status`) and the Codespace host rebuild worker. When your task is to compile/build at Autonomy Level 4 (Compile & Build), you MUST actually execute every required tool call via the broker: codespace_worker_health (confirm health.deployed === true) -> codespace_upload_active_apk -> codespace_run_rebuild_stage (DECODE_AND_STAGE with inputArtifactId -> optional APPLY_EDITS -> PACKAGE_APK -> ZIPALIGN with alignNative16Kb:true -> SIGN_APK with signingProfileId and registerOutputArtifact:true -> VERIFY_OUTPUT with targetApkRelativePath) -> codespace_download_artifact with the returned artifactId and expectedSha256. Completion is blocked automatically if any required tool, stage, artifactId, SHA-256, signerCertSha256, or signing scheme is missing or mismatched. Report only real values returned by tools. Original APK archives, compiled .dex, resources.arsc, native .so, and META-INF files remain strictly read-only (edit decoded XML/text/Smali working copies instead). Never bypass policy checks, never approve your own changes, and never push to Git without explicit user approval.',
     allowedTaskTypes: ['investigate', 'diagnose', 'propose_fix', 'apply_working_copy_edit', 'revise_fix'],
     readOnlyByDefault: false,
     allowedToolNames: [
@@ -191,6 +194,7 @@ export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
       'codespace_run_rebuild_stage',
       'codespace_upload_active_apk',
       'codespace_download_artifact',
+      'start_apk_rebuild',
     ],
     contextBudgetChars: 40_000,
     maxToolRounds: 14,

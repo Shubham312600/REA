@@ -18,6 +18,7 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -27,6 +28,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { resolveSafeContainedPath, sha256HexBuffer, sha256HexFile } from './artifactStore';
 import type { RebuildServiceResult } from './contracts';
+import { materializeOverlayBundleAtomic } from './overlayMaterializer';
 import { probeHostAndroidToolchain, type HostToolchainProbe } from './toolchainRunner';
 
 const execFileAsync = promisify(execFile);
@@ -440,6 +442,59 @@ export function createHostStageExecutor(
           message: 'Contained stagingDirRelativePath is required.',
         };
       }
+      const rawOverlayRel =
+        typeof params.payload.overlayArtifactRelativePath === 'string'
+          ? params.payload.overlayArtifactRelativePath.trim()
+          : '';
+      if (rawOverlayRel) {
+        const callerOwner = typeof params.payload.ownerId === 'string' ? params.payload.ownerId.trim() : '';
+        if (callerOwner && rawOverlayRel.startsWith('artifacts/') && !rawOverlayRel.startsWith(`artifacts/${callerOwner}/`)) {
+          return {
+            ok: false,
+            code: 'FORBIDDEN',
+            status: 403,
+            message: 'Overlay bundle artifact belongs to another tenant.',
+          };
+        }
+        const bundlePath = resolveSafeContainedPath(options.workspaceRoot, rawOverlayRel);
+        if (!bundlePath) {
+          return {
+            ok: false,
+            code: 'INVALID_OVERLAY_PATH',
+            status: 400,
+            message: 'overlayArtifactRelativePath escapes worker workspace.',
+          };
+        }
+        const expectedDigest =
+          typeof params.payload.overlayManifestSha256 === 'string'
+            ? params.payload.overlayManifestSha256.trim().toLowerCase()
+            : null;
+        const matRes = await materializeOverlayBundleAtomic({
+          bundlePath,
+          stagingDir,
+          projectId: params.projectId,
+          sourceApkSha256: params.sourceApkSha256,
+          expectedManifestDigestSha256: expectedDigest,
+        });
+        if (!matRes.ok) return matRes;
+        return {
+          ok: true,
+          data: {
+            detail: `Materialized ${matRes.data.appliedCount} edit(s), deleted ${matRes.data.deletedCount} file(s), and preserved ${matRes.data.preservedUnknownCount} unknown binary entry/entries atomically from chunked overlay bundle.`,
+            output: {
+              appliedCount: matRes.data.appliedCount,
+              deletedCount: matRes.data.deletedCount,
+              preservedUnknownCount: matRes.data.preservedUnknownCount,
+              appliedPaths: matRes.data.appliedPaths,
+              deletedPaths: matRes.data.deletedPaths,
+              preservedUnknownPaths: matRes.data.preservedUnknownPaths,
+              totalBytesWritten: matRes.data.totalBytesWritten,
+              manifestDigestSha256: matRes.data.manifestDigestSha256,
+              snapshotId: matRes.data.snapshotId,
+            },
+          },
+        };
+      }
       return await executeApplyEdits(stagingDir, params.payload.edits);
     }
 
@@ -509,7 +564,65 @@ export function createHostStageExecutor(
           };
         }
 
-        case 'REBUILD_RESOURCES':
+        case 'REBUILD_RESOURCES': {
+          const aapt2 = toolByName.get('aapt2');
+          const stagingDir = resolveInput('stagingDirRelativePath');
+          const hasExplicitResourcesOut = typeof params.payload.outputResourcesRelativePath === 'string' && params.payload.outputResourcesRelativePath.trim().length > 0;
+          const outResources = hasExplicitResourcesOut
+            ? resolveInput('outputResourcesRelativePath')
+            : resolveInput('outputApkRelativePath');
+          if (!aapt2?.available) {
+            return { ok: false, code: 'TOOLCHAIN_MISSING_AAPT2', status: 503, message: 'aapt2 binary unavailable on host.' };
+          }
+          if (!stagingDir || !outResources) {
+            return {
+              ok: false,
+              code: 'INVALID_STAGE_PATH',
+              status: 400,
+              message: 'Contained stagingDirRelativePath and outputResourcesRelativePath are required.',
+            };
+          }
+          const resDir = resolveSafeContainedPath(
+            stagingDir,
+            typeof params.payload.resSubdirRelativePath === 'string' && params.payload.resSubdirRelativePath.trim()
+              ? params.payload.resSubdirRelativePath.trim()
+              : 'res',
+          );
+          if (!resDir) {
+            return { ok: false, code: 'INVALID_STAGE_PATH', status: 400, message: 'resSubdirRelativePath escapes staging directory.' };
+          }
+          if (usingDefaultExec && !existsSync(resDir)) {
+            return {
+              ok: false,
+              code: 'RESOURCES_DIR_MISSING',
+              status: 400,
+              message: 'Staging res/ directory does not exist. Run DECODE_AND_STAGE first.',
+            };
+          }
+          if (usingDefaultExec) {
+            mkdirSync(path.dirname(outResources), { recursive: true });
+          }
+          const res = await runExec(
+            aapt2.binary,
+            ['compile', '--dir', resDir, '-o', outResources],
+            { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
+          );
+          const digest = await readOutputFileDigestIfExists(outResources);
+          return {
+            ok: true,
+            data: {
+              detail: redactOutput(res.stdout || res.stderr || 'aapt2 compile resources completed.'),
+              output: {
+                stageRole: 'COMPILED_RESOURCES',
+                outputKind: 'compiled_resources_archive',
+                distinctFromStage: 'PACKAGE_APK',
+                legacyPathFallback: !hasExplicitResourcesOut,
+                ...(digest ? { sha256Hex: digest.sha256Hex, byteSize: digest.byteSize } : {}),
+              },
+            },
+          };
+        }
+
         case 'PACKAGE_APK': {
           const apktool = toolByName.get('apktool');
           const stagingDir = resolveInput('stagingDirRelativePath');
@@ -528,8 +641,28 @@ export function createHostStageExecutor(
               message: 'Staging directory does not exist in worker workspace. Run DECODE_AND_STAGE first.',
             };
           }
+          const compiledResourcesPath =
+            typeof params.payload.compiledResourcesRelativePath === 'string' &&
+            params.payload.compiledResourcesRelativePath.trim()
+              ? resolveInput('compiledResourcesRelativePath')
+              : null;
+          if (
+            typeof params.payload.compiledResourcesRelativePath === 'string' &&
+            params.payload.compiledResourcesRelativePath.trim() &&
+            !compiledResourcesPath
+          ) {
+            return {
+              ok: false,
+              code: 'INVALID_STAGE_PATH',
+              status: 400,
+              message: 'compiledResourcesRelativePath escapes worker workspace.',
+            };
+          }
           const frameDir = path.join(cwd, '.apktool-framework');
-          if (usingDefaultExec) mkdirSync(frameDir, { recursive: true });
+          if (usingDefaultExec) {
+            mkdirSync(frameDir, { recursive: true });
+            mkdirSync(path.dirname(outApk), { recursive: true });
+          }
           const aapt2 = toolByName.get('aapt2');
           const apktoolBuildArgs = ['b', '-q', '--frame-path', frameDir];
           if (aapt2?.available) {
@@ -541,14 +674,35 @@ export function createHostStageExecutor(
             apktoolBuildArgs,
             { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
           );
+          if (usingDefaultExec && existsSync(outApk)) {
+            const fd = openSync(outApk, 'r');
+            const magic = Buffer.alloc(4);
+            try {
+              readSync(fd, magic, 0, 4, 0);
+            } finally {
+              closeSync(fd);
+            }
+            if (magic[0] !== 0x50 || magic[1] !== 0x4b || magic[2] !== 0x03 || magic[3] !== 0x04) {
+              return {
+                ok: false,
+                code: 'INVALID_PACKAGED_APK',
+                status: 500,
+                message: 'PACKAGE_APK output does not start with a valid ZIP/APK header.',
+              };
+            }
+          }
           const digest = await readOutputFileDigestIfExists(outApk);
           return {
             ok: true,
             data: {
-              detail: redactOutput(res.stdout || res.stderr || `${params.stage} completed.`),
-              output: digest
-                ? { sha256Hex: digest.sha256Hex, byteSize: digest.byteSize }
-                : undefined,
+              detail: redactOutput(res.stdout || res.stderr || 'PACKAGE_APK completed.'),
+              output: {
+                stageRole: 'UNSIGNED_APK_PACKAGE',
+                outputKind: 'unsigned_apk',
+                distinctFromStage: 'REBUILD_RESOURCES',
+                consumedCompiledResources: Boolean(compiledResourcesPath),
+                ...(digest ? { sha256Hex: digest.sha256Hex, byteSize: digest.byteSize } : {}),
+              },
             },
           };
         }

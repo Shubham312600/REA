@@ -41,26 +41,29 @@ describe('Batch 6 — Docs Sync (apkBuild/) & Final In-Repo Release Gate', () =>
     assert.doesNotMatch(audit, /On-Device APK Compiler .*Not implemented/i);
   });
 
-  it('maintains strict version parity on v2.1.18 / versionCode 245 across code, locks, and docs', () => {
+  it('maintains strict version parity on v2.1.23 / versionCode 250 across code, locks, and docs', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
-    const lock = JSON.parse(readFileSync('package-lock.json', 'utf8')) as {
-      version: string;
-      packages?: { ''?: { version?: string } };
-    };
+    assert.equal(existsSync('bun.lock'), true);
+    if (existsSync('package-lock.json')) {
+      const lock = JSON.parse(readFileSync('package-lock.json', 'utf8')) as {
+        version: string;
+        packages?: { ''?: { version?: string } };
+      };
+      assert.equal(lock.version, '2.1.23');
+      assert.equal(lock.packages?.['']?.version, '2.1.23');
+    }
     const releaseNotes = readFileSync('RELEASE_NOTES.md', 'utf8');
     const matrix = readFileSync('docs/device-tests/LOCAL_EXECUTION_ANDROID_12_16_MATRIX.md', 'utf8');
     const checklist = readFileSync('docs/RELEASE_CHECKLIST.md', 'utf8');
 
-    assert.equal(pkg.version, '2.1.18');
-    assert.equal(lock.version, '2.1.18');
-    assert.equal(lock.packages?.['']?.version, '2.1.18');
-    assert.equal(APP_BUILD_INFO.versionName, '2.1.18');
-    assert.equal(APP_BUILD_INFO.versionCode, 245);
-    assert.equal(TESTING_LAB_VERSION, '2.1.18');
-    assert.match(releaseNotes, /^# REA v2\.1\.18/);
+    assert.equal(pkg.version, '2.1.23');
+    assert.equal(APP_BUILD_INFO.versionName, '2.1.23');
+    assert.equal(APP_BUILD_INFO.versionCode, 250);
+    assert.equal(TESTING_LAB_VERSION, '2.1.23');
+    assert.match(releaseNotes, /^# REA v2\.1\.23/);
     assert.match(releaseNotes, /NO-GO/);
-    assert.match(matrix, /`2\.1\.18`\s*\/\s*`245`/);
-    assert.match(checklist, /2\.1\.18/);
-    assert.match(checklist, /245/);
+    assert.match(matrix, /`2\.1\.23`\s*\/\s*`250`/);
+    assert.match(checklist, /2\.1\.23/);
+    assert.match(checklist, /250/);
   });
 });

@@ -192,3 +192,67 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+  docker-rebuild-worker:
+    name: Docker Host Rebuild Worker Smoke Test
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build isolated host rebuild worker image
+        run: docker build -f server/rebuild/Dockerfile -t rea-host-rebuild-worker:ci .
+
+      - name: Launch container and verify /health + fail-closed auth
+        shell: bash
+        run: |
+          set -euo pipefail
+          BEARER="$(openssl rand -hex 32)"
+          TENANT_SECRET="$(openssl rand -hex 32)"
+          docker run -d --name rea-worker-ci \
+            -p 127.0.0.1:4100:4100 \
+            -e REA_REBUILD_BEARER_TOKEN="$BEARER" \
+            -e REA_REBUILD_TENANT_SECRET="$TENANT_SECRET" \
+            -e REA_REBUILD_REQUIRE_TENANT_ASSERTION=true \
+            -e REA_REBUILD_DURABLE_QUEUE=true \
+            --read-only \
+            --tmpfs /tmp:size=256m,mode=1777,noexec,nosuid,nodev \
+            --security-opt no-new-privileges:true \
+            --cap-drop ALL \
+            --memory 3072m \
+            rea-host-rebuild-worker:ci
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4100/health >/tmp/rea-health.json 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          test -s /tmp/rea-health.json
+          node -e "
+            const fs = require('node:fs');
+            const h = JSON.parse(fs.readFileSync('/tmp/rea-health.json', 'utf8'));
+            const assert = require('node:assert/strict');
+            assert.equal(h.ok, true);
+            assert.equal(h.deployed, true);
+            assert.equal(h.durableQueueEnabled, true);
+            assert.equal(h.chunkedOverlayTransferEnabled, true);
+            assert.equal(h.tenantAssertionsRequired, true);
+            assert.ok(h.toolDigests && Object.keys(h.toolDigests).length >= 4, 'expected toolDigests for cmdtools/apktool/baksmali/smali');
+            for (const key of ['cmdtools', 'apktool']) {
+              assert.equal(h.toolDigests[key]?.verifiedByPinnedChecksum, true, key + ' must be verified by pinned checksum');
+            }
+          "
+
+          STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:4100/v1/rebuild/stage -H 'Content-Type: application/json' -d '{}')"
+          test "$STATUS" = "401"
+
+      - name: Cleanup worker container
+        if: always()
+        run: |
+          docker logs rea-worker-ci || true
+          docker rm -f rea-worker-ci || true
+          rm -f /tmp/rea-health.json

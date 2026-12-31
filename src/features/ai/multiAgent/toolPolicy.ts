@@ -64,11 +64,13 @@ const LEVEL_2_BLOCKED_TOOLS = new Set<string>([
   'codespace_run_rebuild_stage',
   'codespace_upload_active_apk',
   'codespace_download_artifact',
+  'start_apk_rebuild',
 ]);
 const LEVEL_4_AUTO_COMPILE_TOOLS = new Set<string>([
   'codespace_run_rebuild_stage',
   'codespace_upload_active_apk',
   'codespace_download_artifact',
+  'start_apk_rebuild',
 ]);
 const CROSS_PROJECT_ALLOWED_TOOLS = new Set<string>([
   'list_projects',

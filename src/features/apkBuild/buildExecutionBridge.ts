@@ -39,6 +39,15 @@ import {
   createReproducibleBuildManifest,
   type ReproducibleBuildManifest,
 } from './buildManifestStore';
+import { buildOverlayBundleFromRevisions } from './buildInputManifest';
+import { validateCanonicalStageGraph } from './canonicalStageGraph';
+import {
+  createSplitBundleManifest,
+  validateSplitApkSetConsistency,
+  type ApkBundleFormat,
+  type SplitApkVerificationRecord,
+  type SplitConsistencyReport,
+} from './splitApkBundle';
 import type { BuildPersistenceStore } from './buildPersistenceStore';
 import {
   createBuildStageCheckpoint,
@@ -112,12 +121,20 @@ export interface ExecuteBuildPlanInput {
   targetApiLevel: number;
   alignNative16Kb: boolean;
   revisionIds: string[];
-  /** Actual working-copy revisions forwarded to the host rebuild worker (never hardcoded empty). */
+  /** Actual working-copy revisions forwarded via chunked binary overlay upload to host worker. */
   revisions?: WorkingCopyRevision[];
+  /** Optional relative paths explicitly deleted in the working copy overlay. */
+  deletedPaths?: string[];
+  /** Optional unknown/opaque binary source APK entry paths preserved verbatim for reconciliation. */
+  preservedUnknownPaths?: string[];
   /** Raw source APK bytes uploaded to the host rebuild worker before dispatching stages. */
   sourceApkBytes?: Uint8Array;
   /** Optional pre-uploaded host artifact ID when the caller already uploaded sourceApkBytes. */
   hostSourceArtifactId?: string;
+  /** Optional split APK verification records required to pass consistency gating when targetFormat is 'split_apks'. */
+  splitApkRecords?: SplitApkVerificationRecord[];
+  /** Optional bundle container format associated with splitApkRecords. */
+  splitBundleFormat?: Exclude<ApkBundleFormat, 'unknown'>;
   signingProfile: SigningProfileSummary | null;
   signingCustodyChanged?: boolean;
   sourcePackageName?: string | null;
@@ -164,6 +181,7 @@ export interface BuildExecutionResult {
   executedStages: RebuildStage[];
   manifest: ReproducibleBuildManifest | null;
   verification: IndependentApkVerificationReport | null;
+  splitConsistency?: SplitConsistencyReport | null;
   persisted: boolean;
 }
 
@@ -765,6 +783,69 @@ export function createBuildExecutionBridge(options: {
       }
 
       const forwardedRevisions = input.revisions ?? [];
+      let hostOverlayArtifactId: string | null = null;
+      let hostOverlayManifestSha256: string | null = null;
+      let stageEnvelopeRevisions: WorkingCopyRevision[] = forwardedRevisions;
+
+      if (
+        hostWorkerActive &&
+        (forwardedRevisions.length > 0 ||
+          (input.deletedPaths && input.deletedPaths.length > 0) ||
+          (input.preservedUnknownPaths && input.preservedUnknownPaths.length > 0))
+      ) {
+        const packedOverlay = await buildOverlayBundleFromRevisions({
+          projectId: input.projectId,
+          snapshotId: input.snapshot.snapshotId,
+          sourceApkSha256: input.snapshot.sourceApkSha256,
+          revisions: forwardedRevisions,
+          deletedPaths: input.deletedPaths,
+          preservedUnknownPaths: input.preservedUnknownPaths,
+          createdAtIso: createdAt,
+        });
+        if (!packedOverlay.ok) {
+          job.status = 'failed';
+          job.currentStage = 'RECONSTRUCT_STAGING';
+          job.failureSummary = `Overlay bundle packing failed (${packedOverlay.code}): ${packedOverlay.message}`;
+          job.updatedAtIso = nowIso();
+          await persistence.saveJob(job);
+          return {
+            job,
+            schedule,
+            recovery,
+            reusedStages: [],
+            executedStages: [],
+            manifest: null,
+            verification: null,
+            persisted: true,
+          };
+        }
+        const overlayUploadRes = await this.uploadArtifactToHost({
+          projectId: input.projectId,
+          fileName: 'overlay.zip',
+          bytes: packedOverlay.bundle.bytes,
+        });
+        if (!overlayUploadRes.ok) {
+          job.status = 'failed';
+          job.currentStage = 'RECONSTRUCT_STAGING';
+          job.failureSummary = `Host overlay bundle upload failed (${overlayUploadRes.code}): ${overlayUploadRes.message}`;
+          job.updatedAtIso = nowIso();
+          await persistence.saveJob(job);
+          return {
+            job,
+            schedule,
+            recovery,
+            reusedStages: [],
+            executedStages: [],
+            manifest: null,
+            verification: null,
+            persisted: true,
+          };
+        }
+        hostOverlayArtifactId = overlayUploadRes.artifact.artifactId;
+        hostOverlayManifestSha256 = packedOverlay.bundle.manifest.manifestDigestSha256;
+        // Strip raw content bodies from JSON metadata envelopes once uploaded as a binary chunked overlay.
+        stageEnvelopeRevisions = forwardedRevisions.map((r) => ({ ...r, content: '' }));
+      }
 
       for (const stage of REBUILD_PIPELINE_STAGES) {
         const rec = job.stages.find((s) => s.clientStage === stage)!;
@@ -856,9 +937,15 @@ export function createBuildExecutionBridge(options: {
                   sourceApkSha256: input.snapshot.sourceApkSha256,
                   sourcePackageName: input.sourcePackageName ?? null,
                   sourceSigningCertSha256: input.signingProfile?.certSha256 ?? null,
-                  revisions: forwardedRevisions,
+                  revisions: stageEnvelopeRevisions,
                   signingProfile: input.signingProfile,
                   inputArtifactId: activeHostArtifactId ?? undefined,
+                  ...(hostStage === 'APPLY_EDITS' && hostOverlayArtifactId
+                    ? {
+                        overlayArtifactId: hostOverlayArtifactId,
+                        overlayManifestSha256: hostOverlayManifestSha256 ?? undefined,
+                      }
+                    : {}),
                   registerOutputArtifact: shouldRegisterOutput,
                 },
                 {
@@ -1140,38 +1227,83 @@ export function createBuildExecutionBridge(options: {
           }
         }
 
-        job.artifacts = artifacts;
-        if (job.status === 'running') {
-          job.status = 'succeeded';
-          manifest = await createReproducibleBuildManifest({
-            buildId: input.jobId,
+      }
+
+      let splitConsistency: SplitConsistencyReport | null = null;
+      if (job.status === 'running' && input.targetFormat === 'split_apks') {
+        const graphCheck = validateCanonicalStageGraph();
+        if (!graphCheck.ok) {
+          job.status = 'failed';
+          job.failureSummary = `Canonical stage graph validation failed: ${graphCheck.errors.join('; ')}`;
+        } else if (input.splitApkRecords && input.splitApkRecords.length > 0) {
+          splitConsistency = validateSplitApkSetConsistency(input.splitApkRecords, {
+            require16KbAlignment: input.alignNative16Kb,
+          });
+          const splitManifest = await createSplitBundleManifest({
             projectId: input.projectId,
-            snapshotId: input.snapshot.snapshotId,
-            sourceApkSha256: input.snapshot.sourceApkSha256,
-            revisionIds: input.revisionIds,
-            mode: input.mode,
-            targetFormat: input.targetFormat,
-            targetApiLevel: input.targetApiLevel,
-            alignNative16Kb: input.alignNative16Kb,
-            toolchainVersions: [
-              { toolId: toolchainId, version: toolchainVersion, executionTarget: target },
-            ],
-            signingProfileRef: input.signingProfile
-              ? {
-                  profileId: input.signingProfile.profileId,
-                  label: input.signingProfile.label,
-                  kind: input.signingProfile.kind,
-                  certificateSha256: input.signingProfile.certSha256,
-                }
-              : null,
-            outputApkSha256: job.outputMetadata?.outputApkSha256 ?? null,
-            outputByteSize: job.outputMetadata?.byteSize ?? 0,
-            outputArtifacts: artifacts,
+            buildId: input.jobId,
+            format: input.splitBundleFormat ?? 'apks',
+            splits: input.splitApkRecords,
+            consistency: splitConsistency,
             createdAtIso: nowIso(),
           });
-          await manifestStore.save(manifest);
-          await persistence.saveManifestStore(input.projectId, manifestStore);
+          job.splitSetSummary = {
+            format: input.splitBundleFormat ?? 'apks',
+            splitCount: input.splitApkRecords.length,
+            installableSplitSet: splitConsistency.installableSplitSet,
+            packageName: splitConsistency.packageName,
+            versionCode: splitConsistency.versionCode,
+            signerCertSha256: splitConsistency.signerCertSha256,
+            detectedAbis: splitConsistency.detectedAbis,
+            bundleDigestSha256: splitManifest.bundleDigestSha256,
+            summary: splitConsistency.summary,
+          };
+          if (!splitConsistency.ok) {
+            job.status = 'failed';
+            job.failureSummary = `SPLIT_SET_INCONSISTENT: ${splitConsistency.summary}`;
+            const verifyRec = job.stages.find((s) => s.clientStage === 'VERIFY_OUTPUT');
+            if (verifyRec) {
+              verifyRec.status = 'failed';
+              verifyRec.outputVerified = false;
+              verifyRec.verificationPassed = false;
+              verifyRec.errorCode = 'SPLIT_SET_INCONSISTENT';
+              verifyRec.errorMessage = splitConsistency.summary;
+            }
+          }
         }
+      }
+
+      if (job.status === 'running') {
+        job.artifacts = artifacts;
+        job.status = 'succeeded';
+        manifest = await createReproducibleBuildManifest({
+          buildId: input.jobId,
+          projectId: input.projectId,
+          snapshotId: input.snapshot.snapshotId,
+          sourceApkSha256: input.snapshot.sourceApkSha256,
+          revisionIds: input.revisionIds,
+          mode: input.mode,
+          targetFormat: input.targetFormat,
+          targetApiLevel: input.targetApiLevel,
+          alignNative16Kb: input.alignNative16Kb,
+          toolchainVersions: [
+            { toolId: toolchainId, version: toolchainVersion, executionTarget: target },
+          ],
+          signingProfileRef: input.signingProfile
+            ? {
+                profileId: input.signingProfile.profileId,
+                label: input.signingProfile.label,
+                kind: input.signingProfile.kind,
+                certificateSha256: input.signingProfile.certSha256,
+              }
+            : null,
+          outputApkSha256: job.outputMetadata?.outputApkSha256 ?? null,
+          outputByteSize: job.outputMetadata?.byteSize ?? 0,
+          outputArtifacts: artifacts,
+          createdAtIso: nowIso(),
+        });
+        await manifestStore.save(manifest);
+        await persistence.saveManifestStore(input.projectId, manifestStore);
       }
 
       job.updatedAtIso = nowIso();
@@ -1186,6 +1318,7 @@ export function createBuildExecutionBridge(options: {
         executedStages,
         manifest,
         verification,
+        splitConsistency,
         persisted: true,
       };
     },

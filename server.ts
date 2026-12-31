@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
@@ -109,6 +110,7 @@ import {
   MultiAgentOrchestrator,
   buildMultiAgentHealthPayload,
   createMultiAgentRouter,
+  createSharedApkRebuildService,
   type ResolvedCallerIdentity,
 } from './server/multiAgent/index.ts';
 import { isSqlConfigured } from './src/db/index.ts';
@@ -1837,6 +1839,194 @@ async function startServer() {
     } catch (err) {
       handleCodespacesError(res, err);
     }
+  });
+
+  // ── Shared Durable APK Rebuild Service (Chat AI + Team AI + UI, Batch 7 / P0-01) ──
+  const sharedRebuildStatePath =
+    process.env['REA_SHARED_REBUILD_STATE_PATH']?.trim() ||
+    join(tmpdir(), 'rea-shared-rebuild-jobs.json');
+  const sharedApkRebuildService = createSharedApkRebuildService({
+    stateFilePath: sharedRebuildStatePath,
+  });
+  const SAFE_REBUILD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+  function requireSharedRebuildCaller(
+    req: express.Request,
+    res: express.Response,
+  ): { tenantOwnerId: string } | null {
+    const caller = resolveMultiAgentCaller(req);
+    if (!caller) {
+      res.status(401).json({
+        ok: false,
+        code: 'AUTH_REQUIRED',
+        message: 'Sign in or initialize a workspace session before accessing rebuild jobs.',
+      });
+      return null;
+    }
+    try {
+      return { tenantOwnerId: deriveSafeTenantId(caller.ownerId) };
+    } catch {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_TENANT_SCOPE',
+        message: 'Unable to derive a safe owner scope for this request.',
+      });
+      return null;
+    }
+  }
+
+  app.post('/api/rebuild-jobs', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const auth = requireSharedRebuildCaller(req, res);
+    if (!auth) return;
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body
+      : {}) as Record<string, unknown>;
+    const initiatedBy =
+      body.initiatedBy === 'chat_ai' || body.initiatedBy === 'team_ai'
+        ? body.initiatedBy
+        : 'ui';
+    const result = await sharedApkRebuildService.startApkRebuild(
+      {
+        ...(body as Record<string, unknown>),
+        projectId: typeof body.projectId === 'string' ? body.projectId : '',
+        sourceApkSha256: typeof body.sourceApkSha256 === 'string' ? body.sourceApkSha256 : '',
+        initiatedBy,
+      },
+      auth.tenantOwnerId,
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, code: result.code, message: result.message });
+      return;
+    }
+    res.status(result.data.deduplicated ? 200 : 201).json({
+      ok: true,
+      build: result.data.build,
+      deduplicated: result.data.deduplicated,
+      durable: sharedApkRebuildService.isDurable(),
+    });
+  });
+
+  app.get('/api/rebuild-jobs', (req, res) => {
+    if (!isTrustedCodespacesReadOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const auth = requireSharedRebuildCaller(req, res);
+    if (!auth) return;
+    const projectId =
+      typeof req.query['projectId'] === 'string' && req.query['projectId'].trim()
+        ? req.query['projectId'].trim()
+        : undefined;
+    if (projectId && !SAFE_REBUILD_ID_RE.test(projectId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_PROJECT_ID', message: 'Invalid projectId filter.' });
+      return;
+    }
+    const builds = sharedApkRebuildService.listApkRebuilds(auth.tenantOwnerId, projectId);
+    res.json({ ok: true, builds, durable: sharedApkRebuildService.isDurable() });
+  });
+
+  app.get('/api/rebuild-jobs/:buildId', (req, res) => {
+    if (!isTrustedCodespacesReadOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const auth = requireSharedRebuildCaller(req, res);
+    if (!auth) return;
+    const buildId = String(req.params.buildId ?? '').trim();
+    if (!SAFE_REBUILD_ID_RE.test(buildId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_BUILD_ID', message: 'Invalid buildId.' });
+      return;
+    }
+    const result = sharedApkRebuildService.getApkRebuildStatus(buildId, auth.tenantOwnerId);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, code: result.code, message: result.message });
+      return;
+    }
+    res.json({ ok: true, build: result.data });
+  });
+
+  app.get('/api/rebuild-jobs/:buildId/report', (req, res) => {
+    if (!isTrustedCodespacesReadOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const auth = requireSharedRebuildCaller(req, res);
+    if (!auth) return;
+    const buildId = String(req.params.buildId ?? '').trim();
+    if (!SAFE_REBUILD_ID_RE.test(buildId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_BUILD_ID', message: 'Invalid buildId.' });
+      return;
+    }
+    const result = sharedApkRebuildService.getApkRebuildReport(buildId, auth.tenantOwnerId);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, code: result.code, message: result.message });
+      return;
+    }
+    res.json({ ok: true, report: result.data });
+  });
+
+  app.post('/api/rebuild-jobs/:buildId/cancel', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const auth = requireSharedRebuildCaller(req, res);
+    if (!auth) return;
+    const buildId = String(req.params.buildId ?? '').trim();
+    if (!SAFE_REBUILD_ID_RE.test(buildId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_BUILD_ID', message: 'Invalid buildId.' });
+      return;
+    }
+    const result = await sharedApkRebuildService.cancelApkRebuild(buildId, auth.tenantOwnerId);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, code: result.code, message: result.message });
+      return;
+    }
+    res.json({ ok: true, build: result.data });
+  });
+
+  app.post('/api/rebuild-jobs/:buildId/retry', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const auth = requireSharedRebuildCaller(req, res);
+    if (!auth) return;
+    const buildId = String(req.params.buildId ?? '').trim();
+    if (!SAFE_REBUILD_ID_RE.test(buildId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_BUILD_ID', message: 'Invalid buildId.' });
+      return;
+    }
+    const result = await sharedApkRebuildService.retryApkRebuild(buildId, auth.tenantOwnerId);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, code: result.code, message: result.message });
+      return;
+    }
+    res.json({ ok: true, build: result.data });
+  });
+
+  app.get('/api/rebuild-jobs/:buildId/download', (req, res) => {
+    if (!isTrustedCodespacesReadOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const auth = requireSharedRebuildCaller(req, res);
+    if (!auth) return;
+    const buildId = String(req.params.buildId ?? '').trim();
+    if (!SAFE_REBUILD_ID_RE.test(buildId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_BUILD_ID', message: 'Invalid buildId.' });
+      return;
+    }
+    const result = sharedApkRebuildService.getApkRebuildDownloadRef(buildId, auth.tenantOwnerId);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, code: result.code, message: result.message });
+      return;
+    }
+    res.json({ ok: true, buildId: result.data.buildId, artifact: result.data.artifact });
   });
 
   function ensureGitSessionId(req: express.Request, res: express.Response): string {

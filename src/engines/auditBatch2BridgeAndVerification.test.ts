@@ -224,6 +224,9 @@ describe('Audit Remediation Batch 2: truthful verification & BuildExecutionBridg
     let uploadChunksSeen = 0;
     let uploadFinalizeSeen = false;
     let downloadCalled = false;
+    let uploadSeq = 0;
+    const uploads = new Map<string, { fileName: string; totalBytes: number; expectedSha256: string }>();
+    const uploadedFileNames: string[] = [];
     const stageRequests: Array<Record<string, unknown>> = [];
 
     const mockFetch: typeof fetch = async (input, init) => {
@@ -236,28 +239,38 @@ describe('Audit Remediation Batch 2: truthful verification & BuildExecutionBridg
       }
       if (url.endsWith('/v1/rebuild/uploads') && init?.method === 'POST') {
         uploadInitSeen = true;
+        uploadSeq += 1;
+        const body = JSON.parse(String(init.body)) as { fileName: string; totalBytes: number; expectedSha256: string };
+        const uploadId = `upl_test_${uploadSeq}`;
+        uploads.set(uploadId, body);
+        uploadedFileNames.push(body.fileName);
         return new Response(
-          JSON.stringify({ ok: true, upload: { uploadId: 'upl_test_1', chunkSizeBytes: 65536, expectedChunkCount: 1 } }),
+          JSON.stringify({ ok: true, upload: { uploadId, chunkSizeBytes: 65536, expectedChunkCount: 1 } }),
           { status: 201, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/v1/rebuild/uploads/upl_test_1/chunks/') && init?.method === 'PUT') {
+      const chunkMatch = /\/v1\/rebuild\/uploads\/([^/]+)\/chunks\//.exec(url);
+      if (chunkMatch && init?.method === 'PUT') {
         uploadChunksSeen += 1;
         return new Response(JSON.stringify({ ok: true }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.endsWith('/v1/rebuild/uploads/upl_test_1/finalize') && init?.method === 'POST') {
+      const finMatch = /\/v1\/rebuild\/uploads\/([^/]+)\/finalize$/.exec(url);
+      if (finMatch && init?.method === 'POST') {
         uploadFinalizeSeen = true;
+        const uploadId = finMatch[1]!;
+        const meta = uploads.get(uploadId)!;
+        const artifactId = meta.fileName === 'overlay.zip' ? 'art_uploaded_overlay' : 'art_uploaded_base';
         return new Response(
           JSON.stringify({
             ok: true,
             artifact: {
-              artifactId: 'art_uploaded_base',
-              relativePath: 'artifacts/owner/proj_b2/art_uploaded_base/base.apk',
-              byteSize: sourceBytes.byteLength,
-              sha256Hex: sha256Hex(sourceBytes),
+              artifactId,
+              relativePath: `artifacts/owner/proj_b2/${artifactId}/${meta.fileName}`,
+              byteSize: meta.totalBytes,
+              sha256Hex: meta.expectedSha256,
             },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -338,11 +351,12 @@ describe('Audit Remediation Batch 2: truthful verification & BuildExecutionBridg
     });
 
     assert.equal(uploadInitSeen, true);
-    assert.equal(uploadChunksSeen, 1);
+    assert.equal(uploadChunksSeen, 2);
     assert.equal(uploadFinalizeSeen, true);
+    assert.deepEqual(uploadedFileNames, ['base.apk', 'overlay.zip']);
     assert.equal(downloadCalled, true);
 
-    // Every dispatched stage MUST use canonical host stage names and carry real revisions + inputArtifactId.
+    // Every dispatched stage MUST use canonical host stage names and carry real revision metadata + inputArtifactId.
     const stageNames = stageRequests.map((r) => String(r.stage));
     assert.deepEqual(stageNames, [
       'DECODE_AND_STAGE',
@@ -355,10 +369,15 @@ describe('Audit Remediation Batch 2: truthful verification & BuildExecutionBridg
       'VERIFY_OUTPUT',
     ]);
     assert.equal(stageRequests[0]!.inputArtifactId, 'art_uploaded_base');
+    const applyReq = stageRequests.find((r) => r.stage === 'APPLY_EDITS')!;
+    assert.equal(applyReq.overlayArtifactId, 'art_uploaded_overlay');
+    assert.match(String(applyReq.overlayManifestSha256), /^[a-f0-9]{64}$/);
     for (const req of stageRequests) {
       const revs = req.revisions as WorkingCopyRevision[];
       assert.equal(revs.length, 1);
       assert.equal(revs[0]!.revisionId, revision.revisionId);
+      // Raw content MUST be stripped from JSON envelope once uploaded as binary overlay bundle.
+      assert.equal(revs[0]!.content, '');
     }
 
     // Independent verifier MUST run on the downloaded bytes and expose real schemesApplied (v2, v3)

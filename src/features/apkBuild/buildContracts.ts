@@ -211,6 +211,17 @@ export interface BuildJobRecord {
     packageName: string | null;
     versionCode: number | null;
   } | null;
+  splitSetSummary?: {
+    format: 'single_apk' | 'apks' | 'xapk';
+    splitCount: number;
+    installableSplitSet: boolean;
+    packageName: string | null;
+    versionCode: number | null;
+    signerCertSha256: string | null;
+    detectedAbis: string[];
+    bundleDigestSha256: string | null;
+    summary: string;
+  } | null;
   failureSummary: string | null;
 }
 
@@ -297,7 +308,7 @@ export function createInitialBuildStageRecords(
 }
 
 const FORBIDDEN_SECRET_KEY_PATTERN =
-  /^(storepassword|keypassword|privatekey|privatekeypem|privatekeybytes|keystorebytes|keystorebase64|password|passwd|secret|clientsecret|apikey|accesstoken|refreshtoken|authtoken|shellcommand|rawcommand|execcommand|kspass|keypass|mnemonic|passphrase)$/i;
+  /^(storepassword|keypassword|keystorepassword|keystorepass|keystorefile|privatekey|privatekeypem|privatekeybytes|keystorebytes|keystorebase64|password|passwd|secret|clientsecret|apikey|accesstoken|refreshtoken|authtoken|bearertoken|shellcommand|rawcommand|execcommand|kspass|keypass|mnemonic|passphrase)$/i;
 
 export function findForbiddenSecretKeys(value: unknown, path = 'root'): string[] {
   const hits: string[] = [];

@@ -22,6 +22,14 @@ services:
       REA_REBUILD_WORKSPACE_ROOT: "/home/rea/workspace"
       REA_REBUILD_BEARER_TOKEN: "${REA_REBUILD_BEARER_TOKEN:?Set REA_REBUILD_BEARER_TOKEN at runtime}"
       REA_REBUILD_ALLOWED_ORIGIN: "${REA_REBUILD_ALLOWED_ORIGIN:-}"
+      # Durable restart-safe queue & runtime disk quotas (portable across all Docker storage drivers;
+      # Docker `storage_opt: size=...` requires XFS with pquota enabled on the host).
+      REA_REBUILD_DURABLE_QUEUE: "true"
+      REA_REBUILD_MAX_WORKSPACE_BYTES: "${REA_REBUILD_MAX_WORKSPACE_BYTES:-2147483648}"
+      REA_REBUILD_MAX_JOB_DISK_BYTES: "${REA_REBUILD_MAX_JOB_DISK_BYTES:-536870912}"
+      # Optional signed tenant assertions for multi-tenant deployments:
+      REA_REBUILD_TENANT_SECRET: "${REA_REBUILD_TENANT_SECRET:-}"
+      REA_REBUILD_REQUIRE_TENANT_ASSERTION: "${REA_REBUILD_REQUIRE_TENANT_ASSERTION:-false}"
       # Optional server-side signing profiles (env var names only; zero inline passwords):
       REA_SIGNING_PROFILES_JSON: "${REA_SIGNING_PROFILES_JSON:-[]}"
       REA_SIGNING_KS_PASS: "${REA_SIGNING_KS_PASS:-}"
@@ -39,6 +47,8 @@ services:
       - ALL
     pids_limit: 256
     cpus: 2.0
+    mem_limit: "${REA_REBUILD_MEM_LIMIT:-3072m}"
+    memswap_limit: "${REA_REBUILD_MEMSWAP_LIMIT:-3072m}"
 
 volumes:
   rea_rebuild_workspace:

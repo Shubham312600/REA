@@ -92,6 +92,8 @@ import {
 } from './multiAgent/teamHistoryStore';
 import type { MultiAgentRunSnapshot } from './multiAgent/multiAgentClient';
 import type { RunRecord } from './multiAgent/types';
+import { resolveAiApiUrl } from './reaAgentClient';
+import { getStoredNativeSessionToken } from '../github/githubClient';
 import { REA_EDITABLE_FORMATS, redactPotentialSecrets, truncateToolText } from './reaAgentTools';
 
 export interface ReaToolExecutionContext {
@@ -2687,6 +2689,138 @@ export async function executeReaTool(
             sha256Hex: downloaded.sha256Hex,
             savedLocally,
           },
+        };
+      }
+
+      case 'start_apk_rebuild': {
+        const project = resolveProject(ctx, args.projectId);
+        const projectId = asString(args.projectId).trim() || project?.id || '';
+        const sourceApkSha256 =
+          asString(args.sourceApkSha256).trim().toLowerCase() ||
+          project?.fileMetadata.sha256Hex?.toLowerCase() ||
+          '';
+        if (!projectId || !/^[a-f0-9]{64}$/.test(sourceApkSha256)) {
+          return {
+            ok: false,
+            summary: 'Missing projectId or valid 64-char SHA-256 sourceApkSha256.',
+            data: {
+              error:
+                'Select an imported APK project or provide both projectId and a 64-character lowercase hex sourceApkSha256.',
+            },
+          };
+        }
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const sessionToken = getStoredNativeSessionToken();
+        if (sessionToken && /^[a-f0-9]{64}$/.test(sessionToken)) {
+          headers['Authorization'] = `Bearer ${sessionToken}`;
+        }
+        const payload: Record<string, unknown> = {
+          projectId,
+          sourceApkSha256,
+          initiatedBy: 'chat_ai',
+          mode: asString(args.mode).trim() === 'incremental' ? 'incremental' : 'clean',
+          targetFormat:
+            asString(args.targetFormat).trim() === 'split_apks' ? 'split_apks' : 'single_apk',
+          hasResourceEdits: Boolean(args.hasResourceEdits),
+          hasManifestEdits: Boolean(args.hasManifestEdits),
+          hasSmaliEdits: Boolean(args.hasSmaliEdits),
+        };
+        const idempotencyKey = asString(args.idempotencyKey).trim();
+        if (idempotencyKey) payload.idempotencyKey = idempotencyKey;
+        const signingProfileId = asString(args.signingProfileId).trim();
+        if (signingProfileId) payload.signingProfileId = signingProfileId;
+        if (Array.isArray(args.revisionIds)) {
+          payload.revisionIds = args.revisionIds.filter((x): x is string => typeof x === 'string');
+        }
+        ctx.onToolProgress?.('Queueing shared durable APK rebuild job…');
+        const res = await fetch(resolveAiApiUrl('/api/rebuild-jobs'), {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify(payload),
+          signal: ctx.signal,
+        });
+        const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        if (!res.ok || !json.ok) {
+          return {
+            ok: false,
+            summary: `Could not queue shared APK rebuild (${String(json.code ?? res.status)}).`,
+            data: { code: json.code, error: json.message, status: res.status },
+          };
+        }
+        const build = json.build as { buildId?: string; status?: string } | undefined;
+        ctx.recordActivity('AI Queued Shared Rebuild', `${build?.buildId ?? projectId} (${build?.status ?? 'QUEUED'})`);
+        return {
+          ok: true,
+          summary: json.deduplicated
+            ? `Returned existing shared rebuild job "${build?.buildId}" (deduplicated, status: ${build?.status}).`
+            : `Queued shared durable APK rebuild job "${build?.buildId}" (status: ${build?.status}).`,
+          data: {
+            build: json.build,
+            deduplicated: Boolean(json.deduplicated),
+            durable: Boolean(json.durable),
+          },
+        };
+      }
+
+      case 'get_apk_rebuild_status': {
+        const actionRaw = asString(args.action).trim().toLowerCase() || 'status';
+        const allowedActions = new Set(['status', 'report', 'list', 'download']);
+        if (!allowedActions.has(actionRaw)) {
+          return {
+            ok: false,
+            summary: `Unsupported read-only action "${actionRaw}".`,
+            data: {
+              error:
+                'get_apk_rebuild_status is strictly read-only. Allowed actions: "status", "report", "list", "download".',
+            },
+          };
+        }
+        const action = actionRaw;
+        const buildId = asString(args.buildId).trim();
+        const projectId = asString(args.projectId).trim();
+        if (action !== 'list' && !buildId) {
+          return {
+            ok: false,
+            summary: `Missing buildId for action "${action}".`,
+            data: { error: 'Provide buildId returned by start_apk_rebuild, or use action: "list".' },
+          };
+        }
+        const headers: Record<string, string> = {};
+        const sessionToken = getStoredNativeSessionToken();
+        if (sessionToken && /^[a-f0-9]{64}$/.test(sessionToken)) {
+          headers['Authorization'] = `Bearer ${sessionToken}`;
+        }
+        let path = '/api/rebuild-jobs';
+        if (action === 'list') {
+          path = projectId
+            ? `/api/rebuild-jobs?projectId=${encodeURIComponent(projectId)}`
+            : '/api/rebuild-jobs';
+        } else if (action === 'status') {
+          path = `/api/rebuild-jobs/${encodeURIComponent(buildId)}`;
+        } else if (action === 'report') {
+          path = `/api/rebuild-jobs/${encodeURIComponent(buildId)}/report`;
+        } else if (action === 'download') {
+          path = `/api/rebuild-jobs/${encodeURIComponent(buildId)}/download`;
+        }
+        const res = await fetch(resolveAiApiUrl(path), {
+          method: 'GET',
+          credentials: 'include',
+          headers,
+          signal: ctx.signal,
+        });
+        const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        if (!res.ok || !json.ok) {
+          return {
+            ok: false,
+            summary: `Shared rebuild "${action}" failed (${String(json.code ?? res.status)}).`,
+            data: { code: json.code, error: json.message, status: res.status },
+          };
+        }
+        return {
+          ok: true,
+          summary: `Completed shared rebuild "${action}"${buildId ? ` for ${buildId}` : ''}.`,
+          data: json,
         };
       }
 

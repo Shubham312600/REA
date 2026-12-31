@@ -1,5 +1,6 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import {
   DEFAULT_MAX_CHUNK_BYTES,
   createHostArtifactStore,
@@ -12,6 +13,7 @@ import {
   type RebuildServiceResult,
 } from './contracts';
 import {
+  computeConfinedDirectoryBytes,
   createRebuildJobQueue,
   createUnconfiguredToolchainRunner,
   verifyBearerTokenConstantTime,
@@ -25,9 +27,16 @@ import {
   TENANT_ASSERTION_HEADER,
   verifyTenantAssertion,
 } from './tenantAssertion';
-import { probeHostAndroidToolchain, type HostToolchainProbe } from './toolchainRunner';
+import {
+  TOOLCHAIN_COMPATIBILITY_MATRIX,
+  probeHostAndroidToolchain,
+  readToolchainDigests,
+  type HostToolchainProbe,
+} from './toolchainRunner';
 
 export const DEFAULT_MAX_REQUEST_BYTES = 2 * 1024 * 1024; // 2 MiB metadata envelope
+export const DEFAULT_MAX_WORKSPACE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB total workspace quota
+export const DEFAULT_MAX_JOB_DISK_BYTES = 512 * 1024 * 1024; // 512 MiB per-upload/job quota
 
 const VALID_STAGE_NAMES = new Set([
   'DECODE_AND_STAGE',
@@ -72,6 +81,16 @@ export interface HostRebuildServerConfig {
   maxRequestBytes?: number;
   /** Maximum single binary upload chunk size in bytes. */
   maxChunkBytes?: number;
+  /** Maximum total workspace disk usage in bytes before returning 507 DISK_QUOTA_EXCEEDED. */
+  maxWorkspaceBytes?: number;
+  /** Maximum single upload/job disk footprint in bytes before returning 507 DISK_QUOTA_EXCEEDED. */
+  maxJobDiskBytes?: number;
+  /** Enables restart-safe JSON persistence for the job queue whenever workspaceRoot or queueStateFilePath is set. Defaults to true. */
+  durableQueue?: boolean;
+  /** Optional explicit JSON state file path for the durable job queue. */
+  queueStateFilePath?: string;
+  /** Optional override path for build-time toolchain digest JSON. */
+  toolchainDigestFilePath?: string;
   /** Optional custom toolchain probe (defaults to probeHostAndroidToolchain). */
   probeToolchain?: () => Promise<HostToolchainProbe>;
   /** Optional confined workspace directory used to wire default `createHostStageExecutor` and `artifactStore`. */
@@ -264,9 +283,11 @@ function resolveAuthenticatedTenant(
  * Standalone HTTP server implementing REA's isolated host rebuild contract:
  *   GET    /health
  *   POST   /v1/rebuild/stage
+ *   GET    /v1/rebuild/jobs
  *   POST   /v1/rebuild/jobs
  *   GET    /v1/rebuild/jobs/:jobId
  *   POST   /v1/rebuild/jobs/:jobId/cancel
+ *   POST   /v1/rebuild/jobs/:jobId/retry
  *   POST   /v1/rebuild/uploads
  *   PUT    /v1/rebuild/uploads/:uploadId/chunks/:chunkIndex
  *   POST   /v1/rebuild/uploads/:uploadId/finalize
@@ -282,12 +303,30 @@ function resolveAuthenticatedTenant(
 export function createHostRebuildServer(config: HostRebuildServerConfig) {
   const maxRequestBytes = config.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES;
   const maxChunkBytes = config.maxChunkBytes ?? DEFAULT_MAX_CHUNK_BYTES;
+  const maxWorkspaceBytes =
+    typeof config.maxWorkspaceBytes === 'number' && Number.isFinite(config.maxWorkspaceBytes) && config.maxWorkspaceBytes >= 0
+      ? config.maxWorkspaceBytes
+      : DEFAULT_MAX_WORKSPACE_BYTES;
+  const maxJobDiskBytes =
+    typeof config.maxJobDiskBytes === 'number' && Number.isFinite(config.maxJobDiskBytes) && config.maxJobDiskBytes >= 0
+      ? config.maxJobDiskBytes
+      : DEFAULT_MAX_JOB_DISK_BYTES;
   const probeToolchain = config.probeToolchain ?? (() => probeHostAndroidToolchain());
-  const queue = createRebuildJobQueue();
-  const unconfigured = createUnconfiguredToolchainRunner();
   const allowedOrigin = config.allowedOrigin?.trim() || undefined;
   const resolvedWorkspaceRoot = config.workspaceRoot?.trim() || undefined;
   const signingProfiles = config.signingProfiles ?? [];
+  const durableEnabled =
+    config.durableQueue !== false && Boolean(config.queueStateFilePath || resolvedWorkspaceRoot);
+  const queueStateFilePath = durableEnabled
+    ? config.queueStateFilePath?.trim() ||
+      (resolvedWorkspaceRoot ? path.join(resolvedWorkspaceRoot, 'queue', 'jobs.json') : undefined)
+    : undefined;
+  const queue = createRebuildJobQueue({ stateFilePath: queueStateFilePath });
+  queue.recoverStaleLeases();
+  const unconfigured = createUnconfiguredToolchainRunner();
+
+  const getWorkspaceUsedBytes = () =>
+    resolvedWorkspaceRoot ? computeConfinedDirectoryBytes(resolvedWorkspaceRoot) : 0;
 
   const artifactStore =
     config.artifactStore ??
@@ -323,9 +362,10 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
       const rawUrl = req.url ?? '/';
       const pathname = new URL(rawUrl, 'http://localhost').pathname.replace(/\/+$/, '') || '/';
 
-      // Public liveness + toolchain readiness probe (zero secrets or keystore paths returned).
+      // Public liveness + toolchain readiness probe (zero secrets or host paths returned).
       if (req.method === 'GET' && pathname === '/health') {
         const probe = await probeToolchain();
+        const toolDigests = readToolchainDigests(config.toolchainDigestFilePath);
         sendJson(res, 200, {
           ok: true,
           deployed: probe.deployed,
@@ -333,8 +373,17 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           tools: probe.availableToolNames,
           operations: [...REBUILD_OPERATIONS],
           artifactTransferEnabled: Boolean(artifactStore),
+          chunkedOverlayTransferEnabled: Boolean(artifactStore),
+          durableQueueEnabled: queue.isDurable(),
           signingProfilesConfigured: signingProfiles.length > 0,
           tenantAssertionsRequired: Boolean(config.requireTenantAssertion || config.tenantSigningSecret?.trim()),
+          toolDigests,
+          toolchainMatrix: TOOLCHAIN_COMPATIBILITY_MATRIX,
+          diskQuota: {
+            maxWorkspaceBytes,
+            maxJobDiskBytes,
+            workspaceUsedBytes: getWorkspaceUsedBytes(),
+          },
         });
         return;
       }
@@ -396,6 +445,23 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
             ok: false,
             code: 'TENANT_SCOPE_MISMATCH',
             message: 'Tenant assertion is not authorized for the requested projectId.',
+          });
+          return;
+        }
+        const incomingBytes =
+          typeof body.totalBytes === 'number' && Number.isFinite(body.totalBytes) && body.totalBytes > 0
+            ? body.totalBytes
+            : 0;
+        const usedBytes = getWorkspaceUsedBytes();
+        if (
+          usedBytes >= maxWorkspaceBytes ||
+          usedBytes + incomingBytes > maxWorkspaceBytes ||
+          incomingBytes > maxJobDiskBytes
+        ) {
+          sendJson(res, 507, {
+            ok: false,
+            code: 'DISK_QUOTA_EXCEEDED',
+            message: 'Host rebuild workspace disk quota exceeded.',
           });
           return;
         }
@@ -647,8 +713,10 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
         }
 
         // Resolve optional inputArtifactId -> inputApkRelativePath / targetApkRelativePath for owner.
-        // Never allow client-supplied ownerId or tenantId fields to override server-verified identity.
+        // Never allow client-supplied ownerId, tenantId, or overlayArtifact*Path fields to override server-verified identity.
         const stagePayload: Record<string, unknown> = { ...body, ownerId, tenantId: ownerId };
+        delete stagePayload.overlayArtifactRelativePath;
+        delete stagePayload.overlayArtifactAbsolutePath;
         if (typeof body.inputArtifactId === 'string' && body.inputArtifactId.trim() && artifactStore) {
           const resolvedArt = artifactStore.getArtifact(body.inputArtifactId.trim(), ownerId);
           if (!resolvedArt.ok) {
@@ -673,6 +741,34 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           if (stage === 'VERIFY_OUTPUT' && !stagePayload.targetApkRelativePath) {
             stagePayload.targetApkRelativePath = resolvedArt.data.relativePath;
           }
+        }
+        if (typeof body.overlayArtifactId === 'string' && body.overlayArtifactId.trim()) {
+          if (!artifactStore) {
+            sendJson(res, 503, {
+              ok: false,
+              code: 'WORKSPACE_NOT_CONFIGURED',
+              message: 'Host rebuild workspaceRoot is not configured for chunked overlay artifacts.',
+            });
+            return;
+          }
+          const resolvedOverlay = artifactStore.getArtifact(body.overlayArtifactId.trim(), ownerId);
+          if (!resolvedOverlay.ok) {
+            sendJson(res, resolvedOverlay.status, {
+              ok: false,
+              code: resolvedOverlay.code,
+              message: resolvedOverlay.message,
+            });
+            return;
+          }
+          if (tenant.projectScope && resolvedOverlay.data.projectId !== tenant.projectScope) {
+            sendJson(res, 403, {
+              ok: false,
+              code: 'TENANT_SCOPE_MISMATCH',
+              message: 'Tenant assertion is not authorized for the referenced overlayArtifactId.',
+            });
+            return;
+          }
+          stagePayload.overlayArtifactRelativePath = resolvedOverlay.data.relativePath;
         }
 
         // Reject cross-tenant output paths explicitly before invoking the stage executor.
@@ -751,8 +847,29 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
         return;
       }
 
+      // GET /v1/rebuild/jobs — owner-scoped durable job listing
+      if (req.method === 'GET' && pathname === '/v1/rebuild/jobs') {
+        let jobs = queue.listJobsByOwner(ownerId);
+        if (tenant.projectScope) {
+          jobs = jobs.filter((j) => j.projectId === tenant.projectScope);
+        }
+        if (tenant.buildScope) {
+          jobs = jobs.filter((j) => j.jobId === tenant.buildScope);
+        }
+        sendJson(res, 200, { ok: true, jobs });
+        return;
+      }
+
       // POST /v1/rebuild/jobs
       if (req.method === 'POST' && pathname === '/v1/rebuild/jobs') {
+        if (resolvedWorkspaceRoot && getWorkspaceUsedBytes() >= maxWorkspaceBytes) {
+          sendJson(res, 507, {
+            ok: false,
+            code: 'DISK_QUOTA_EXCEEDED',
+            message: 'Host rebuild workspace disk quota exceeded.',
+          });
+          return;
+        }
         const parsed = await readJsonBody(req, maxRequestBytes);
         if (!parsed.ok) {
           sendJson(res, parsed.status, { ok: false, code: parsed.code, message: parsed.message });
@@ -831,6 +948,41 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
         return;
       }
 
+      // POST /v1/rebuild/jobs/:jobId/retry
+      const retryMatch = /^\/v1\/rebuild\/jobs\/([A-Za-z0-9_-]{4,80})\/retry$/.exec(pathname);
+      if (req.method === 'POST' && retryMatch) {
+        if (tenant.buildScope && retryMatch[1] !== tenant.buildScope) {
+          sendJson(res, 403, {
+            ok: false,
+            code: 'TENANT_SCOPE_MISMATCH',
+            message: 'Tenant assertion is not authorized to retry the requested jobId.',
+          });
+          return;
+        }
+        if (tenant.projectScope) {
+          const existing = queue.getJob(retryMatch[1], ownerId);
+          if (!existing.ok) {
+            sendJson(res, existing.status, { ok: false, code: existing.code, message: existing.message });
+            return;
+          }
+          if (existing.data.projectId !== tenant.projectScope) {
+            sendJson(res, 403, {
+              ok: false,
+              code: 'TENANT_SCOPE_MISMATCH',
+              message: 'Tenant assertion is not authorized to retry this job project.',
+            });
+            return;
+          }
+        }
+        const result = queue.retryJob(retryMatch[1], ownerId);
+        if (!result.ok) {
+          sendJson(res, result.status, { ok: false, code: result.code, message: result.message });
+          return;
+        }
+        sendJson(res, 200, { ok: true, job: result.data });
+        return;
+      }
+
       sendJson(res, 404, { ok: false, code: 'NOT_FOUND', message: 'Endpoint not found.' });
     } catch {
       sendJson(res, 500, { ok: false, code: 'INTERNAL_ERROR', message: 'Unexpected host rebuild server error.' });
@@ -858,18 +1010,26 @@ if (isDirectMain) {
   const requireTenantAssertion =
     process.env.REA_REBUILD_REQUIRE_TENANT_ASSERTION === 'true' || Boolean(tenantSigningSecret.trim());
   const signingProfiles = parseSigningProfilesFromEnv(process.env.REA_SIGNING_PROFILES_JSON);
-  const { server } = createHostRebuildServer({
+  const rawMaxWorkspace = Number(process.env.REA_REBUILD_MAX_WORKSPACE_BYTES);
+  const rawMaxJobDisk = Number(process.env.REA_REBUILD_MAX_JOB_DISK_BYTES);
+  const durableQueue = process.env.REA_REBUILD_DURABLE_QUEUE !== 'false';
+  const toolchainDigestFilePath = process.env.REA_TOOLCHAIN_DIGESTS_PATH || undefined;
+  const { server, queue } = createHostRebuildServer({
     bearerToken,
     allowedOrigin,
     workspaceRoot,
     tenantSigningSecret: tenantSigningSecret || undefined,
     requireTenantAssertion,
     signingProfiles,
+    durableQueue,
+    maxWorkspaceBytes: Number.isFinite(rawMaxWorkspace) && rawMaxWorkspace >= 0 ? rawMaxWorkspace : undefined,
+    maxJobDiskBytes: Number.isFinite(rawMaxJobDisk) && rawMaxJobDisk >= 0 ? rawMaxJobDisk : undefined,
+    toolchainDigestFilePath,
   });
   server.listen(port, host, () => {
     // Print startup notice without ever logging secret token values or keystore paths.
     console.log(
-      `REA Isolated Host Rebuild Server listening on http://${host}:${port} (authConfigured=${Boolean(bearerToken)}, tenantIsolation=${requireTenantAssertion}, workspaceConfigured=${Boolean(workspaceRoot)}, signingProfiles=${signingProfiles.length})`,
+      `REA Isolated Host Rebuild Server listening on http://${host}:${port} (authConfigured=${Boolean(bearerToken)}, tenantIsolation=${requireTenantAssertion}, workspaceConfigured=${Boolean(workspaceRoot)}, durableQueue=${queue.isDurable()}, signingProfiles=${signingProfiles.length})`,
     );
   });
 }

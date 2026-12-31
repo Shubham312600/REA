@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import type { PinnedToolchainInfo } from './contracts';
 
@@ -116,3 +116,87 @@ export async function probeHostAndroidToolchain(
 
   return { toolchain, tools, availableToolNames, deployed: requiredPresent };
 }
+
+export interface ToolchainCompatibilityEntry {
+  tool: string;
+  hostWorkerVersion: string;
+  onDeviceMavenVersion: string | null;
+  alignmentNote: string;
+}
+
+export const TOOLCHAIN_COMPATIBILITY_MATRIX: Readonly<{
+  matrixVersion: string;
+  targetAndroidApi: number;
+  nativePageSizeKb: number;
+  entries: ReadonlyArray<ToolchainCompatibilityEntry>;
+}> = {
+  matrixVersion: '2026-12-31.1',
+  targetAndroidApi: 35,
+  nativePageSizeKb: 16,
+  entries: [
+    {
+      tool: 'jdk',
+      hostWorkerVersion: 'eclipse-temurin:17-jdk-jammy',
+      onDeviceMavenVersion: 'ART / Android JVM',
+      alignmentNote: 'Host worker pins JDK 17; CI Android app build compiles on JDK 21.',
+    },
+    {
+      tool: 'android-build-tools',
+      hostWorkerVersion: '35.0.0 (cmdline-tools 11076708)',
+      onDeviceMavenVersion: 'com.android.tools.build:apksig:8.7.3',
+      alignmentNote: 'Host uses aapt2/zipalign/apksigner 35.0.0; on-device signing uses apksig 8.7.3.',
+    },
+    {
+      tool: 'apktool',
+      hostWorkerVersion: '2.10.0',
+      onDeviceMavenVersion: null,
+      alignmentNote: 'Resource/manifest linking runs on host worker only until libaapt2.so W^X passes.',
+    },
+    {
+      tool: 'smali/baksmali',
+      hostWorkerVersion: '2.5.2 (Bitbucket JARs)',
+      onDeviceMavenVersion: 'com.android.tools.smali:3.0.10',
+      alignmentNote: 'Version gap explicitly tracked; verify DEX round-trip across API 35 targets.',
+    },
+  ],
+};
+
+export interface ToolchainDigestRecord {
+  version: string;
+  sha256: string;
+  verifiedByPinnedChecksum: boolean;
+}
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+
+/**
+ * Loads build-time recorded SHA-256 digests from `/opt/rea-toolchain-digests.json`
+ * (or `REA_TOOLCHAIN_DIGESTS_PATH`) without ever leaking host filesystem secrets.
+ */
+export function readToolchainDigests(
+  digestFilePath = process.env.REA_TOOLCHAIN_DIGESTS_PATH || '/opt/rea-toolchain-digests.json',
+): Record<string, ToolchainDigestRecord> {
+  if (!digestFilePath || !existsSync(digestFilePath)) return {};
+  try {
+    const raw = JSON.parse(readFileSync(digestFilePath, 'utf8')) as unknown;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, ToolchainDigestRecord> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (!/^[a-z0-9._-]{1,40}$/i.test(k)) continue;
+      if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const obj = v as Record<string, unknown>;
+      const sha = typeof obj.sha256 === 'string' ? obj.sha256.trim().toLowerCase() : '';
+      const version = typeof obj.version === 'string' ? obj.version.trim().slice(0, 64) : 'unknown';
+      if (!SHA256_HEX_RE.test(sha)) continue;
+      out[k] = {
+        version,
+        sha256: sha,
+        verifiedByPinnedChecksum: obj.verifiedByPinnedChecksum === true,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+

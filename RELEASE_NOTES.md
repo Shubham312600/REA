@@ -1,3 +1,70 @@
+# REA v2.1.23 (`versionCode: 250`, tag `v2.1.23`)
+
+- **Promotion Decision:** `NO-GO` *(All source-level Remediation Batches 1–8 are implemented; overall posture stays `NO-GO` until live Codespace worker deployment/acceptance run, remote GitHub Actions CI verification, and Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Audit Remediation Batch 8 — Expanded Independent Verifier, Decompilation Completeness Ledger & Runtime Evidence Model (`P1-08`, `P1-10`):**
+  - Extended `src/features/apkBuild/independentApkVerifier.ts` (preserving the default 7-gate contract) with always-computed `outputSha256Hex`, static native ELF magic/ABI consistency inspection (`nativeLibrariesSummary`), DEX version & multidex gap continuity summary (`dexContinuitySummary`), orphaned/stale `META-INF` signature hygiene inspection (`signatureHygiene`), structured gate `evidenceMap`, and opt-in strict gates `OUTPUT_DIGEST_MATCH`, `NATIVE_ELF_INTEGRITY`, and `SIGNATURE_HYGIENE`.
+  - Added `src/features/apkBuild/decompilationCompletenessLedger.ts` (`rea.completeness_ledger.v1`, `DECOMPILATION_PROVIDER_REGISTRY`, `buildDecompilationCompletenessLedger`) providing honest per-entry decode/preservation/unsupported/rejected tracking, separate phase counters (never reporting "100% decompiled" from extraction alone), explicit pseudocode labeling (`isFullOriginalSourceRecovered: false`, `reconstructedJavaIsPseudocode: true`), and a full `ApkCompatibilityProfile`.
+  - Extended `src/features/apkBuild/runtimeTestPlan.ts` with `RuntimeEvidenceRecord`, `validateRuntimeEvidenceRecord()` (blocking fabricated `PASS` claims on unrun/static/wrong-API checks, rejecting forbidden secret/shell keys, and redacting detail strings), and `buildReleaseEvidenceMatrix()` (holding `releaseDecision: 'NO-GO'` until both `CI_RUNNER` and physical Android 12–16 `OBSERVED_DEVICE` evidence are verified).
+  - Added `src/engines/auditBatch8VerifierLedgerAndEvidence.test.ts`.
+  - Updated `docs/REA_APK_RECONSTRUCTION_IMPLEMENTATION_ROADMAP.md` (Batch 8 implemented in source; external Batch 9 gates remain `BLOCKED` / `NOT TESTED` in container).
+  - Bumped version from `2.1.22` (`versionCode: 249`) to **`2.1.23` (`versionCode: 250`)** across parity files, docs, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.23`) via the GitHub panel to trigger CI and the **Public Android Release** workflow.
+
+# REA v2.1.22 (`versionCode: 249`, tag `v2.1.22`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Remediation Batch 8, live Codespace worker deployment/acceptance run, and Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Audit Remediation Batch 7 — Shared Durable APK Rebuild Service for Chat AI & Team AI (`P0-01`):**
+  - Added `server/multiAgent/sharedApkRebuildService.ts` (`createSharedApkRebuildService`, `isRebuildActionAllowedForAgent`) as the single durable rebuild job API shared by Chat AI, Team AI, and UI callers with atomic `.tmp` + `fsyncSync` + `renameSync` JSON persistence (`REA_SHARED_REBUILD_STATE_PATH`), idempotency by `(ownerId, projectId, idempotencyKey)`, strict owner scoping (`403` cross-tenant), forbidden secret/shell key rejection, secret redaction in persisted checkpoints/errors, retry caps with `DEAD_LETTER` transition, canonical stage graph validation, verified `READY` artifact gating (`artifactId` + 64-char `sha256Hex` + `signerCertSha256`), and constant `releaseDecision: 'NO-GO'`.
+  - Mounted authenticated, origin-checked, owner-scoped routes in `server.ts`: `POST /api/rebuild-jobs`, `GET /api/rebuild-jobs`, `GET /api/rebuild-jobs/:buildId`, `GET /api/rebuild-jobs/:buildId/report`, `POST /api/rebuild-jobs/:buildId/cancel`, `POST /api/rebuild-jobs/:buildId/retry`, and `GET /api/rebuild-jobs/:buildId/download` (never exposing a public route to spoof `READY` progress).
+  - Re-exported the shared rebuild service helpers from `server/multiAgent/index.ts` and `server/multiAgent/warRoomBuildBridge.ts`, and documented `REA_SHARED_REBUILD_STATE_PATH=` in `.env.example`.
+  - Registered `start_apk_rebuild` (mutating, approval-gated at Level 3, auto-allowed only for `developer` at Level 4) and strictly read-only `get_apk_rebuild_status` (`status` / `report` / `list` / `download` only) across `src/features/ai/reaAgentTools.ts`, `src/features/ai/multiAgent/agentRegistry.ts` (**52** total tools: `35` client + `17` server, preserving the 5 core agents), `src/features/ai/multiAgent/toolPolicy.ts`, and `src/features/ai/reaToolExecutor.ts`.
+  - Added `src/engines/auditBatch7SharedRebuildService.test.ts` and updated tool count assertions in `src/engines/gitExportTool.test.ts` and `src/engines/multiAgentRegistry.test.ts`.
+  - Updated `docs/REA_APK_RECONSTRUCTION_IMPLEMENTATION_ROADMAP.md` (Batch 7 implemented in source; Batch 8 and external gates remain `NOT STARTED`).
+  - Bumped version from `2.1.21` (`versionCode: 248`) to **`2.1.22` (`versionCode: 249`)** across parity files, docs, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.22`) via the GitHub panel to trigger CI and the **Public Android Release** workflow.
+
+# REA v2.1.21 (`versionCode: 248`, tag `v2.1.21`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Remediation Batches 7–8, live Codespace worker deployment/acceptance run, and Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Audit Remediation Batch 6 — Canonical Compiler Stage Graph & Split APK/APKS/XAPK Handling (`P1-02`, `P1-07`):**
+  - Added `src/features/apkBuild/canonicalStageGraph.ts` defining one acyclic client/host DAG (`CANONICAL_STAGE_GRAPH`) with unique input/output contracts, cycle/collision validation (`validateCanonicalStageGraph`), proven incremental skip planning (`planCanonicalExecution`), and non-overlapping worker build paths (`resolveHostStageArtifactFlow`).
+  - Separated previously aliased `REBUILD_RESOURCES` and `PACKAGE_APK` in `server/rebuild/stageExecutor.ts`: `REBUILD_RESOURCES` now runs `aapt2 compile` to a flat resource archive (`COMPILED_RESOURCES` / `compiled_resources_archive`), and `PACKAGE_APK` runs `apktool b` to produce an unsigned APK (`UNSIGNED_APK_PACKAGE` / `unsigned_apk`) with ZIP header magic validation (`PK\x03\x04`).
+  - Added pure, archive-safe `src/features/apkBuild/splitApkBundle.ts` supporting `single_apk`, `apks`, and `xapk` format detection, split role/qualifier classification, pre-decompression central-directory safety checks (traversal, duplicates, encryption, symlinks, zip-bomb ratio), split-set consistency validation (single base split, matching `packageName`, `versionCode`, `signerCertSha256`, zip alignment, and 16 KiB native lib alignment), deterministic `rea.split_apk_bundle.v1` manifests, deterministic `fflate` repacking (STORE mode for `.apk` entries, rejecting stale `META-INF` signatures and key extensions), and per-split align/sign/verify plans.
+  - Added optional `splitSetSummary` on `BuildJobRecord` (`src/features/apkBuild/buildContracts.ts`) and wired `validateCanonicalStageGraph()` + fail-closed `SPLIT_SET_INCONSISTENT` gating into `src/features/apkBuild/buildExecutionBridge.ts`.
+  - Added `src/engines/auditBatch6StageGraphAndSplits.test.ts` covering DAG invariants, distinct host stage execution, safe APKS/XAPK inspection, consistency verification, deterministic repacking, and bridge split gating.
+  - Updated `docs/REA_APK_RECONSTRUCTION_IMPLEMENTATION_ROADMAP.md` (Batch 6 implemented in source; Batches 7–8 and external gates remain `NOT STARTED`).
+  - Bumped version from `2.1.20` (`versionCode: 247`) to **`2.1.21` (`versionCode: 248`)** across parity files, docs, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.21`) via the GitHub panel to trigger CI and the **Public Android Release** workflow.
+
+# REA v2.1.20 (`versionCode: 247`, tag `v2.1.20`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Remediation Batches 6–8, live Codespace worker deployment/acceptance run, and Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Audit Remediation Batch 5 — Durable Async Worker Queue, Quotas, Supply-Chain Hardening & Docker CI:**
+  - Added `DEAD_LETTER` state, `RebuildJobCheckpoint`, leases/heartbeats, retry/dead-letter transitions, and `AbortController` cancellation in `server/rebuild/contracts.ts` and `server/rebuild/jobQueue.ts` (atomic `.tmp` + `fsyncSync` + `renameSync` state persistence and symlink-safe `computeConfinedDirectoryBytes`).
+  - Pinned verified official SHA-256 checksums for `commandlinetools-linux-11076708_latest.zip` and `apktool_2.10.0.jar` in `server/rebuild/Dockerfile`, added optional `BAKSMALI_SHA256` / `SMALI_SHA256` verification args (honestly leaving legacy Bitbucket JARs unpinned unless passed), and generated `/opt/rea-toolchain-digests.json` at image build time.
+  - Added `TOOLCHAIN_COMPATIBILITY_MATRIX` and `readToolchainDigests()` (with `readFileSync` import) in `server/rebuild/toolchainRunner.ts`.
+  - Hardened `server/rebuild/docker-compose.yml` with `mem_limit`/`memswap_limit` (`3072m`), `REA_REBUILD_DURABLE_QUEUE`, runtime disk quota env vars (`REA_REBUILD_MAX_WORKSPACE_BYTES`, `REA_REBUILD_MAX_JOB_DISK_BYTES`), and optional tenant assertion env vars.
+  - Wired durable queue startup lease recovery, `507 DISK_QUOTA_EXCEEDED` enforcement on uploads/jobs, owner-scoped `GET /v1/rebuild/jobs` and `POST /v1/rebuild/jobs/:jobId/retry`, and `/health` reporting of `durableQueueEnabled`, `toolDigests`, `toolchainMatrix`, and `diskQuota` in `server/rebuild/hostServer.ts`.
+  - Added `docker-rebuild-worker` smoke job to `.github/workflows/ci.yml` to build the Dockerfile, verify `/health` flags and checksum-verified digests, and assert `401` on unauthenticated stage requests.
+  - Added `src/engines/auditBatch5DurableQueueAndSupplyChain.test.ts` and updated `src/engines/hostRebuildBatch8Docker.test.ts`.
+  - Updated `docs/REA_APK_RECONSTRUCTION_IMPLEMENTATION_ROADMAP.md` (Batch 5 implemented in source; Batches 6–8 and external gates remain `NOT STARTED`).
+  - Bumped version from `2.1.19` (`versionCode: 246`) to **`2.1.20` (`versionCode: 247`)** across parity files, docs, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.20`) via the GitHub panel to trigger CI and the **Public Android Release** workflow.
+
+# REA v2.1.19 (`versionCode: 246`, tag `v2.1.19`)
+
+- **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Remediation Batches 5–8, live Codespace worker deployment/acceptance run, and Batch 9 physical Android 12–16 device acceptance tests are recorded).*
+- **Audit Remediation Batch 4 — Chunked Overlay & Immutable Snapshot Transfer (`P1-01`):**
+  - Added canonical build input manifest & deterministic binary ZIP overlay bundle packer `src/features/apkBuild/buildInputManifest.ts` (`rea.build_input_manifest.v1`) capturing `sourceApkSha256`, per-entry `write`/`delete`/`preserve` ops, `revisionId`, old/new SHA-256 hashes, byte sizes, provenance, and explicit `preservedUnknownPaths` with inventory reconciliation (`reconcileOverlayWithInventory`).
+  - Added atomic worker-side overlay materializer `server/rebuild/overlayMaterializer.ts` with pre-decompression ZIP central-directory/local-header validation (zip-bomb ratio, entry count, size, symlink, encrypted-entry, duplicate-path, and traversal guards), forbidden secret/keystore/stale-signature checks, temp-dir `fsyncSync` staging with on-disk SHA-256 re-verification, automatic rollback on error, and provenance manifest storage outside `stagingDir`.
+  - Updated `server/rebuild/hostServer.ts` to advertise `chunkedOverlayTransferEnabled` on `GET /health`, strip client-supplied `overlayArtifactRelativePath`/`overlayArtifactAbsolutePath`, and resolve `overlayArtifactId` with strict tenant ownership and `projectScope` enforcement (`403` on cross-tenant/cross-project access).
+  - Updated `server/rebuild/stageExecutor.ts` to materialize chunked overlay bundles atomically on `APPLY_EDITS` while preserving legacy inline `edits` fallback.
+  - Updated `src/engines/rebuildPipelineEngine.ts`, `src/engines/hostRebuildClient.ts`, and `src/features/apkBuild/buildExecutionBridge.ts` to pack/upload `overlay.zip` in verified binary chunks, forward `overlayArtifactId` + `overlayManifestSha256` on `APPLY_EDITS`, strip raw `content` bodies from JSON stage envelopes, and accept `APPLY_EDITS` manifest digest metadata from real `hostServer.ts` responses.
+  - Added `src/engines/auditBatch4ChunkedOverlay.test.ts` (4/4 passed, including >2.6 MiB chunked binary overlay upload over loopback HTTP with tenant isolation, rollback safety, zip-bomb defense, and unknown-binary reconciliation) and updated `src/engines/auditBatch2BridgeAndVerification.test.ts` to assert chunked `overlay.zip` upload and stripped JSON envelopes.
+  - Updated `docs/REA_APK_RECONSTRUCTION_IMPLEMENTATION_ROADMAP.md` (Batch 4 implemented in source; Batches 5–8 and external gates remain `NOT STARTED`).
+  - Bumped version from `2.1.18` (`versionCode: 245`) to **`2.1.19` (`versionCode: 246`)** across parity files, docs, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync to GitHub (`main` or tag `v2.1.19`) via the GitHub panel to trigger CI and the **Public Android Release** workflow.
+
 # REA v2.1.18 (`versionCode: 245`, tag `v2.1.18`)
 
 - **Promotion Decision:** `NO-GO` *(Overall posture stays `NO-GO` until Remediation Batches 4–8, live Codespace worker deployment/acceptance run, and Batch 9 physical Android 12–16 device acceptance tests are recorded).*

@@ -56,6 +56,8 @@ export interface RebuildRequest {
   signingProfile: SigningProfileSummary | null;
   toolchainId?: string;
   inputArtifactId?: string;
+  overlayArtifactId?: string;
+  overlayManifestSha256?: string;
   registerOutputArtifact?: boolean;
   outputApkRelativePath?: string;
 }

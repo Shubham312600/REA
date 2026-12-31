@@ -360,6 +360,8 @@ export async function dispatchHostRebuildStage(
     signingProfile: request.signingProfile,
     revisions: request.revisions,
     ...(request.inputArtifactId ? { inputArtifactId: request.inputArtifactId } : {}),
+    ...(request.overlayArtifactId ? { overlayArtifactId: request.overlayArtifactId } : {}),
+    ...(request.overlayManifestSha256 ? { overlayManifestSha256: request.overlayManifestSha256 } : {}),
     ...(request.registerOutputArtifact === true ? { registerOutputArtifact: true } : {}),
     ...(request.outputApkRelativePath ? { outputApkRelativePath: request.outputApkRelativePath } : {}),
     ...(options?.extraFields ?? {}),
@@ -418,14 +420,40 @@ export async function dispatchHostRebuildStage(
 
     let output: RebuildArtifactMetadata | undefined;
     if (body.output !== undefined) {
-      if (!isValidArtifactMetadata(body.output)) {
+      if (isValidArtifactMetadata(body.output)) {
+        output = body.output;
+      } else if (
+        stage === 'APPLY_EDITS' &&
+        isRecord(body.output) &&
+        typeof body.output.manifestDigestSha256 === 'string' &&
+        /^[a-f0-9]{64}$/i.test(body.output.manifestDigestSha256)
+      ) {
+        const appliedPaths = Array.isArray(body.output.appliedPaths)
+          ? body.output.appliedPaths.filter((p): p is string => typeof p === 'string')
+          : [];
+        const totalBytes =
+          typeof body.output.totalBytesWritten === 'number' && Number.isFinite(body.output.totalBytesWritten)
+            ? Math.max(0, body.output.totalBytesWritten)
+            : 0;
+        output = {
+          packageName: request.sourcePackageName,
+          versionCode: null,
+          versionName: null,
+          byteSize: totalBytes,
+          sha256Hex: body.output.manifestDigestSha256.toLowerCase(),
+          signatureValid: false,
+          signingCertSha256: null,
+          zipIntegrityOk: true,
+          supportedAbiSet: [],
+          changedPaths: appliedPaths,
+        };
+      } else {
         return {
           ok: false,
           code: 'INVALID_OUTPUT_METADATA',
           message: `Host rebuild service returned invalid output artifact metadata on ${stage}.`,
         };
       }
-      output = body.output;
     }
 
     return {

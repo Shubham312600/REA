@@ -33,3 +33,4 @@ export * from './warRoomService.ts';
 export * from './repoIntelligence/index.ts';
 export * from './orchestrator.ts';
 export * from './router.ts';
+export * from './sharedApkRebuildService.ts';

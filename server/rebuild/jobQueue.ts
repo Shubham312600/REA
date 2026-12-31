@@ -1,10 +1,24 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeSync,
+} from 'node:fs';
+import path from 'node:path';
+import {
   FORBIDDEN_SUBMIT_KEYS,
   REBUILD_OPERATIONS,
   TERMINAL_JOB_STATES,
   canTransitionJobState,
   type PinnedToolchainInfo,
+  type RebuildJobCheckpoint,
   type RebuildJobOutputInfo,
   type RebuildJobRecord,
   type RebuildJobState,
@@ -16,7 +30,19 @@ import {
 const SHA256_RE = /^[a-f0-9]{64}$/i;
 const VALID_OPS = new Set<string>(REBUILD_OPERATIONS);
 const DEFAULT_TTL_MS = 60 * 60 * 1000; // 1 hour ephemeral artifact retention
+const DEFAULT_LEASE_MS = 2 * 60 * 1000; // 2 minute worker lease
+const DEFAULT_MAX_RETRIES = 2;
 const MAX_LOGS_PER_JOB = 200;
+const MAX_CHECKPOINTS_PER_JOB = 32;
+
+const ACTIVE_RUNNING_STATES = new Set<RebuildJobState>([
+  'VALIDATING',
+  'PREPARING',
+  'BUILDING',
+  'ALIGNING',
+  'SIGNING',
+  'VERIFYING',
+]);
 
 export interface RebuildQueueOptions {
   maxActiveJobsPerOwner?: number;
@@ -24,8 +50,49 @@ export interface RebuildQueueOptions {
   maxTransformationsPerJob?: number;
   maxTransformationBytes?: number;
   defaultTtlMs?: number;
+  defaultLeaseMs?: number;
+  defaultMaxRetries?: number;
+  /** Optional JSON file path enabling restart-safe atomic persistence. */
+  stateFilePath?: string;
   toolchain?: PinnedToolchainInfo;
   clock?: () => number;
+}
+
+/**
+ * Safely computes disk usage under `rootDir` without following symlinks.
+ */
+export function computeConfinedDirectoryBytes(rootDir: string, maxFiles = 50_000): number {
+  const resolvedRoot = path.resolve(rootDir);
+  if (!existsSync(resolvedRoot)) return 0;
+  let total = 0;
+  let seenFiles = 0;
+  const stack = [resolvedRoot];
+  while (stack.length > 0 && seenFiles < maxFiles) {
+    const dir = stack.pop()!;
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      const full = path.join(dir, name);
+      let st;
+      try {
+        st = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        stack.push(full);
+      } else if (st.isFile()) {
+        total += st.size;
+        seenFiles += 1;
+      }
+    }
+  }
+  return total;
 }
 
 export const UNDEPLOYED_TOOLCHAIN_INFO: PinnedToolchainInfo = {
@@ -116,10 +183,58 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
   const maxTransformations = options.maxTransformationsPerJob ?? 64;
   const maxTransformationBytes = options.maxTransformationBytes ?? 10 * 1024 * 1024;
   const defaultTtlMs = options.defaultTtlMs ?? DEFAULT_TTL_MS;
+  const defaultLeaseMs = options.defaultLeaseMs ?? DEFAULT_LEASE_MS;
+  const defaultMaxRetries = Math.max(0, Math.min(options.defaultMaxRetries ?? DEFAULT_MAX_RETRIES, 5));
+  const stateFilePath = options.stateFilePath ? path.resolve(options.stateFilePath) : null;
   const toolchain = options.toolchain ?? UNDEPLOYED_TOOLCHAIN_INFO;
   const clock = options.clock ?? (() => Date.now());
 
   const jobs = new Map<string, RebuildJobRecord>();
+  const activeAbortControllers = new Map<string, AbortController>();
+
+  function persistQueueState(): void {
+    if (!stateFilePath) return;
+    mkdirSync(path.dirname(stateFilePath), { recursive: true });
+    const tmpPath = `${stateFilePath}.tmp`;
+    const serialized = JSON.stringify(
+      {
+        schemaVersion: 1,
+        savedAtEpochMs: clock(),
+        jobs: Array.from(jobs.values()),
+      },
+      null,
+      2,
+    );
+    const fd = openSync(tmpPath, 'w', 0o600);
+    try {
+      writeSync(fd, Buffer.from(serialized, 'utf8'));
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmpPath, stateFilePath);
+  }
+
+  function hydrateQueueState(): void {
+    if (!stateFilePath || !existsSync(stateFilePath)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(stateFilePath, 'utf8')) as {
+        schemaVersion?: unknown;
+        jobs?: unknown;
+      };
+      if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.jobs)) return;
+      for (const raw of parsed.jobs) {
+        if (!raw || typeof raw !== 'object') continue;
+        const job = raw as RebuildJobRecord;
+        if (typeof job.jobId !== 'string' || typeof job.ownerId !== 'string') continue;
+        jobs.set(job.jobId, job);
+      }
+    } catch {
+      // Corrupt state file is ignored cleanly rather than crashing startup.
+    }
+  }
+
+  hydrateQueueState();
 
   function isExpired(job: RebuildJobRecord, now: number): boolean {
     return now >= job.expiresAtEpochMs;
@@ -140,10 +255,13 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
         job.output = null;
         job.updatedAtEpochMs = now;
         job.workerCleanedUp = true;
+        job.workerLeaseId = null;
+        job.leaseExpiresAtEpochMs = null;
         appendLog(job, 'Job artifact expired and was removed from access.');
         expiredCount++;
       }
     }
+    if (expiredCount > 0) persistQueueState();
     return expiredCount;
   }
 
@@ -271,6 +389,10 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
       typeof s.ttlMs === 'number' && Number.isSafeInteger(s.ttlMs) && s.ttlMs > 0
         ? Math.min(s.ttlMs, 24 * 60 * 60 * 1000)
         : defaultTtlMs;
+    const maxRetries =
+      typeof s.maxRetries === 'number' && Number.isSafeInteger(s.maxRetries) && s.maxRetries >= 0
+        ? Math.min(s.maxRetries, 5)
+        : defaultMaxRetries;
 
     return {
       ok: true,
@@ -281,6 +403,7 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
         operations,
         transformations,
         signingProfileId,
+        maxRetries,
         ttlMs,
       },
     };
@@ -340,9 +463,17 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
       errorMessage: null,
       output: null,
       workerCleanedUp: false,
+      workerLeaseId: null,
+      leaseExpiresAtEpochMs: null,
+      heartbeatAtEpochMs: null,
+      retryCount: 0,
+      maxRetries: sub.maxRetries ?? defaultMaxRetries,
+      checkpoints: [],
+      deadLetterReason: null,
     };
 
     jobs.set(job.jobId, job);
+    persistQueueState();
     return { ok: true, data: structuredClone(job) };
   }
 
@@ -407,11 +538,168 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
       job.output = patch.output;
       job.progressPercent = 100;
       job.workerCleanedUp = true;
+      job.workerLeaseId = null;
+      job.leaseExpiresAtEpochMs = null;
+      activeAbortControllers.delete(job.jobId);
     }
-    if (nextState === 'EXPIRED') {
-      job.output = null;
-      job.workerCleanedUp = true;
+    if (nextState === 'EXPIRED' || nextState === 'FAILED' || nextState === 'DEAD_LETTER') {
+      if (nextState === 'EXPIRED') job.output = null;
+      job.workerCleanedUp = patch?.workerCleanedUp ?? true;
+      job.workerLeaseId = null;
+      job.leaseExpiresAtEpochMs = null;
+      activeAbortControllers.delete(job.jobId);
     }
+    persistQueueState();
+    return { ok: true, data: structuredClone(job) };
+  }
+
+  function listJobsByOwner(requesterOwnerId: string): RebuildJobRecord[] {
+    expireStaleJobs();
+    return Array.from(jobs.values())
+      .filter((j) => j.ownerId === requesterOwnerId)
+      .sort((a, b) => b.updatedAtEpochMs - a.updatedAtEpochMs)
+      .map((j) => structuredClone(j));
+  }
+
+  function claimNextJob(
+    workerId: string,
+    leaseMs = defaultLeaseMs,
+  ): RebuildServiceResult<{ job: RebuildJobRecord; signal: AbortSignal }> {
+    expireStaleJobs();
+    recoverStaleLeases();
+    const now = clock();
+    const candidate = Array.from(jobs.values())
+      .filter((j) => j.state === 'QUEUED')
+      .sort((a, b) => a.createdAtEpochMs - b.createdAtEpochMs)[0];
+    if (!candidate) {
+      return { ok: false, code: 'NO_QUEUED_JOBS', status: 404, message: 'No queued rebuild jobs available.' };
+    }
+    const effectiveLeaseMs = Math.max(1_000, Math.min(leaseMs, 30 * 60 * 1000));
+    candidate.state = 'VALIDATING';
+    candidate.workerLeaseId = workerId;
+    candidate.heartbeatAtEpochMs = now;
+    candidate.leaseExpiresAtEpochMs = now + effectiveLeaseMs;
+    candidate.updatedAtEpochMs = now;
+    appendLog(candidate, `Lease claimed by worker ${workerId}.`);
+    const controller = new AbortController();
+    activeAbortControllers.set(candidate.jobId, controller);
+    persistQueueState();
+    return { ok: true, data: { job: structuredClone(candidate), signal: controller.signal } };
+  }
+
+  function heartbeatJob(
+    jobId: string,
+    workerId: string,
+    leaseMs = defaultLeaseMs,
+  ): RebuildServiceResult<RebuildJobRecord> {
+    const job = jobs.get(jobId);
+    if (!job) {
+      return { ok: false, code: 'NOT_FOUND', status: 404, message: 'Rebuild job not found.' };
+    }
+    if (!ACTIVE_RUNNING_STATES.has(job.state)) {
+      return { ok: false, code: 'JOB_NOT_ACTIVE', status: 409, message: `Job in state ${job.state} does not hold an active lease.` };
+    }
+    if (job.workerLeaseId !== workerId) {
+      return { ok: false, code: 'LEASE_OWNERSHIP_MISMATCH', status: 409, message: 'Job lease is owned by a different worker.' };
+    }
+    const now = clock();
+    const effectiveLeaseMs = Math.max(1_000, Math.min(leaseMs, 30 * 60 * 1000));
+    job.heartbeatAtEpochMs = now;
+    job.leaseExpiresAtEpochMs = now + effectiveLeaseMs;
+    job.updatedAtEpochMs = now;
+    persistQueueState();
+    return { ok: true, data: structuredClone(job) };
+  }
+
+  function recordCheckpoint(
+    jobId: string,
+    checkpoint: Omit<RebuildJobCheckpoint, 'completedAtEpochMs'>,
+  ): RebuildServiceResult<RebuildJobRecord> {
+    const job = jobs.get(jobId);
+    if (!job) {
+      return { ok: false, code: 'NOT_FOUND', status: 404, message: 'Rebuild job not found.' };
+    }
+    if (!Array.isArray(job.checkpoints)) job.checkpoints = [];
+    if (job.checkpoints.length >= MAX_CHECKPOINTS_PER_JOB) {
+      job.checkpoints.shift();
+    }
+    job.checkpoints.push({
+      ...checkpoint,
+      detail: sanitizeLogLine(checkpoint.detail),
+      completedAtEpochMs: clock(),
+    });
+    job.updatedAtEpochMs = clock();
+    persistQueueState();
+    return { ok: true, data: structuredClone(job) };
+  }
+
+  function recoverStaleLeases(): { requeued: string[]; deadLettered: string[] } {
+    const now = clock();
+    const requeued: string[] = [];
+    const deadLettered: string[] = [];
+    for (const job of jobs.values()) {
+      if (!ACTIVE_RUNNING_STATES.has(job.state)) continue;
+      const leaseExpired =
+        job.leaseExpiresAtEpochMs == null || now >= job.leaseExpiresAtEpochMs;
+      if (!leaseExpired) continue;
+
+      const controller = activeAbortControllers.get(job.jobId);
+      if (controller) {
+        controller.abort(new Error('Worker lease expired.'));
+        activeAbortControllers.delete(job.jobId);
+      }
+
+      const nextRetry = (job.retryCount ?? 0) + 1;
+      const maxRetries = job.maxRetries ?? defaultMaxRetries;
+      job.retryCount = nextRetry;
+      job.workerLeaseId = null;
+      job.leaseExpiresAtEpochMs = null;
+      job.updatedAtEpochMs = now;
+
+      if (nextRetry <= maxRetries) {
+        job.state = 'QUEUED';
+        job.workerCleanedUp = true;
+        appendLog(job, `Recovered stale lease; requeued for attempt ${nextRetry}/${maxRetries}.`);
+        requeued.push(job.jobId);
+      } else {
+        job.state = 'DEAD_LETTER';
+        job.workerCleanedUp = true;
+        job.deadLetterReason = `Exceeded maxRetries (${maxRetries}) after stale worker lease recovery.`;
+        job.errorCode = 'MAX_RETRIES_EXCEEDED';
+        job.errorMessage = job.deadLetterReason;
+        appendLog(job, job.deadLetterReason);
+        deadLettered.push(job.jobId);
+      }
+    }
+    if (requeued.length > 0 || deadLettered.length > 0) {
+      persistQueueState();
+    }
+    return { requeued, deadLettered };
+  }
+
+  function retryJob(jobId: string, requesterOwnerId: string): RebuildServiceResult<RebuildJobRecord> {
+    expireStaleJobs();
+    const job = jobs.get(jobId);
+    if (!job) {
+      return { ok: false, code: 'NOT_FOUND', status: 404, message: 'Rebuild job not found.' };
+    }
+    if (job.ownerId !== requesterOwnerId) {
+      return { ok: false, code: 'FORBIDDEN', status: 403, message: 'Cannot retry another user’s rebuild job.' };
+    }
+    if (job.state !== 'FAILED' && job.state !== 'DEAD_LETTER') {
+      return { ok: false, code: 'CANNOT_RETRY', status: 409, message: `Job in state ${job.state} cannot be retried.` };
+    }
+    const now = clock();
+    job.state = 'QUEUED';
+    job.errorCode = null;
+    job.errorMessage = null;
+    job.deadLetterReason = null;
+    job.workerLeaseId = null;
+    job.leaseExpiresAtEpochMs = null;
+    job.updatedAtEpochMs = now;
+    job.workerCleanedUp = true;
+    appendLog(job, 'Job manually requeued for retry by owner.');
+    persistQueueState();
     return { ok: true, data: structuredClone(job) };
   }
 
@@ -432,11 +720,19 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
         message: `Job in state ${job.state} cannot be cancelled.`,
       };
     }
+    const controller = activeAbortControllers.get(job.jobId);
+    if (controller) {
+      controller.abort(new Error('Cancelled by owner.'));
+      activeAbortControllers.delete(job.jobId);
+    }
     job.state = 'CANCELLED';
     job.updatedAtEpochMs = clock();
     job.output = null;
     job.workerCleanedUp = true;
+    job.workerLeaseId = null;
+    job.leaseExpiresAtEpochMs = null;
     appendLog(job, 'Job cancelled by owner; ephemeral worker workspace cleaned up.');
+    persistQueueState();
     return { ok: true, data: structuredClone(job) };
   }
 
@@ -464,10 +760,17 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
   return {
     submitJob,
     getJob,
+    listJobsByOwner,
+    claimNextJob,
+    heartbeatJob,
+    recordCheckpoint,
+    recoverStaleLeases,
+    retryJob,
     transitionJob,
     cancelJob,
     getArtifactMetadata,
     expireStaleJobs,
+    isDurable: () => Boolean(stateFilePath),
     size: () => jobs.size,
   };
 }
