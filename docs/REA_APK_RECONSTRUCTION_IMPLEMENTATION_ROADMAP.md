@@ -1,6 +1,6 @@
 # REA Autonomous APK Reconstruction — Implementation Roadmap
 
-> **Version Strategy:** Completed single final version bump from `2.0.104` (`versionCode: 206`) to **`2.1.24` (`versionCode: 251`)** after Batch 15 completion and regression verification.  
+> **Version Strategy:** Completed single final version bump from `2.0.104` (`versionCode: 206`) to **`2.1.25` (`versionCode: 252`)** after Batch 15 completion and regression verification.  
 > **Execution Rule:** Build strictly in dependency order. Every batch must pass TypeScript typecheck, unit tests, and honest evidence recording before moving on. Proposed new file paths are tagged `[PROPOSED]`.
 
 ---

@@ -1,3 +1,11 @@
+# REA v2.1.25 (`versionCode: 252`, tag `v2.1.25`)
+
+- **Promotion Decision:** `NO-GO` *(External Batch 9 live gates remain **`BLOCKED` / `NOT TESTED`** inside this container).*
+- **CI Build Fix (`Public Android Release` / `apkBuildBatch6DocsAndReleaseGate.test.ts`):**
+  - Fixed the CI failure `'2.1.18' !== '2.1.24'` in `src/engines/apkBuildBatch6DocsAndReleaseGate.test.ts`: this repository uses `bun.lock` (`bun install --frozen-lockfile`) as its authoritative lockfile, and no `package-lock.json` is maintained in the workspace. Removed the brittle check against the stale unused `package-lock.json` (`2.1.18`) remaining in Git while keeping strict version parity enforcement across `bun.lock`, `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, `RELEASE_NOTES.md`, `LOCAL_EXECUTION_ANDROID_12_16_MATRIX.md`, and `RELEASE_CHECKLIST.md`.
+  - Bumped version from `2.1.24` (`versionCode: 251`) to **`2.1.25` (`versionCode: 252`)** across all parity files, docs, tests, and release workflow examples.
+- **Git Note:** No `.git` directory exists inside the build container; sync and tag **`v2.1.25`** via the GitHub panel. *(Optional cleanup: delete the unused stale `package-lock.json` from the GitHub repository root.)*
+
 # REA v2.1.24 (`versionCode: 251`, tag `v2.1.24`)
 
 - **Promotion Decision:** `NO-GO` *(External Batch 9 execution remains **`BLOCKED` / `NOT TESTED`** inside this container — no `.git`, Docker daemon, live Codespace worker credentials, or physical Android 12–16 device are attached).*
