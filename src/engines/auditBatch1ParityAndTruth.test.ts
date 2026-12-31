@@ -10,20 +10,20 @@ import { REA_AI_SYSTEM_INSTRUCTION } from '../features/ai/reaAgentTools.ts';
 import { AGENT_REGISTRY } from '../features/ai/multiAgent/agentRegistry.ts';
 
 describe('Autonomous Rebuild Audit Remediation — Batch 1 (CI Migration Parity & Capability Truth)', () => {
-  it('keeps CI workflow and verify-live-workforce.mjs aligned on migrations 001-018 and Level 4 constraint', () => {
-    assert.equal(EXPECTED_MIN_MIGRATIONS, 18);
+  it('keeps CI workflow and verify-live-workforce.mjs aligned on migrations 001-019 and Level 4 constraint', () => {
+    assert.equal(EXPECTED_MIN_MIGRATIONS, 19);
     assert.ok(EXPECTED_WORKFORCE_CONSTRAINTS.includes('ai_runs_autonomy_level_check'));
 
     const report = runDryRunReport();
     assert.equal(report.ok, true);
-    assert.equal(report.expectedMinMigrations, 18);
+    assert.equal(report.expectedMinMigrations, 19);
     assert.equal(report.sequentialMigrations, true);
-    assert.equal(report.migrationCount, 18);
-    assert.equal(report.latestMigration, '018_apk_rebuild_jobs.sql');
+    assert.equal(report.migrationCount, 19);
+    assert.equal(report.latestMigration, '019_apk_rebuild_job_payloads.sql');
     assert.ok(report.expectedWorkforceConstraints.includes('ai_runs_autonomy_level_check'));
 
     const ciYaml = fs.readFileSync('.github/workflows/ci.yml', 'utf8');
-    assert.match(ciYaml, /Apply migrations 001-018/);
+    assert.match(ciYaml, /Apply migrations 001-019/);
     assert.doesNotMatch(ciYaml, /Apply migrations 001-016/);
 
     const verifierSrc = fs.readFileSync('scripts/verify-live-workforce.mjs', 'utf8');

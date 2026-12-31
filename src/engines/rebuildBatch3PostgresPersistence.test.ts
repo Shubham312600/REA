@@ -112,26 +112,32 @@ function createFakePostgresPool() {
           has_resource_edits: values[10],
           has_manifest_edits: values[11],
           has_smali_edits: values[12],
-          status: values[13],
-          worker_job_id: values[14],
-          retry_count: values[15],
-          max_retries: values[16],
-          planned_steps_json: values[17],
-          output_artifact_json: values[18],
-          error_code: values[19],
-          error_message: values[20],
-          correlation_id: values[21],
-          dispatch_outbox_status: values[22],
-          dispatch_attempts: values[23],
-          last_dispatch_error: values[24],
-          attempt_number: values[25],
-          last_event_seq: values[26],
-          seen_event_ids_json: values[27],
-          last_heartbeat_at_ms: values[28],
+          overlay_artifact_id: values[13],
+          edits_json: values[14],
+          transformations_json: values[15],
+          allow_unsigned_output: values[16],
+          split_entries_json: values[17],
+          smali_dir_relative_path: values[18],
+          status: values[19],
+          worker_job_id: values[20],
+          retry_count: values[21],
+          max_retries: values[22],
+          planned_steps_json: values[23],
+          output_artifact_json: values[24],
+          error_code: values[25],
+          error_message: values[26],
+          correlation_id: values[27],
+          dispatch_outbox_status: values[28],
+          dispatch_attempts: values[29],
+          last_dispatch_error: values[30],
+          attempt_number: values[31],
+          last_event_seq: values[32],
+          seen_event_ids_json: values[33],
+          last_heartbeat_at_ms: values[34],
           release_decision: 'NO-GO',
-          row_version: values[29],
-          created_at_ms: values[30],
-          updated_at_ms: values[31],
+          row_version: values[35],
+          created_at_ms: values[36],
+          updated_at_ms: values[37],
         });
         return { rows: [], rowCount: 1 };
       }
@@ -256,13 +262,15 @@ describe('Rebuild Batch 3 — Durable PostgreSQL Shared Job Persistence', () => 
   it('ships ordered migration 018 with all 7 tables, NO-GO constraint, and zero DATABASE_URL', () => {
     const report = runDryRunReport();
     assert.equal(report.ok, true);
-    assert.equal(report.latestMigration, '018_apk_rebuild_jobs.sql');
+    assert.equal(report.latestMigration, '019_apk_rebuild_job_payloads.sql');
     const sql = fs.readFileSync('server/multiAgent/store/migrations/018_apk_rebuild_jobs.sql', 'utf8');
+    const sql019 = fs.readFileSync('server/multiAgent/store/migrations/019_apk_rebuild_job_payloads.sql', 'utf8');
     for (const table of EXPECTED_REBUILD_TABLES) {
       assert.ok(sql.includes(`CREATE TABLE IF NOT EXISTS ${table}`), `Missing table ${table}`);
     }
     assert.match(sql, /CHECK \(release_decision = 'NO-GO'\)/);
     assert.doesNotMatch(sql, /DATABASE_URL/);
+    assert.doesNotMatch(sql019, /DATABASE_URL/);
     const repoSrc = fs.readFileSync('server/multiAgent/rebuildRepository.ts', 'utf8');
     assert.doesNotMatch(repoSrc, /DATABASE_URL/);
   });

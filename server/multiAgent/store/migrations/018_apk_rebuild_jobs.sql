@@ -17,6 +17,12 @@ CREATE TABLE IF NOT EXISTS apk_rebuild_jobs (
   has_resource_edits BOOLEAN NOT NULL DEFAULT FALSE,
   has_manifest_edits BOOLEAN NOT NULL DEFAULT FALSE,
   has_smali_edits BOOLEAN NOT NULL DEFAULT FALSE,
+  overlay_artifact_id TEXT,
+  edits_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  transformations_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  allow_unsigned_output BOOLEAN NOT NULL DEFAULT FALSE,
+  split_entries_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  smali_dir_relative_path TEXT,
   status TEXT NOT NULL CHECK (
     status IN (
       'QUEUED',
@@ -128,7 +134,7 @@ CREATE TABLE IF NOT EXISTS apk_rebuild_artifacts (
   file_name TEXT NOT NULL,
   sha256_hex TEXT NOT NULL,
   byte_size BIGINT NOT NULL CHECK (byte_size >= 0),
-  signer_cert_sha256 TEXT NOT NULL,
+  signer_cert_sha256 TEXT,
   schemes_verified_json JSONB NOT NULL DEFAULT '[]'::jsonb,
   zip_aligned BOOLEAN NOT NULL DEFAULT FALSE,
   aligned_16kb BOOLEAN,

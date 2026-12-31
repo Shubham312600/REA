@@ -9,7 +9,7 @@ export interface AgentProviderHealthSnapshot {
   agentId: AgentId;
   state: ProviderHealthState;
   available: boolean;
-  source: 'role_key' | 'shared_fallback' | 'missing';
+  source: 'role_key' | 'parent_role_key' | 'shared_fallback' | 'missing';
   model: string;
   fallbackModel: string | null;
   requests: number;

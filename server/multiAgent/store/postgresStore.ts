@@ -64,8 +64,6 @@ import {
   encodeEventCursor,
   type SpecialistDepartmentId,
   type SpecialistRoleId,
-  type TaskPriority,
-  type TaskStatus,
   type WorkforceTaskBudget,
   type WorkforceTaskNode,
 } from '../../../src/features/ai/multiAgent/index.ts';
@@ -2915,6 +2913,7 @@ export class PostgresMultiAgentStore implements MultiAgentStore {
           capabilities: Array.isArray(r.capabilitiesJson) ? r.capabilitiesJson : [],
           deliverables: Array.isArray(r.deliverablesJson) ? r.deliverablesJson : [],
           systemDirective: canonical?.systemDirective ?? '',
+          apiKeyEnvVar: canonical?.apiKeyEnvVar ?? '',
         };
       });
     } catch (error) {

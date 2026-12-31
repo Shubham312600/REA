@@ -201,7 +201,7 @@ function validateZipBundleBeforeUnzip(
       return { ok: false, code: 'SYMLINK_FORBIDDEN', status: 400, message: 'Symlink entries are forbidden in overlay bundle.' };
     }
     if (!isSafeRelativeOverlayPath(name)) {
-      return { ok: false, code: 'UNSAFE_OVERLAY_PATH', status: 400, message: `Unsafe path inside overlay ZIP: ${name.slice(0, 64)}` };
+      return { ok: false, code: 'UNSAFE_OVERLAY_PATH', status: 400, message: `Unsafe path inside overlay ZIP: ${String(name).slice(0, 64)}` };
     }
     if (seen.has(name)) {
       return { ok: false, code: 'DUPLICATE_OVERLAY_ENTRY', status: 400, message: `Duplicate entry inside overlay ZIP: ${name}` };
@@ -529,7 +529,7 @@ export async function materializeOverlayBundleAtomic(input: {
     if (filesObj && typeof filesObj === 'object' && !Array.isArray(filesObj)) {
       for (const [k, v] of Object.entries(filesObj as Record<string, unknown>)) {
         if (!isSafeRelativeOverlayPath(k)) {
-          return { ok: false, code: 'UNSAFE_BUNDLE_ENTRY_PATH', status: 400, message: `Unsafe file key in JSON overlay bundle: ${k.slice(0, 64)}` };
+          return { ok: false, code: 'UNSAFE_BUNDLE_ENTRY_PATH', status: 400, message: `Unsafe file key in JSON overlay bundle: ${String(k).slice(0, 64)}` };
         }
         if (typeof v === 'string') {
           payloadByEntryPath.set(k, Buffer.from(v, 'base64'));

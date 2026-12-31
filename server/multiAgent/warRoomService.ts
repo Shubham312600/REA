@@ -321,11 +321,12 @@ export class WarRoomService {
       limit: 100,
     });
     const communicationEdges = this.getCommunicationEdges(input.ownerId, input.projectId);
-    const blackboardEntries = this.deps.blackboard.listEntries({
-      ownerId: input.ownerId,
-      projectId: input.projectId,
-      limit: 100,
-    });
+    const blackboardEntries = this.deps.blackboard
+      .listEntries({
+        ownerId: input.ownerId,
+        projectId: input.projectId,
+      })
+      .slice(0, 100);
     const workspaces = this.deps.workspaces.listWorkspaces({
       ownerId: input.ownerId,
       projectId: input.projectId,
@@ -455,7 +456,7 @@ export class WarRoomService {
     return {
       redacted: true,
       exportedAt: snap.generatedAt,
-      snapshot: redactForPersistence(snap) as Record<string, unknown>,
+      snapshot: redactForPersistence(snap) as unknown as Record<string, unknown>,
     };
   }
 }

@@ -7,7 +7,7 @@ import { analyzeChangeImpact, type ChangeImpactReport } from './impactAnalyzer.t
 import { retrieveBoundedRepoContext, type BoundedRepoContextResult } from './contextRetriever.ts';
 import { detectArchitectureDrift, type ArchitectureDriftReport } from './driftDetector.ts';
 import type { ProjectIntelligenceGraph } from '../../../src/features/analysis/projectIntelligenceGraph.ts';
-import type { CallGraphModel } from '../../../src/engines/callGraphEngine.ts';
+import type { CallGraphModel } from '../../../src/core/models.ts';
 import {
   scanRepositoryIncremental,
   type RepoFileInput,

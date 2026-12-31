@@ -1063,7 +1063,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       res.status(status).json({ ok: false, code: submission.code, message: submission.reason });
       return;
     }
-    res.json({ ok: true, ...submission });
+    res.json({ ...submission, ok: true });
   });
 
   // GET /runs/:runId/challenges — structured challenge/disagreement/review-gate messages & run memory
@@ -1738,7 +1738,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       res.status(status).json({ ok: false, code: result.code, message: result.reason });
       return;
     }
-    res.json({ ok: true, ...result });
+    res.json({ ...result, ok: true });
   });
 
   // POST /workforce/swarms/:swarmId/dissolve — dissolve swarm and return workers cleanly to pool
@@ -1776,7 +1776,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       res.status(status).json({ ok: false, code: result.code, message: result.reason });
       return;
     }
-    res.json({ ok: true, ...result });
+    res.json({ ...result, ok: true });
   });
 
   // GET /workforce/blackboard — owner- and project-scoped structured blackboard entries
@@ -1890,7 +1890,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       res.status(status).json({ ok: false, code: result.code, message: result.reason });
       return;
     }
-    res.json({ ok: true, ...result });
+    res.json({ ...result, ok: true });
   });
 
   // GET /workforce/events/replay — cursor-resumable REST replay backed by outbox
@@ -2118,7 +2118,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : null,
     });
     if (!result.ok) {
-      res.status(result.code === 'PERMISSION_DENIED' ? 403 : 400).json({ ok: false, ...result });
+      res.status(result.code === 'PERMISSION_DENIED' ? 403 : 400).json({ ...result, ok: false });
       return;
     }
     if (!result.deduplicated) {
@@ -2140,7 +2140,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
           : null,
       });
     }
-    res.status(result.deduplicated ? 200 : 201).json({ ok: true, ...result });
+    res.status(result.deduplicated ? 200 : 201).json({ ...result, ok: true });
   });
 
   // POST /workforce/messages/:messageId/ack — separate delivery vs processing acknowledgement
@@ -2375,7 +2375,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       res.status(400).json({ ok: false, code: result.code, message: result.reason });
       return;
     }
-    res.status(result.deduplicated ? 200 : 201).json({ ok: true, ...result });
+    res.status(result.deduplicated ? 200 : 201).json({ ...result, ok: true });
   });
 
   // DELETE /workforce/subscriptions/:subscriptionId — remove a dependency subscription
@@ -2622,7 +2622,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       supersedesId: typeof body.supersedesId === 'string' ? body.supersedesId : null,
     });
     if (!outcome.ok) {
-      res.status(outcome.code === 'MEMORY_LIMIT_EXCEEDED' ? 429 : 400).json({ ok: false, ...outcome });
+      res.status(outcome.code === 'MEMORY_LIMIT_EXCEEDED' ? 429 : 400).json({ ...outcome, ok: false });
       return;
     }
     res.status(outcome.result.deduplicated ? 200 : 201).json({ ok: true, ...outcome.result });
@@ -2667,7 +2667,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       res.status(status).json({ ok: false, code: outcome.code, message: outcome.reason });
       return;
     }
-    res.json({ ok: true, ...outcome });
+    res.json({ ...outcome, ok: true });
   });
 
   // POST /workforce/memory/invalidate — mark affected memories stale after code/revision changes
@@ -2823,7 +2823,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       isolationMode,
     });
     if (!result.ok) {
-      res.status(result.code === 'WORKSPACE_LIMIT_EXCEEDED' ? 429 : 400).json({ ok: false, ...result });
+      res.status(result.code === 'WORKSPACE_LIMIT_EXCEEDED' ? 429 : 400).json({ ...result, ok: false });
       return;
     }
     res.status(201).json({ ok: true, workspace: result.workspace });
@@ -2965,7 +2965,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       ttlMs: typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs) ? body.ttlMs : undefined,
     });
     if (!result.ok) {
-      res.status(result.code === 'LEASE_CONFLICT' ? 409 : 400).json({ ok: false, ...result });
+      res.status(result.code === 'LEASE_CONFLICT' ? 409 : 400).json({ ...result, ok: false });
       return;
     }
     res.status(201).json({ ok: true, lease: result.lease });
@@ -3145,7 +3145,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (!result.ok) {
       const status =
         result.code === 'MERGE_CONFLICT' || result.code === 'STALE_FENCING_TOKEN' ? 409 : 400;
-      res.status(status).json({ ok: false, ...result });
+      res.status(status).json({ ...result, ok: false });
       return;
     }
     res.status(201).json({ ok: true, transaction: result.transaction, changeset: result.changeset });
@@ -3240,7 +3240,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       ours: body.ours,
       theirs: body.theirs,
     });
-    res.json({ ok: true, ...merged });
+    res.json({ ...merged, ok: true });
   });
 
   // POST /workforce/verification/gate — combined independent review + required check gate
@@ -3419,9 +3419,11 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     const caller = requireCaller(req, res);
     if (!caller) return;
     const projectId = typeof req.query['projectId'] === 'string' ? req.query['projectId'].trim() : undefined;
-    const openAlerts = orchestrator.alerts
-      .listAlerts({ ownerId: caller.ownerId, projectId, status: 'open' })
-      .filter((a) => a.sourceType === 'apk_build_job');
+    const openAlerts = projectId
+      ? orchestrator.alerts
+          .listAlerts({ ownerId: caller.ownerId, projectId, status: 'open' })
+          .filter((a) => a.sourceType === 'apk_build_job')
+      : [];
     const blackboardBuildFacts = projectId
       ? orchestrator.blackboard
           .listEntries({ ownerId: caller.ownerId, projectId })

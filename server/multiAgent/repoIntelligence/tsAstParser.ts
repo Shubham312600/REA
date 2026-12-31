@@ -619,7 +619,7 @@ export function previewSemanticRename(input: SemanticRenameRequest): SemanticRen
         column: lc.character + 1,
         oldText: content.slice(start, end),
         newText: newName,
-        isWriteAccess: Boolean(loc.isWriteAccess),
+        isWriteAccess: Boolean((loc as { isWriteAccess?: boolean }).isWriteAccess),
         isDefinition,
         previewLine: buildPreviewLine(content, start, newName, length),
       };

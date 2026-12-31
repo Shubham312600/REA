@@ -1352,11 +1352,29 @@ export async function runDecompilation(
         classDescriptors: escalationNeed.affectedDescriptors,
         nativeBridge: parsers.nativeBuildBridge,
       });
-      dexWarnings.push(
-        esc.escalated
-          ? `NATIVE_BAKSMALI_ESCALATED: ${esc.note}`
-          : `NATIVE_BAKSMALI_HINT: ${esc.reason} — ${esc.note}`,
-      );
+      if (esc.escalated && esc.smaliByDescriptor) {
+        let hydratedCount = 0;
+        for (const cls of parsed.classes) {
+          const fullSmali = esc.smaliByDescriptor[cls.descriptor];
+          if (typeof fullSmali === 'string' && fullSmali.trim().length > 0) {
+            cls.smaliCode = fullSmali;
+            cls.warnings = cls.warnings.filter(
+              (w) => !/UNSUPPORTED_OPCODE|truncated/i.test(w),
+            );
+            cls.warnings.push('NATIVE_BAKSMALI_HYDRATED: Full Smali loaded from on-device Google baksmali.');
+            hydratedCount += 1;
+          }
+        }
+        dexWarnings.push(
+          `NATIVE_BAKSMALI_ESCALATED: ${esc.note}${hydratedCount > 0 ? ` Hydrated ${hydratedCount} class(es) with full Smali.` : ''}`,
+        );
+      } else {
+        dexWarnings.push(
+          esc.escalated
+            ? `NATIVE_BAKSMALI_ESCALATED: ${esc.note}`
+            : `NATIVE_BAKSMALI_HINT: ${esc.reason} — ${esc.note}`,
+        );
+      }
     }
     allClasses.push(...parsed.classes);
     totalMethods += parsed.methodCount;

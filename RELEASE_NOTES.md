@@ -1,3 +1,15 @@
+# REA v2.1.37 (`versionCode: 264`, tag `v2.1.37`)
+
+- **Version:** `2.1.37` (`versionCode: 264`, tag `v2.1.37`)
+- **Audit Remediation & On-Device AAPT2 JNI Architecture (`v2.1.37`):**
+  - **Decompile escalation & Smali read-back:** `decompilerWorkerClient.ts`, `DecompilerScreen.tsx`, and `reaToolExecutor.ts` (`run_decompilation`) now pass `nativeBuildBridge` into `runDecompilation()`. Added scoped `ReaApkBuilderPlugin.readBuildTextFile` (2 MiB cap) and wired `mobileDecompileRouter.ts`, `decompilerEngine.ts`, and `read_class_code` to hydrate full Google `baksmali` `.smali` text back into the viewer and AI response (preserving user working-copy edits).
+  - **ASSEMBLE_DEX → PACKAGE_APK injection:** `server/rebuild/jobRunner.ts` now forwards `assembledDexRelativePath` + SHA-256 into `PACKAGE_APK`, and `server/rebuild/stageExecutor.ts` validates DEX magic/digest and atomically injects `classes.dex` into the packaged APK ZIP via `fflate`, reporting `consumedAssembledDex` truthfully.
+  - **Durable Postgres payload persistence:** Added idempotent migration `019_apk_rebuild_job_payloads.sql`, updated `018_apk_rebuild_jobs.sql`, and updated `server/multiAgent/rebuildRepository.ts` to persist and restore `overlayArtifactId`, `edits`, `transformations`, `allowUnsignedOutput`, `splitEntries`, and `smaliDirRelativePath` plus nullable `signer_cert_sha256` for explicit unsigned outputs.
+  - **Honest AAPT2 JNI architecture:** Added `native/android/aapt2/` (`CMakeLists.txt`, `aapt2_bridge.h`, `aapt2_diagnostics.cpp`, `aapt2_runner.cpp`, `aapt2_jni.cpp`) and `native/android/aapt2/kotlin/ReaAapt2Bridge.kt` (copied alongside `ReaApkBuilderPlugin.kt` by `scripts/inject-android-plugins.mjs` while keeping `native/android/plugins/` strictly at 9 `@CapacitorPlugin` files). Removed the unconditional `NATIVE_AAPT2_EXECUTION_GATED` placeholder rejection from `ReaApkBuilderPlugin.kt`, wired real `compileResources`, `linkResources`, `selfTestAapt2`, and `cancelAapt2Operation` JNI methods, replaced file-presence checks in `ReaApkBuilderPlugin.kt` and `ReaCapabilitiesPlugin.kt` with layered runtime self-tests (`NOT_PACKAGED` .. `LOCAL_RESOURCE_TOOLCHAIN_READY`), updated `buildStudioController.ts` probes to distinguish local native AAPT2 from remote/host workers, and exported `verifyAapt2ElfAbi()` in `scripts/inject-android-plugins.mjs`.
+  - **Server TypeScript cleanliness:** Fixed all 53 pre-existing `npm run typecheck:server` errors across `server.ts`, `server/multiAgent/*`, and `server/rebuild/overlayMaterializer.ts` (`tsc --noEmit -p tsconfig.server.json` now exits `0`).
+  - **Release gate:** Release decision remains **`NO-GO`** pending external AOSP AAPT2 NDK compilation/packaging (`librea_aapt2.so`), pinned `BAKSMALI_SHA256`/`SMALI_SHA256` checksums in `server/rebuild/Dockerfile`, remote GitHub Actions Android/Docker CI, live Codespace worker verification, and physical Android 12–16 device acceptance tests (note: no `.git` repo is present in this container).
+
+---
 # REA v2.1.36 (`versionCode: 263`, tag `v2.1.36`)
 
 - **Version:** `2.1.36` (`versionCode: 263`, tag `v2.1.36`)

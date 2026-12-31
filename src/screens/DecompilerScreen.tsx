@@ -21,6 +21,7 @@ import { localStore } from '../core/storage';
 import { parseProguardMapping } from '../engines/decompilerEngine';
 import { normalizeLegacySmaliDescriptors } from '../engines/editorEngine';
 import { runDecompilationWithWorker } from '../engines/decompilerWorkerClient';
+import { createNativeApkBuildBridge } from '../features/apkBuild/nativeApkBuildBridge';
 import { tokenizeCodeLine } from '../engines/explorerEngine';
 import { useAppState } from '../state/AppStateContext';
 import {
@@ -89,6 +90,10 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
       settings.securityLimits,
       forceRerun,
       (percent, detail) => setProgress({ percent, detail }),
+      {
+        nativeBuildBridge: createNativeApkBuildBridge(),
+        autoEscalateNativeBaksmali: true,
+      },
     );
     setData(result);
     if (result.classes.length > 0) setSelectedClassId(result.classes[0].classId);

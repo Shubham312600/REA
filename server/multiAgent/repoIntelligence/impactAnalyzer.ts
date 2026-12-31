@@ -1,6 +1,9 @@
-import type { CallGraphModel } from '../../../src/engines/callGraphEngine.ts';
+import type { CallGraphModel } from '../../../src/core/models.ts';
 import type { RebuildStage } from '../../../src/engines/rebuildPipelineEngine.ts';
-import type { ProjectIntelligenceGraph } from '../../../src/features/analysis/projectIntelligenceGraph.ts';
+import type {
+  IntelligenceEdgeProvenance,
+  ProjectIntelligenceGraph,
+} from '../../../src/features/analysis/projectIntelligenceGraph.ts';
 import {
   buildRepoDependencyGraph,
   classifyRepoFileLayer,
@@ -16,7 +19,7 @@ export interface ImpactedFileRef {
   layer: RepoFileLayer;
   hopDistance: number;
   viaPath: string[];
-  provenance: 'EXTRACTED' | 'INFERRED';
+  provenance: IntelligenceEdgeProvenance;
 }
 
 export interface ChangeImpactReport {
@@ -66,14 +69,14 @@ function raiseRisk(current: ImpactRiskLevel, target: ImpactRiskLevel): ImpactRis
 
 function traverseGraph(
   startPaths: readonly string[],
-  adjacency: ReadonlyMap<string, Array<{ target: string; provenance: 'EXTRACTED' | 'INFERRED' }>>,
+  adjacency: ReadonlyMap<string, Array<{ target: string; provenance: IntelligenceEdgeProvenance }>>,
   layerByPath: ReadonlyMap<string, RepoFileLayer>,
   maxHops: number,
   maxResults = 150,
 ): ImpactedFileRef[] {
   const startSet = new Set(startPaths);
   const visited = new Set<string>(startPaths);
-  const queue: Array<{ path: string; hop: number; via: string[]; prov: 'EXTRACTED' | 'INFERRED' }> =
+  const queue: Array<{ path: string; hop: number; via: string[]; prov: IntelligenceEdgeProvenance }> =
     startPaths.map((p) => ({ path: p, hop: 0, via: [p], prov: 'EXTRACTED' }));
   const results: ImpactedFileRef[] = [];
 
@@ -86,8 +89,12 @@ function traverseGraph(
       visited.add(edge.target);
       const nextHop = cur.hop + 1;
       const nextVia = [...cur.via, edge.target];
-      const nextProv: 'EXTRACTED' | 'INFERRED' =
-        cur.prov === 'INFERRED' || edge.provenance === 'INFERRED' ? 'INFERRED' : 'EXTRACTED';
+      const nextProv: IntelligenceEdgeProvenance =
+        cur.prov === 'INFERRED' || edge.provenance === 'INFERRED'
+          ? 'INFERRED'
+          : cur.prov === 'DYNAMIC' || edge.provenance === 'DYNAMIC'
+            ? 'DYNAMIC'
+            : 'EXTRACTED';
       if (!startSet.has(edge.target)) {
         results.push({
           filePath: edge.target,
@@ -169,8 +176,8 @@ export function analyzeChangeImpact(input: {
       indexedFilePaths: input.index ? Object.keys(input.index.fileHashes) : [],
     });
 
-  const forwardAdj = new Map<string, Array<{ target: string; provenance: 'EXTRACTED' | 'INFERRED' }>>();
-  const reverseAdj = new Map<string, Array<{ target: string; provenance: 'EXTRACTED' | 'INFERRED' }>>();
+  const forwardAdj = new Map<string, Array<{ target: string; provenance: IntelligenceEdgeProvenance }>>();
+  const reverseAdj = new Map<string, Array<{ target: string; provenance: IntelligenceEdgeProvenance }>>();
   const layerByPath = new Map<string, RepoFileLayer>();
 
   for (const node of graph.nodes) {

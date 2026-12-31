@@ -541,25 +541,29 @@ export function buildObservedToolProbesFromBridge(
       },
       {
         toolId: 'resource_compile',
-        detected: native.aapt2Ready,
-        verified: native.aapt2Ready,
-        version: native.aapt2Ready ? nativeVersion : null,
+        detected: Boolean(native.aapt2?.packagedForDeviceAbi || native.aapt2Ready),
+        verified: Boolean(native.aapt2 ? native.aapt2.localResourceCompileReady : native.aapt2Ready),
+        version: native.aapt2?.version ?? (native.aapt2Ready ? nativeVersion : null),
         executionTarget: 'NATIVE_ANDROID_NDK',
         evidenceType: 'OBSERVED_DEVICE',
-        detail: native.aapt2Ready
-          ? 'libaapt2.so detected in native library directory.'
-          : 'libaapt2.so is not bundled; resource compilation requires an isolated host worker.',
+        detail: native.aapt2
+          ? `[${native.aapt2.state}] ${native.aapt2.message}`
+          : native.aapt2Ready
+            ? 'On-device AAPT2 compile self-test passed.'
+            : 'On-device AAPT2 not packaged; remote/host worker fallback required for resources.',
       },
       {
         toolId: 'manifest_link',
-        detected: native.aapt2Ready,
-        verified: native.aapt2Ready,
-        version: native.aapt2Ready ? nativeVersion : null,
+        detected: Boolean(native.aapt2?.packagedForDeviceAbi || native.aapt2Ready),
+        verified: Boolean(native.aapt2 ? native.aapt2.localResourceLinkReady : native.aapt2Ready),
+        version: native.aapt2?.version ?? (native.aapt2Ready ? nativeVersion : null),
         executionTarget: 'NATIVE_ANDROID_NDK',
         evidenceType: 'OBSERVED_DEVICE',
-        detail: native.aapt2Ready
-          ? 'Manifest linking available via bundled libaapt2.so.'
-          : 'Manifest linking requires libaapt2.so or an isolated host worker.',
+        detail: native.aapt2
+          ? `[${native.aapt2.state}] ${native.aapt2.message}`
+          : native.aapt2Ready
+            ? 'On-device AAPT2 link self-test passed.'
+            : 'On-device AAPT2 linking unavailable; remote/host worker fallback required.',
       },
     );
   }

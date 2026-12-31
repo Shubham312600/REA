@@ -512,7 +512,7 @@ async function startServer() {
     if (bearerSid && isValidHex64Token(bearerSid)) {
       const gh = getGitHubSession(bearerSid);
       if (gh) {
-        const ownerId = `gh:${gh.user.id}`;
+        const ownerId = `gh:${gh.user.login}`;
         rememberOwnerSession(ownerId, bearerSid);
         return {
           ownerId,
@@ -534,7 +534,7 @@ async function startServer() {
     if (typeof cookieSid === 'string' && isValidHex64Token(cookieSid)) {
       const gh = getGitHubSession(cookieSid);
       if (gh) {
-        const ownerId = `gh:${gh.user.id}`;
+        const ownerId = `gh:${gh.user.login}`;
         rememberOwnerSession(ownerId, cookieSid);
         return {
           ownerId,
@@ -732,15 +732,21 @@ async function startServer() {
         store: false,
       });
 
-      const steps = Array.isArray(interaction.steps)
-        ? interaction.steps.filter((s) => Boolean(s && typeof s === 'object'))
+      const completed = interaction as {
+        id?: string;
+        status?: string;
+        steps?: unknown[];
+        output_text?: string;
+      };
+      const steps = Array.isArray(completed.steps)
+        ? completed.steps.filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
         : [];
-      const outputText = extractCombinedOutputText(steps, interaction.output_text);
+      const outputText = extractCombinedOutputText(steps, completed.output_text);
 
       res.json({
         ok: true,
-        id: interaction.id,
-        status: interaction.status,
+        id: completed.id,
+        status: completed.status,
         model: REA_AI_MODEL,
         steps,
         output_text: outputText,
@@ -858,14 +864,20 @@ async function startServer() {
         store: false,
       });
 
-      const steps = Array.isArray(interaction.steps)
-        ? interaction.steps.filter((s) => Boolean(s && typeof s === 'object'))
+      const completed = interaction as {
+        id?: string;
+        status?: string;
+        steps?: unknown[];
+        output_text?: string;
+      };
+      const steps = Array.isArray(completed.steps)
+        ? completed.steps.filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
         : [];
-      const outputText = extractCombinedOutputText(steps, interaction.output_text);
+      const outputText = extractCombinedOutputText(steps, completed.output_text);
 
       writeEvent('meta', {
-        id: interaction.id,
-        status: interaction.status,
+        id: completed.id,
+        status: completed.status,
         model: REA_AI_MODEL,
       });
 
@@ -879,8 +891,8 @@ async function startServer() {
 
       writeEvent('done', {
         ok: true,
-        id: interaction.id,
-        status: interaction.status,
+        id: completed.id,
+        status: completed.status,
         model: REA_AI_MODEL,
         steps,
         output_text: outputText,
@@ -2181,7 +2193,9 @@ async function startServer() {
       res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
       res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('X-REA-Artifact-Sha256', art.sha256Hex);
-      res.setHeader('X-REA-Signer-Cert-Sha256', art.signerCertSha256);
+      if (art.signerCertSha256) {
+        res.setHeader('X-REA-Signer-Cert-Sha256', art.signerCertSha256);
+      }
       const contentLen = upstream.headers.get('content-length');
       if (contentLen) res.setHeader('Content-Length', contentLen);
       const acceptRanges = upstream.headers.get('accept-ranges');

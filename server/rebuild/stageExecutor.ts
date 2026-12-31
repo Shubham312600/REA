@@ -19,6 +19,7 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
+  readFileSync,
   readSync,
   renameSync,
   rmSync,
@@ -27,6 +28,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { unzipSync, zipSync } from 'fflate';
 import { inspectApkFile, verifyApkMatchesExpectedEvidence } from './apkByteInspector';
 import { resolveSafeContainedPath, sha256HexBuffer, sha256HexFile } from './artifactStore';
 import type { RebuildServiceResult } from './contracts';
@@ -731,9 +733,86 @@ export function createHostStageExecutor(
               };
             }
           }
+          const assembledDexPath =
+            typeof params.payload.assembledDexRelativePath === 'string' &&
+            params.payload.assembledDexRelativePath.trim()
+              ? resolveInput('assembledDexRelativePath')
+              : null;
+          if (
+            typeof params.payload.assembledDexRelativePath === 'string' &&
+            params.payload.assembledDexRelativePath.trim() &&
+            !assembledDexPath
+          ) {
+            return {
+              ok: false,
+              code: 'INVALID_STAGE_PATH',
+              status: 400,
+              message: 'assembledDexRelativePath escapes worker workspace.',
+            };
+          }
+          const expectedAssembledDexSha256 =
+            typeof params.payload.expectedAssembledDexSha256 === 'string' &&
+            /^[0-9a-fA-F]{64}$/.test(params.payload.expectedAssembledDexSha256.trim())
+              ? params.payload.expectedAssembledDexSha256.trim().toLowerCase()
+              : null;
+          let verifiedAssembledDexDigest: { sha256Hex: string; byteSize: number } | null = null;
+          let injectedAssembledDex = false;
+          if (assembledDexPath && usingDefaultExec) {
+            if (!existsSync(assembledDexPath)) {
+              return {
+                ok: false,
+                code: 'ASSEMBLED_DEX_MISSING',
+                status: 400,
+                message: 'Referenced assembledDexRelativePath does not exist on disk.',
+              };
+            }
+            const dexBuf = readFileSync(assembledDexPath);
+            if (
+              dexBuf.length < 112 ||
+              dexBuf[0] !== 0x64 ||
+              dexBuf[1] !== 0x65 ||
+              dexBuf[2] !== 0x78 ||
+              dexBuf[3] !== 0x0a
+            ) {
+              return {
+                ok: false,
+                code: 'ASSEMBLED_DEX_CORRUPT',
+                status: 400,
+                message: 'Referenced assembledDexRelativePath does not have a valid DEX magic header.',
+              };
+            }
+            const dexSha = sha256HexBuffer(dexBuf);
+            if (expectedAssembledDexSha256 && dexSha.toLowerCase() !== expectedAssembledDexSha256) {
+              return {
+                ok: false,
+                code: 'ASSEMBLED_DEX_DIGEST_MISMATCH',
+                status: 400,
+                message: 'Upstream assembled classes.dex SHA-256 mismatch.',
+              };
+            }
+            verifiedAssembledDexDigest = { sha256Hex: dexSha, byteSize: dexBuf.length };
+
+            if (existsSync(outApk)) {
+              const apkBytes = readFileSync(outApk);
+              const entries = unzipSync(new Uint8Array(apkBytes));
+              entries['classes.dex'] = new Uint8Array(dexBuf);
+              const rebuiltZip = zipSync(entries, { level: 6 });
+              const tmpApk = `${outApk}.dexinject.tmp`;
+              const tmpFd = openSync(tmpApk, 'w');
+              try {
+                writeSync(tmpFd, rebuiltZip);
+                fsyncSync(tmpFd);
+              } finally {
+                closeSync(tmpFd);
+              }
+              renameSync(tmpApk, outApk);
+              injectedAssembledDex = true;
+            }
+          }
           const digest = await readOutputFileDigestIfExists(outApk);
           // Honest handoff reporting: apktool b reads staging/res directly and does NOT
-          // inject a separate compiled-resources.zip archive. Never claim consumption that did not occur.
+          // inject a separate compiled-resources.zip archive. Assembled classes.dex IS injected
+          // directly into the output APK ZIP when assembledDexRelativePath is provided.
           return {
             ok: true,
             data: {
@@ -745,10 +824,14 @@ export function createHostStageExecutor(
                 resourceRebuildMode: 'apktool_direct_res',
                 consumedCompiledResources: false,
                 compiledResourcesVerifiedNotInjected: Boolean(verifiedCompiledResourcesDigest),
+                consumedAssembledDex: injectedAssembledDex,
+                assembledDexSha256: verifiedAssembledDexDigest?.sha256Hex ?? null,
                 consumedArtifactsManifest: {
                   mode: 'apktool_direct_res',
                   directInputStagingDir: params.payload.stagingDirRelativePath ?? null,
                   verifiedUpstreamCompiledResourcesSha256: verifiedCompiledResourcesDigest?.sha256Hex ?? null,
+                  injectedAssembledDex,
+                  assembledDexSha256: verifiedAssembledDexDigest?.sha256Hex ?? null,
                   outputSha256Hex: digest?.sha256Hex ?? null,
                   outputByteSize: digest?.byteSize ?? null,
                 },

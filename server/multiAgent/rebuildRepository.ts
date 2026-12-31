@@ -202,6 +202,16 @@ export function createPostgresApkRebuildRepository(pool: SqlPoolLike): SharedApk
         hasResourceEdits: Boolean(row['has_resource_edits']),
         hasManifestEdits: Boolean(row['has_manifest_edits']),
         hasSmaliEdits: Boolean(row['has_smali_edits']),
+        overlayArtifactId:
+          typeof row['overlay_artifact_id'] === 'string' ? row['overlay_artifact_id'] : null,
+        edits: asJsonValue(row['edits_json'], []),
+        transformations: asJsonValue(row['transformations_json'], []),
+        allowUnsignedOutput: Boolean(row['allow_unsigned_output']),
+        splitEntries: asJsonValue(row['split_entries_json'], []),
+        smaliDirRelativePath:
+          typeof row['smali_dir_relative_path'] === 'string'
+            ? row['smali_dir_relative_path']
+            : null,
         status: String(row['status'] ?? 'QUEUED') as SharedApkRebuildRecord['status'],
         workerJobId: typeof row['worker_job_id'] === 'string' ? row['worker_job_id'] : null,
         retryCount: asNumber(row['retry_count'], 0),
@@ -314,14 +324,17 @@ export function createPostgresApkRebuildRepository(pool: SqlPoolLike): SharedApk
                build_id, owner_id, project_id, idempotency_key, initiated_by, mode, target_format,
                source_apk_sha256, signing_profile_id, revision_ids_json,
                has_resource_edits, has_manifest_edits, has_smali_edits,
+               overlay_artifact_id, edits_json, transformations_json,
+               allow_unsigned_output, split_entries_json, smali_dir_relative_path,
                status, worker_job_id, retry_count, max_retries, planned_steps_json,
                output_artifact_json, error_code, error_message, correlation_id,
                dispatch_outbox_status, dispatch_attempts, last_dispatch_error,
                attempt_number, last_event_seq, seen_event_ids_json, last_heartbeat_at_ms,
                release_decision, row_version, created_at_ms, updated_at_ms
              ) VALUES (
-               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,
-               $19::jsonb,$20,$21,$22,$23,$24,$25,$26,$27,$28::jsonb,$29,'NO-GO',$30,$31,$32
+               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15::jsonb,$16::jsonb,
+               $17,$18::jsonb,$19,$20,$21,$22,$23,$24::jsonb,
+               $25::jsonb,$26,$27,$28,$29,$30,$31,$32,$33,$34::jsonb,$35,'NO-GO',$36,$37,$38
              )`,
             [
               record.buildId,
@@ -337,6 +350,12 @@ export function createPostgresApkRebuildRepository(pool: SqlPoolLike): SharedApk
               record.hasResourceEdits,
               record.hasManifestEdits,
               record.hasSmaliEdits,
+              record.overlayArtifactId ?? null,
+              JSON.stringify(record.edits ?? []),
+              JSON.stringify(record.transformations ?? []),
+              Boolean(record.allowUnsignedOutput),
+              JSON.stringify(record.splitEntries ?? []),
+              record.smaliDirRelativePath ?? null,
               record.status,
               record.workerJobId,
               record.retryCount,

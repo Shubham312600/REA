@@ -42,6 +42,8 @@ export interface MobileBaksmaliEscalationResult {
   apiLevel?: number;
   evidenceType?: string;
   classesRequested?: string[];
+  /** Real Smali source text read back from on-device baksmali output files, keyed by class descriptor. */
+  smaliByDescriptor?: Record<string, string>;
   note: string;
 }
 
@@ -250,6 +252,28 @@ export async function tryRouteDecompileToNativeBaksmali(params: {
     };
   }
 
+  const smaliByDescriptor: Record<string, string> = {};
+  if (
+    cleanClasses &&
+    cleanClasses.length > 0 &&
+    typeof params.nativeBridge.readBuildTextFile === 'function'
+  ) {
+    for (const descriptor of cleanClasses.slice(0, 24)) {
+      const inner = descriptor.slice(1, -1);
+      if (!inner || inner.includes('..') || inner.startsWith('/') || inner.includes('\\')) continue;
+      const smaliRelPath = `${dis.data.outputDirRelativePath}/${inner}.smali`;
+      const readRes = await params.nativeBridge.readBuildTextFile({
+        projectId,
+        snapshotId,
+        relativePath: smaliRelPath,
+      });
+      if (readRes.ok && readRes.data.read && readRes.data.content.trim().length > 0) {
+        smaliByDescriptor[descriptor] = readRes.data.content;
+      }
+    }
+  }
+  const hydratedCount = Object.keys(smaliByDescriptor).length;
+
   return {
     escalated: true,
     provider: 'native_baksmali',
@@ -259,6 +283,7 @@ export async function tryRouteDecompileToNativeBaksmali(params: {
     apiLevel: dis.data.apiLevel,
     evidenceType: dis.data.evidenceType,
     ...(cleanClasses && cleanClasses.length > 0 ? { classesRequested: cleanClasses } : {}),
-    note: `Auto-routed ${cleanClasses?.length ? `${cleanClasses.length} class(es)` : dexFileName} to on-device Google baksmali (${dis.data.smaliFileCount} Smali file(s) written to ${dis.data.outputDirRelativePath}).`,
+    ...(hydratedCount > 0 ? { smaliByDescriptor } : {}),
+    note: `Auto-routed ${cleanClasses?.length ? `${cleanClasses.length} class(es)` : dexFileName} to on-device Google baksmali (${dis.data.smaliFileCount} Smali file(s) written to ${dis.data.outputDirRelativePath}${hydratedCount > 0 ? `, ${hydratedCount} hydrated back into viewer` : ''}).`,
   };
 }

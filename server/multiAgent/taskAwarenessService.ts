@@ -1,5 +1,5 @@
 import type {
-  SpecialistDepartment,
+  SpecialistDepartmentId,
   SpecialistRoleId,
   WorkforceTaskNode,
 } from '../../src/features/ai/multiAgent/index.ts';
@@ -158,7 +158,7 @@ export interface BlockingQuestionRecord {
   taskId: string | null;
   fromWorkerId: string;
   toIdentity: string;
-  department: SpecialistDepartment | null;
+  department: SpecialistDepartmentId | null;
   question: string;
   blocking: boolean;
   timeoutMs: number;
@@ -1108,7 +1108,7 @@ export class TaskAwarenessService {
     taskId?: string | null;
     fromWorkerId: string;
     toIdentity: string;
-    department?: SpecialistDepartment | null;
+    department?: SpecialistDepartmentId | null;
     question: string;
     blocking?: boolean;
     timeoutMs?: number;

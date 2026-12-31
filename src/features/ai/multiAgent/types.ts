@@ -608,7 +608,7 @@ export interface ProviderUsageRecord {
   agentId: AgentId;
   provider: string;
   model: string;
-  credentialSource: 'role_key' | 'shared_fallback' | 'missing';
+  credentialSource: 'role_key' | 'parent_role_key' | 'shared_fallback' | 'missing';
   ok: boolean;
   errorCode: string | null;
   httpStatus: number | null;

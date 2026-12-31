@@ -18,6 +18,117 @@ export type NativeBuildResult<T> =
   | { ok: true; data: T }
   | { ok: false; code: string; message: string };
 
+export type Aapt2ReadinessState =
+  | 'NOT_PACKAGED'
+  | 'UNSUPPORTED_ABI'
+  | 'LIBRARY_LOAD_FAILED'
+  | 'JNI_INITIALIZATION_FAILED'
+  | 'COMPILE_SELF_TEST_FAILED'
+  | 'LINK_SELF_TEST_FAILED'
+  | 'LOCAL_COMPILE_READY'
+  | 'LOCAL_LINK_READY'
+  | 'LOCAL_RESOURCE_TOOLCHAIN_READY';
+
+export type Aapt2ErrorCode =
+  | 'AAPT2_NOT_PACKAGED'
+  | 'AAPT2_UNSUPPORTED_ABI'
+  | 'AAPT2_LIBRARY_LOAD_FAILED'
+  | 'AAPT2_JNI_INIT_FAILED'
+  | 'AAPT2_COMPILE_FAILED'
+  | 'AAPT2_LINK_FAILED'
+  | 'AAPT2_INPUT_INVALID'
+  | 'AAPT2_OUTPUT_INVALID'
+  | 'AAPT2_CANCELLED'
+  | 'AAPT2_TIMEOUT'
+  | 'AAPT2_RESOURCE_LIMIT'
+  | 'AAPT2_INTERNAL_ERROR';
+
+export interface Aapt2CapabilityStatus {
+  state: Aapt2ReadinessState;
+  packagedForDeviceAbi: boolean;
+  libraryLoadable: boolean;
+  jniInitialized: boolean;
+  compileSelfTestPassed: boolean;
+  linkSelfTestPassed: boolean;
+  localResourceCompileReady: boolean;
+  localResourceLinkReady: boolean;
+  version: string | null;
+  abi: string | null;
+  failureCode: Aapt2ErrorCode | null;
+  message: string;
+}
+
+export interface Aapt2CompileRequest {
+  projectId: string;
+  snapshotId: string;
+  operationId: string;
+  inputFiles: string[];
+  resourceRoot: string;
+  outputDirectory: string;
+  includeDirectories?: string[];
+  pseudoLocalize?: boolean;
+  timeoutMs?: number;
+}
+
+export interface Aapt2CompileResult {
+  success: boolean;
+  operationId: string;
+  stage: 'COMPILE';
+  outputDirectory: string;
+  compiledFiles: string[];
+  outputSha256s: Record<string, string>;
+  diagnostics: string[];
+  durationMs: number;
+  version: string;
+  abi: string;
+  evidenceType: string;
+}
+
+export interface Aapt2LinkRequest {
+  projectId: string;
+  snapshotId: string;
+  operationId: string;
+  compiledResourceFiles: string[];
+  manifest: string;
+  resourceDirectories?: string[];
+  assetsDirectory?: string;
+  androidJar: string;
+  outputApk: string;
+  packageId?: number;
+  minSdk?: number;
+  targetSdk?: number;
+  timeoutMs?: number;
+}
+
+export interface Aapt2LinkResult {
+  success: boolean;
+  operationId: string;
+  stage: 'LINK';
+  outputApk: string;
+  byteSize: number;
+  sha256Hex: string;
+  diagnostics: string[];
+  durationMs: number;
+  version: string;
+  abi: string;
+  evidenceType: string;
+}
+
+export interface Aapt2CancelResult {
+  operationId: string;
+  cancellationRequested: boolean;
+  evidenceType: string;
+}
+
+export interface NativeReadBuildTextFileResult {
+  read: boolean;
+  relativePath: string;
+  content: string;
+  byteSize: number;
+  sha256Hex: string;
+  evidenceType: string;
+}
+
 export interface NativeApkBuilderToolchainStatus {
   pluginId: string;
   pluginVersion: string;
@@ -26,6 +137,7 @@ export interface NativeApkBuilderToolchainStatus {
   smaliReady: boolean;
   baksmaliReady: boolean;
   aapt2Ready: boolean;
+  aapt2?: Aapt2CapabilityStatus;
   apksigReady: boolean;
   dexAndSignReady: boolean;
   fullLocalBuildReady: boolean;
@@ -137,6 +249,7 @@ export interface NativeBuildToolchainProbe {
   };
   dexAndSignReady: boolean;
   localCompilerReady: boolean;
+  aapt2?: Aapt2CapabilityStatus;
   rootRequired: boolean;
   evidenceType: string;
 }
@@ -218,7 +331,15 @@ export interface ReaApkBuilderNativePlugin {
     apiLevel?: number;
     classes?: string[];
   }): Promise<NativeDexDisassembleResult>;
-  compileResources(opts: Record<string, unknown>): Promise<unknown>;
+  compileResources(opts: Record<string, unknown> | Aapt2CompileRequest): Promise<Aapt2CompileResult>;
+  linkResources?(opts: Aapt2LinkRequest): Promise<Aapt2LinkResult>;
+  selfTestAapt2?(): Promise<Aapt2CapabilityStatus>;
+  cancelAapt2Operation?(opts: { operationId: string }): Promise<Aapt2CancelResult>;
+  readBuildTextFile?(opts: {
+    projectId: string;
+    snapshotId: string;
+    relativePath: string;
+  }): Promise<NativeReadBuildTextFileResult>;
   signApk(opts: NativeSignApkRequest): Promise<NativeSignApkResult>;
   verifyApk(opts: {
     projectId: string;
@@ -279,7 +400,17 @@ export interface NativeApkBuildBridge {
     apiLevel?: number;
     classes?: string[];
   }): Promise<NativeBuildResult<NativeDexDisassembleResult>>;
-  compileResources(opts: Record<string, unknown>): Promise<NativeBuildResult<unknown>>;
+  compileResources(
+    opts: Record<string, unknown> | Aapt2CompileRequest,
+  ): Promise<NativeBuildResult<Aapt2CompileResult>>;
+  linkResources?(opts: Aapt2LinkRequest): Promise<NativeBuildResult<Aapt2LinkResult>>;
+  selfTestAapt2?(): Promise<NativeBuildResult<Aapt2CapabilityStatus>>;
+  cancelAapt2Operation?(opts: { operationId: string }): Promise<NativeBuildResult<Aapt2CancelResult>>;
+  readBuildTextFile?(opts: {
+    projectId: string;
+    snapshotId: string;
+    relativePath: string;
+  }): Promise<NativeBuildResult<NativeReadBuildTextFileResult>>;
   signApk(opts: NativeSignApkRequest): Promise<NativeBuildResult<NativeSignApkResult>>;
   verifyApk(opts: {
     projectId: string;
@@ -424,6 +555,50 @@ export function createNativeApkBuildBridge(options?: {
 
     compileResources(opts) {
       return invoke((p) => p.apkBuilder.compileResources(opts));
+    },
+
+    linkResources(opts) {
+      return invoke((p) => {
+        if (typeof p.apkBuilder.linkResources !== 'function') {
+          throw Object.assign(new Error('Native plugin does not implement linkResources.'), {
+            code: 'AAPT2_NOT_PACKAGED',
+          });
+        }
+        return p.apkBuilder.linkResources(opts);
+      });
+    },
+
+    selfTestAapt2() {
+      return invoke((p) => {
+        if (typeof p.apkBuilder.selfTestAapt2 !== 'function') {
+          throw Object.assign(new Error('Native plugin does not implement selfTestAapt2.'), {
+            code: 'AAPT2_NOT_PACKAGED',
+          });
+        }
+        return p.apkBuilder.selfTestAapt2();
+      });
+    },
+
+    cancelAapt2Operation(opts) {
+      return invoke((p) => {
+        if (typeof p.apkBuilder.cancelAapt2Operation !== 'function') {
+          throw Object.assign(new Error('Native plugin does not implement cancelAapt2Operation.'), {
+            code: 'AAPT2_NOT_PACKAGED',
+          });
+        }
+        return p.apkBuilder.cancelAapt2Operation(opts);
+      });
+    },
+
+    readBuildTextFile(opts) {
+      return invoke((p) => {
+        if (typeof p.apkBuilder.readBuildTextFile !== 'function') {
+          throw Object.assign(new Error('Native plugin does not implement readBuildTextFile.'), {
+            code: 'NATIVE_METHOD_UNAVAILABLE',
+          });
+        }
+        return p.apkBuilder.readBuildTextFile(opts);
+      });
     },
 
     signApk(opts) {

@@ -293,6 +293,8 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
             : undefined;
       }
 
+      let assembledDexRel: string | null = null;
+      let assembledDexSha: string | null = null;
       const needsDexAssemble =
         Boolean(job.smaliDirRelativePath?.trim()) ||
         (job.operations.includes('SMALI_DEX_EDIT') && existsSync(path.join(scratchAbs, 'staging', 'smali')));
@@ -315,13 +317,14 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
           await fail(dexRes.code, dexRes.message, 'ASSEMBLE_DEX');
           return;
         }
-        const dexSha =
+        assembledDexRel = outDexRel;
+        assembledDexSha =
           typeof dexRes.data.output?.sha256Hex === 'string'
             ? dexRes.data.output.sha256Hex
             : null;
         options.queue.recordCheckpoint(job.jobId, {
           stage: 'BUILDING',
-          outputSha256Hex: dexSha,
+          outputSha256Hex: assembledDexSha,
           attempt: (job.retryCount ?? 0) + 1,
           detail: dexRes.data.detail,
         });
@@ -338,6 +341,8 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
           outputApkRelativePath: unsignedApkRel,
           ...(compiledResourcesRel ? { compiledResourcesRelativePath: compiledResourcesRel } : {}),
           ...(compiledResourcesSha ? { expectedCompiledResourcesSha256: compiledResourcesSha } : {}),
+          ...(assembledDexRel ? { assembledDexRelativePath: assembledDexRel } : {}),
+          ...(assembledDexSha ? { expectedAssembledDexSha256: assembledDexSha } : {}),
         },
       });
       if (!packageRes.ok) {

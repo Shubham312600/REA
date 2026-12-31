@@ -44,7 +44,7 @@ export const EXPECTED_REBUILD_TABLES = [
   'apk_rebuild_audit_events',
 ];
 
-export const EXPECTED_MIN_MIGRATIONS = 18;
+export const EXPECTED_MIN_MIGRATIONS = 19;
 export const EXPECTED_WORKFORCE_CONSTRAINTS = ['ai_runs_autonomy_level_check'];
 
 const DEFAULT_MIGRATIONS_DIR = path.resolve(

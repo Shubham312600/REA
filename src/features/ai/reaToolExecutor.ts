@@ -307,6 +307,10 @@ async function ensureDecompilation(
     (percent, detail) => {
       ctx.onToolProgress?.(`Decompiling (${Math.round(percent)}%): ${detail}`);
     },
+    {
+      nativeBuildBridge: ctx.nativeBuildBridge ?? createNativeApkBuildBridge(),
+      autoEscalateNativeBaksmali: true,
+    },
   );
 
   ctx.recordJob?.({
@@ -1150,15 +1154,24 @@ export async function executeReaTool(
           }
         }
 
+        const hydratedSmali =
+          !latestRev && nativeBaksmaliEscalation?.escalated
+            ? nativeBaksmaliEscalation.smaliByDescriptor?.[cls.descriptor]
+            : undefined;
+        const effectiveSmaliCode = hydratedSmali ?? smaliCode;
+        const smaliProvider: 'working_copy_revision' | 'native_baksmali' | 'js_disassembler' =
+          latestRev ? 'working_copy_revision' : hydratedSmali ? 'native_baksmali' : 'js_disassembler';
+
         return {
           ok: true,
-          summary: `Read ${cls.effectiveDisplayName}${latestRev ? ` (Smali rev #${latestRev.workingRevisionNumber})` : ''}${nativeBaksmaliEscalation?.escalated ? ' [auto-escalated to on-device baksmali]' : completeness.shouldEscalateToBaksmali ? ' [JS limit hit — baksmali recommended]' : ''}.`,
+          summary: `Read ${cls.effectiveDisplayName}${latestRev ? ` (Smali rev #${latestRev.workingRevisionNumber})` : ''}${hydratedSmali ? ' [full Smali from on-device baksmali]' : nativeBaksmaliEscalation?.escalated ? ' [auto-escalated to on-device baksmali]' : completeness.shouldEscalateToBaksmali ? ' [JS limit hit — baksmali recommended]' : ''}.`,
           data: {
             classId: cls.classId,
             descriptor: cls.descriptor,
             editableArtifactPath: smaliKey,
             hasWorkingCopyEdit: Boolean(latestRev),
             workingRevisionNumber: latestRev?.workingRevisionNumber ?? null,
+            smaliProvider,
             superClass: cls.superClassDescriptor,
             interfaces: cls.interfaces,
             accessFlags: cls.accessFlags,
@@ -1166,7 +1179,7 @@ export async function executeReaTool(
             methods: cls.methods.slice(0, 80).map((m) => ({ name: m.name, descriptor: m.descriptor, displayName: m.displayName, accessFlags: m.accessFlags })),
             stringConstants: cls.stringConstants.slice(0, 80),
             javaLike: format === 'SMALI' ? undefined : sliceLines(cls.javaLikeCode, startLine, maxLines),
-            smali: format === 'JAVA_LIKE' ? undefined : sliceLines(smaliCode, startLine, maxLines),
+            smali: format === 'JAVA_LIKE' ? undefined : sliceLines(effectiveSmaliCode, startLine, maxLines),
             decompileCompleteness: completeness,
             ...(nativeBaksmaliEscalation ? { nativeBaksmaliEscalation } : {}),
           },

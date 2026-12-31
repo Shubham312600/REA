@@ -6,7 +6,7 @@ import {
   type IntelligenceNode,
   type ProjectIntelligenceGraph,
 } from '../../../src/features/analysis/projectIntelligenceGraph.ts';
-import type { CallGraphModel } from '../../../src/engines/callGraphEngine.ts';
+import type { CallGraphModel } from '../../../src/core/models.ts';
 import type { StoredRepoSymbol } from './scanner.ts';
 import type { SupportedRepoLanguage } from './parser.ts';
 

@@ -146,7 +146,12 @@ describe('APK Build Batch 2: On-Device Compiler Dependencies & ReaApkBuilderPlug
     assert.match(codeOnly, /Arrays\.fill\(storePassChars,\s*'\\u0000'\)/);
     assert.match(codeOnly, /Arrays\.fill\(keyPassChars,\s*'\\u0000'\)/);
     assert.match(codeOnly, /ApkVerifier\.Builder\(tmpOut\)\.build\(\)\.verify\(\)/);
-    assert.match(codeOnly, /TOOLCHAIN_DEPENDENCY_MISSING/);
+    assert.match(codeOnly, /ReaAapt2Bridge\.runSelfTest\(context\)/);
+    const bridgeCode = readFileSync('native/android/aapt2/kotlin/ReaAapt2Bridge.kt', 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '');
+    assert.match(bridgeCode, /AAPT2_NOT_PACKAGED/);
+    assert.equal(/ProcessBuilder|Runtime\.getRuntime\(\)\.exec/.test(bridgeCode), false);
     assert.match(codeOnly, /put\("originalPrivateKeyRecoverable", false\)/);
     assert.match(codeOnly, /put\("rootRequired", false\)/);
     assert.equal(
@@ -162,7 +167,7 @@ describe('APK Build Batch 2: On-Device Compiler Dependencies & ReaApkBuilderPlug
     const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
     assert.match(codeOnly, /put\("dexAndSignReady", dexAndSignReady\)/);
     assert.match(codeOnly, /put\("localCompilerReady", localCompilerReady\)/);
-    assert.match(codeOnly, /dexAndSignReady && aapt2Present/);
-    assert.match(codeOnly, /put\("pluginVersion", "1\.3\.0"\)/);
+    assert.match(codeOnly, /dexAndSignReady && aapt2Verified/);
+    assert.match(codeOnly, /put\("pluginVersion", "1\.4\.0"\)/);
   });
 });

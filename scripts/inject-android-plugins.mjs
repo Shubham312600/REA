@@ -293,9 +293,41 @@ dependencies {
  * Injects official Google Maven pure-JVM APK build dependencies (`apksig` and
  * `com.android.tools.smali:*`) plus duplicate META-INF resource exclusions so
  * `ReaApkBuilderPlugin` compiles and packages cleanly under AGP 8/9 & Java 17/21.
- * Note: ABI-matched native `libaapt2.so` is NOT published on Google Maven and must
- * be supplied separately via `jniLibs/<abi>/libaapt2.so` if on-device linking is desired.
+ * Note: Android-compatible native `librea_aapt2.so` (linked against pinned AOSP AAPT2
+ * via `native/android/aapt2/CMakeLists.txt`) is NOT published on Google Maven and must
+ * be built and placed per supported ABI under `jniLibs/<abi>/librea_aapt2.so`.
  */
+export function verifyAapt2ElfAbi(elfBytes, expectedAbi) {
+  const EXPECTED_MACHINE = {
+    'arm64-v8a': 183, // EM_AARCH64
+    'armeabi-v7a': 40, // EM_ARM
+    'x86_64': 62, // EM_X86_64
+  };
+  const expectedMachine = EXPECTED_MACHINE[expectedAbi];
+  if (!expectedMachine) {
+    return { ok: false, code: 'AAPT2_UNSUPPORTED_ABI', message: `Unsupported ABI: ${expectedAbi}` };
+  }
+  if (!elfBytes || elfBytes.length < 20) {
+    return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: 'Binary too short to be a valid ELF shared library.' };
+  }
+  if (
+    elfBytes[0] !== 0x7f ||
+    elfBytes[1] !== 0x45 ||
+    elfBytes[2] !== 0x4c ||
+    elfBytes[3] !== 0x46
+  ) {
+    return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: 'Missing ELF magic header.' };
+  }
+  const machine = elfBytes[18] | (elfBytes[19] << 8);
+  if (machine !== expectedMachine) {
+    return {
+      ok: false,
+      code: 'AAPT2_UNSUPPORTED_ABI',
+      message: `ELF e_machine (${machine}) does not match expected ${expectedAbi} (${expectedMachine}).`,
+    };
+  }
+  return { ok: true, abi: expectedAbi, machine };
+}
 export function patchAppApkBuildDependencies(content, options = {}) {
   const apksigVersion = resolveApksigVersion(options.apksigVersion);
   const smaliVersion = resolveSmaliVersion(options.smaliVersion);
@@ -739,6 +771,10 @@ export function injectAndroidPlugins(repoRoot = process.cwd(), options = {}) {
   }
   for (const file of pluginFiles) {
     copyFileSync(join(sourceDir, file), join(destPluginsDir, file));
+  }
+  const aapt2BridgeSrc = join(repoRoot, 'native', 'android', 'aapt2', 'kotlin', 'ReaAapt2Bridge.kt');
+  if (pluginFiles.includes('ReaApkBuilderPlugin.kt') && existsSync(aapt2BridgeSrc)) {
+    copyFileSync(aapt2BridgeSrc, join(destPluginsDir, 'ReaAapt2Bridge.kt'));
   }
 
   // Build dynamic registration list: always include core 6 + any staged optional Local Execution plugins

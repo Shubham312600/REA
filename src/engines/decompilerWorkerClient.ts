@@ -35,6 +35,11 @@ interface SerializedArscResult {
  * Runs ARSC and DEX parsing inside a dedicated module Web Worker when running in a browser,
  * with automatic safe fallback to synchronous parsing on error or in Node test environments.
  */
+export interface DecompilationWorkerOptions {
+  nativeBuildBridge?: DecompilerParserHooks['nativeBuildBridge'];
+  autoEscalateNativeBaksmali?: boolean;
+}
+
 export async function runDecompilationWithWorker(
   project: InspectorProject,
   extraction: ExtractionReport,
@@ -42,9 +47,16 @@ export async function runDecompilationWithWorker(
   limits: SecurityLimits,
   forceRerun: boolean,
   onProgress: (percent: number, detail: string) => void,
+  options?: DecompilationWorkerOptions,
 ): Promise<DecompilerProjectData> {
   if (typeof Worker === 'undefined' || typeof window === 'undefined') {
-    return runDecompilation(project, extraction, activeMapping, limits, forceRerun, onProgress);
+    const fallbackHooks: DecompilerParserHooks | undefined = options?.nativeBuildBridge
+      ? {
+          nativeBuildBridge: options.nativeBuildBridge,
+          autoEscalateNativeBaksmali: options.autoEscalateNativeBaksmali,
+        }
+      : undefined;
+    return runDecompilation(project, extraction, activeMapping, limits, forceRerun, onProgress, fallbackHooks);
   }
 
   let worker: Worker | null = null;
@@ -141,6 +153,12 @@ export async function runDecompilationWithWorker(
       }
       return raw;
     },
+    ...(options?.nativeBuildBridge
+      ? {
+          nativeBuildBridge: options.nativeBuildBridge,
+          autoEscalateNativeBaksmali: options.autoEscalateNativeBaksmali,
+        }
+      : {}),
   };
 
   try {

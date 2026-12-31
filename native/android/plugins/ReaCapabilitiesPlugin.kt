@@ -156,16 +156,19 @@ class ReaCapabilitiesPlugin : Plugin() {
                 }
             }
 
-            val aapt2Present = hasNativeLibrary("libaapt2.so")
+            val aapt2Status = ReaAapt2Bridge.runSelfTest(ctx)
+            val aapt2CompileReady = aapt2Status.optBoolean("localResourceCompileReady", false)
+            val aapt2LinkReady = aapt2Status.optBoolean("localResourceLinkReady", false)
+            val aapt2Verified = aapt2CompileReady && aapt2LinkReady
             val smaliPresent = hasClass("com.android.tools.smali.smali.Smali") || hasClass("org.jf.smali.Smali")
             val baksmaliPresent = hasClass("com.android.tools.smali.baksmali.Baksmali") || hasClass("org.jf.baksmali.Baksmali")
             val apksigPresent = hasClass("com.android.apksig.ApkSigner") && hasClass("com.android.apksig.ApkVerifier")
             val zipPresent = hasClass("java.util.zip.ZipOutputStream")
             val dexAndSignReady = zipPresent && smaliPresent && baksmaliPresent && apksigPresent
-            val localCompilerReady = dexAndSignReady && aapt2Present
+            val localCompilerReady = dexAndSignReady && aapt2Verified
 
             val observedNativeTools = JSObject().apply {
-                put("aapt2", aapt2Present)
+                put("aapt2", aapt2Verified)
                 put("smali", smaliPresent)
                 put("baksmali", baksmaliPresent)
                 put("apksig", apksigPresent)
@@ -173,7 +176,7 @@ class ReaCapabilitiesPlugin : Plugin() {
 
             val result = JSObject().apply {
                 put("pluginId", "ReaCapabilities")
-                put("pluginVersion", "1.3.0")
+                put("pluginVersion", "1.4.0")
                 put("sdkInt", Build.VERSION.SDK_INT)
                 put("release", Build.VERSION.RELEASE ?: "unknown")
                 put("supportedAbis", abis)
@@ -186,6 +189,7 @@ class ReaCapabilitiesPlugin : Plugin() {
                 put("nativeLibsDir", ctx.applicationInfo.nativeLibraryDir ?: "")
                 put("canUseJavaZip", zipPresent)
                 put("observedNativeTools", observedNativeTools)
+                put("aapt2", aapt2Status)
                 put("dexAndSignReady", dexAndSignReady)
                 put("localCompilerReady", localCompilerReady)
                 put("rootRequired", false)

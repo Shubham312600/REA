@@ -136,9 +136,9 @@ export class MissionController {
         planVersion: row.planVersion,
         completedMilestones: [...row.completedMilestones],
         budget: {
-          maxSteps: typeof budget.maxSteps === 'number' ? budget.maxSteps : 40,
-          maxToolCalls: typeof budget.maxToolCalls === 'number' ? budget.maxToolCalls : 60,
-          maxTokens: typeof budget.maxTokens === 'number' ? budget.maxTokens : 200_000,
+          maxConcurrentWorkers:
+            typeof budget.maxConcurrentWorkers === 'number' ? budget.maxConcurrentWorkers : 4,
+          maxTasks: typeof budget.maxTasks === 'number' ? budget.maxTasks : 40,
           maxDurationMs:
             budget.maxDurationMs === null || typeof budget.maxDurationMs === 'number'
               ? (budget.maxDurationMs as number | null)

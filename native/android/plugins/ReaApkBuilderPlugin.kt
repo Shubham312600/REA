@@ -36,8 +36,10 @@ import java.util.concurrent.Executors
  * - Real pure-JVM APK signing (`signApk`) & independent verification (`verifyApk`) via Google's
  *   `com.android.tools.build:apksig` (`ApkSigner` + `ApkVerifier`), supporting `ANDROID_KEYSTORE`
  *   and ephemeral user-supplied keystore files with immediate `char[]` password zeroing.
- * - Honest fail-closed rejection (`TOOLCHAIN_DEPENDENCY_MISSING`) for `compileResources` whenever
- *   an ABI-matched `libaapt2.so` binary is not bundled in `nativeLibraryDir`.
+ * - Real JNI bridge wiring (`ReaAapt2Bridge`) for `compileResources`, `linkResources`,
+ *   `selfTestAapt2`, and `cancelAapt2Operation` backed by runtime self-tests rather than file presence.
+ *   Reports honest `AAPT2_NOT_PACKAGED` until an ABI-matched `librea_aapt2.so` linked against AOSP AAPT2
+ *   is packaged.
  *
  * Security invariants:
  * - Zero shell/process execution (`ProcessBuilder` and `Runtime.exec` are forbidden).
@@ -132,7 +134,10 @@ class ReaApkBuilderPlugin : Plugin() {
             val zipOk = hasClass("java.util.zip.ZipOutputStream")
             val smaliOk = hasClass("com.android.tools.smali.smali.Smali")
             val baksmaliOk = hasClass("com.android.tools.smali.baksmali.Baksmali")
-            val aapt2Ok = hasNativeLib("libaapt2.so")
+            val aapt2Status = ReaAapt2Bridge.runSelfTest(context)
+            val aapt2CompileOk = aapt2Status.optBoolean("localResourceCompileReady", false)
+            val aapt2LinkOk = aapt2Status.optBoolean("localResourceLinkReady", false)
+            val aapt2Ok = aapt2CompileOk && aapt2LinkOk
             val apksigOk = hasClass("com.android.apksig.ApkSigner") && hasClass("com.android.apksig.ApkVerifier")
             val dexAndSignReady = zipOk && smaliOk && baksmaliOk && apksigOk
             val fullLocalBuildReady = dexAndSignReady && aapt2Ok
@@ -146,6 +151,7 @@ class ReaApkBuilderPlugin : Plugin() {
                     put("smaliReady", smaliOk)
                     put("baksmaliReady", baksmaliOk)
                     put("aapt2Ready", aapt2Ok)
+                    put("aapt2", aapt2Status)
                     put("apksigReady", apksigOk)
                     put("dexAndSignReady", dexAndSignReady)
                     put("fullLocalBuildReady", fullLocalBuildReady)
@@ -490,21 +496,255 @@ class ReaApkBuilderPlugin : Plugin() {
     }
 
     /**
-     * Full native AAPT2 resource compilation requires an ABI-matched `libaapt2.so`
-     * binary which is not published on Google Maven. Fails closed honestly unless bundled.
+     * Reads a bounded UTF-8 text file (max 2 MiB) strictly inside
+     * `rea_workspace/projects/<projectId>/builds/<snapshotId>/` (used to hydrate
+     * full Google `baksmali` `.smali` output back into the editor and AI viewer).
+     */
+    @PluginMethod
+    fun readBuildTextFile(call: PluginCall) {
+        val projectId = call.getString("projectId")?.trim() ?: ""
+        val snapshotId = call.getString("snapshotId")?.trim() ?: ""
+        val relativePath = call.getString("relativePath")?.trim() ?: ""
+        val target = resolveScopedBuildFile(projectId, snapshotId, relativePath) ?: run {
+            call.reject("Invalid scoped relativePath.", "INVALID_INPUT")
+            return
+        }
+        buildExecutor.execute {
+            try {
+                if (!target.exists() || !target.isFile) {
+                    call.reject("Requested build file does not exist.", "FILE_NOT_FOUND")
+                    return@execute
+                }
+                val maxBytes = 2L * 1024L * 1024L
+                if (target.length() > maxBytes) {
+                    call.reject("Build text file exceeds 2 MiB read limit.", "PAYLOAD_TOO_LARGE")
+                    return@execute
+                }
+                val content = target.readText(Charsets.UTF_8)
+                call.resolve(
+                    JSObject().apply {
+                        put("read", true)
+                        put("relativePath", relativePath)
+                        put("content", content)
+                        put("byteSize", target.length())
+                        put("sha256Hex", sha256Hex(target))
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    }
+                )
+            } catch (err: Exception) {
+                call.reject("Failed reading build text file: ${err.javaClass.simpleName}", "READ_FAILED")
+            }
+        }
+    }
+
+    /**
+     * Compiles Android XML/resource files via the real native `ReaAapt2Bridge` JNI boundary.
+     * Validates workspace confinement, executes on `buildExecutor`, checks output files exist
+     * and are non-empty, and preserves stable `AAPT2_*` error codes on failure.
      */
     @PluginMethod
     fun compileResources(call: PluginCall) {
-        if (!hasNativeLib("libaapt2.so")) {
-            call.reject(
-                "ABI-matched NDK libaapt2.so resource compiler is not bundled in this Android build yet. Use the optional isolated host rebuild service for full resource linking.",
-                "TOOLCHAIN_DEPENDENCY_MISSING",
-            )
+        val projectId = call.getString("projectId")?.trim() ?: ""
+        val snapshotId = call.getString("snapshotId")?.trim() ?: ""
+        val operationId = call.getString("operationId")?.trim() ?: "aapt2_compile_${System.currentTimeMillis()}"
+        val resourceRoot = call.getString("resourceRoot")?.trim() ?: "res"
+        val outputDirectory = call.getString("outputDirectory")?.trim() ?: "compiled_res"
+        val pseudoLocalize = call.getBoolean("pseudoLocalize", false) ?: false
+        val timeoutMs = (call.getDouble("timeoutMs")?.toLong() ?: 120_000L).coerceIn(1_000L, 600_000L)
+        val inputArr = call.getArray("inputFiles")
+
+        if (!isSafeId(projectId) || !isSafeId(snapshotId)) {
+            call.reject("Invalid projectId or snapshotId.", "AAPT2_INPUT_INVALID")
             return
         }
-        call.reject(
-            "Bundled libaapt2.so detected, but direct native execution stays disabled until verified under Android 12–16 W^X policy.",
-            "NATIVE_AAPT2_EXECUTION_GATED",
+        if (inputArr == null || inputArr.length() == 0) {
+            call.reject("inputFiles must contain at least one scoped resource file.", "AAPT2_INPUT_INVALID")
+            return
+        }
+        val buildRoot = resolveScopedBuildFile(projectId, snapshotId, outputDirectory)?.let {
+            File(workspaceRoot().canonicalFile, "projects/$projectId/builds/$snapshotId").canonicalFile
+        } ?: run {
+            call.reject("Invalid scoped outputDirectory.", "AAPT2_INPUT_INVALID")
+            return
+        }
+
+        val inputList = ArrayList<String>(inputArr.length())
+        for (i in 0 until inputArr.length()) {
+            val rel = inputArr.optString(i, "").trim()
+            if (resolveScopedBuildFile(projectId, snapshotId, rel) == null) {
+                call.reject("Input resource path rejected at index $i.", "AAPT2_INPUT_INVALID")
+                return
+            }
+            inputList.add(rel)
+        }
+
+        buildExecutor.execute {
+            val res = ReaAapt2Bridge.compile(
+                context = context,
+                workspaceRoot = buildRoot,
+                operationId = operationId,
+                inputFiles = inputList.toTypedArray(),
+                resourceRoot = resourceRoot,
+                outputDirectory = outputDirectory,
+                pseudoLocalize = pseudoLocalize,
+                timeoutMs = timeoutMs,
+            )
+            if (!res.optBoolean("success", false)) {
+                val errCode = res.optString("errorCode", "AAPT2_COMPILE_FAILED").ifBlank { "AAPT2_COMPILE_FAILED" }
+                val message = res.optString("message", "On-device AAPT2 compile failed.")
+                call.reject(message, errCode)
+                return@execute
+            }
+
+            val outFilesArr = res.optJSONArray("outputFiles") ?: org.json.JSONArray()
+            if (outFilesArr.length() == 0) {
+                call.reject("AAPT2 compile returned no compiled .flat outputs.", "AAPT2_OUTPUT_INVALID")
+                return@execute
+            }
+            val verifiedFiles = JSArray()
+            val hashes = JSObject()
+            for (i in 0 until outFilesArr.length()) {
+                val rel = outFilesArr.optString(i, "")
+                val f = resolveScopedBuildFile(projectId, snapshotId, rel)
+                if (f == null || !f.exists() || !f.isFile || f.length() == 0L) {
+                    call.reject("Compiled output failed validation: $rel", "AAPT2_OUTPUT_INVALID")
+                    return@execute
+                }
+                verifiedFiles.put(rel)
+                hashes.put(rel, sha256Hex(f))
+            }
+
+            call.resolve(
+                JSObject().apply {
+                    put("success", true)
+                    put("operationId", res.optString("operationId", operationId))
+                    put("stage", "COMPILE")
+                    put("outputDirectory", outputDirectory)
+                    put("compiledFiles", verifiedFiles)
+                    put("outputSha256s", hashes)
+                    put("diagnostics", res.optJSONArray("diagnostics") ?: org.json.JSONArray())
+                    put("durationMs", res.optLong("durationMs", 0L))
+                    put("version", res.optString("version", "unknown"))
+                    put("abi", res.optString("abi", "unknown"))
+                    put("evidenceType", "OBSERVED_DEVICE")
+                }
+            )
+        }
+    }
+
+    /**
+     * Links compiled `.flat` resource artifacts with `AndroidManifest.xml` and `android.jar`
+     * via the real native `ReaAapt2Bridge` JNI boundary.
+     */
+    @PluginMethod
+    fun linkResources(call: PluginCall) {
+        val projectId = call.getString("projectId")?.trim() ?: ""
+        val snapshotId = call.getString("snapshotId")?.trim() ?: ""
+        val operationId = call.getString("operationId")?.trim() ?: "aapt2_link_${System.currentTimeMillis()}"
+        val manifest = call.getString("manifest")?.trim() ?: ""
+        val androidJar = call.getString("androidJar")?.trim() ?: ""
+        val outputApk = call.getString("outputApk")?.trim() ?: "resources.ap_"
+        val packageId = (call.getInt("packageId") ?: 127).coerceIn(1, 127)
+        val minSdk = (call.getInt("minSdk") ?: 23).coerceIn(14, 36)
+        val targetSdk = (call.getInt("targetSdk") ?: 35).coerceIn(minSdk, 36)
+        val timeoutMs = (call.getDouble("timeoutMs")?.toLong() ?: 120_000L).coerceIn(1_000L, 600_000L)
+        val compiledArr = call.getArray("compiledResourceFiles")
+
+        if (!isSafeId(projectId) || !isSafeId(snapshotId)) {
+            call.reject("Invalid projectId or snapshotId.", "AAPT2_INPUT_INVALID")
+            return
+        }
+        if (compiledArr == null || compiledArr.length() == 0) {
+            call.reject("compiledResourceFiles must be non-empty.", "AAPT2_INPUT_INVALID")
+            return
+        }
+        if (
+            resolveScopedBuildFile(projectId, snapshotId, manifest) == null ||
+            resolveScopedBuildFile(projectId, snapshotId, androidJar) == null
+        ) {
+            call.reject("Invalid scoped manifest or androidJar path.", "AAPT2_INPUT_INVALID")
+            return
+        }
+        val outFile = resolveScopedBuildFile(projectId, snapshotId, outputApk) ?: run {
+            call.reject("Invalid scoped outputApk path.", "AAPT2_INPUT_INVALID")
+            return
+        }
+        val buildRoot = File(workspaceRoot().canonicalFile, "projects/$projectId/builds/$snapshotId").canonicalFile
+
+        val compiledList = ArrayList<String>(compiledArr.length())
+        for (i in 0 until compiledArr.length()) {
+            val rel = compiledArr.optString(i, "").trim()
+            if (resolveScopedBuildFile(projectId, snapshotId, rel) == null) {
+                call.reject("Compiled resource path rejected at index $i.", "AAPT2_INPUT_INVALID")
+                return
+            }
+            compiledList.add(rel)
+        }
+
+        buildExecutor.execute {
+            val res = ReaAapt2Bridge.link(
+                context = context,
+                workspaceRoot = buildRoot,
+                operationId = operationId,
+                compiledResourceFiles = compiledList.toTypedArray(),
+                manifest = manifest,
+                androidJar = androidJar,
+                outputApk = outputApk,
+                packageId = packageId,
+                minSdk = minSdk,
+                targetSdk = targetSdk,
+                timeoutMs = timeoutMs,
+            )
+            if (!res.optBoolean("success", false)) {
+                val errCode = res.optString("errorCode", "AAPT2_LINK_FAILED").ifBlank { "AAPT2_LINK_FAILED" }
+                val message = res.optString("message", "On-device AAPT2 link failed.")
+                call.reject(message, errCode)
+                return@execute
+            }
+            if (!outFile.exists() || !outFile.isFile || outFile.length() == 0L) {
+                call.reject("AAPT2 link output is missing or empty.", "AAPT2_OUTPUT_INVALID")
+                return@execute
+            }
+            call.resolve(
+                JSObject().apply {
+                    put("success", true)
+                    put("operationId", res.optString("operationId", operationId))
+                    put("stage", "LINK")
+                    put("outputApk", outputApk)
+                    put("byteSize", outFile.length())
+                    put("sha256Hex", sha256Hex(outFile))
+                    put("diagnostics", res.optJSONArray("diagnostics") ?: org.json.JSONArray())
+                    put("durationMs", res.optLong("durationMs", 0L))
+                    put("version", res.optString("version", "unknown"))
+                    put("abi", res.optString("abi", "unknown"))
+                    put("evidenceType", "OBSERVED_DEVICE")
+                }
+            )
+        }
+    }
+
+    @PluginMethod
+    fun selfTestAapt2(call: PluginCall) {
+        buildExecutor.execute {
+            val force = call.getBoolean("forceRerun", true) ?: true
+            call.resolve(ReaAapt2Bridge.runSelfTest(context, forceRerun = force))
+        }
+    }
+
+    @PluginMethod
+    fun cancelAapt2Operation(call: PluginCall) {
+        val opId = call.getString("operationId")?.trim() ?: ""
+        if (!isSafeId(opId)) {
+            call.reject("Invalid operationId.", "AAPT2_INPUT_INVALID")
+            return
+        }
+        val requested = ReaAapt2Bridge.cancel(context, opId)
+        call.resolve(
+            JSObject().apply {
+                put("operationId", opId)
+                put("cancellationRequested", requested)
+                put("evidenceType", "OBSERVED_DEVICE")
+            }
         )
     }
 
@@ -730,7 +970,11 @@ class ReaApkBuilderPlugin : Plugin() {
                 put("zipAlignApk")
                 put("assembleSmali")
                 put("disassembleDex")
+                put("readBuildTextFile")
                 put("compileResources")
+                put("linkResources")
+                put("selfTestAapt2")
+                put("cancelAapt2Operation")
                 put("signApk")
                 put("verifyApk")
                 put("checkHealth")
@@ -739,9 +983,9 @@ class ReaApkBuilderPlugin : Plugin() {
                 JSObject().apply {
                     put("pluginId", "ReaApkBuilder")
                     put("pluginVersion", PLUGIN_VERSION)
-                    put("contractVersion", 2)
+                    put("contractVersion", 3)
                     put("state", "READY")
-                    put("safeMessage", "Native zipalign, smali/baksmali, and apksig ready; compileResources reports honest missing-dependency status until libaapt2.so is bundled.")
+                    put("safeMessage", "Native zipalign, smali/baksmali, apksig, and readBuildTextFile ready; AAPT2 compile/link use real ReaAapt2Bridge JNI self-tests.")
                     put("supportedOperations", supported)
                     put("evidenceType", "OBSERVED_DEVICE")
                 }

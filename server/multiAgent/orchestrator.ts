@@ -885,16 +885,22 @@ export class MultiAgentOrchestrator {
         for (const task of batch.claimed) {
           const latest = byId.get(task.taskId);
           if (!latest) continue;
-          const mappedStatus =
+          const mappedStatus:
+            | 'CANCELLED'
+            | 'RUNNING'
+            | 'FAILED'
+            | 'READY'
+            | 'COMPLETED'
+            | 'QUEUED'
+            | 'BLOCKED'
+            | 'WAITING_FOR_APPROVAL' =
             latest.status === 'COMPLETED' ||
             latest.status === 'FAILED' ||
             latest.status === 'CANCELLED' ||
             latest.status === 'BLOCKED' ||
-            latest.status === 'PAUSED'
+            latest.status === 'WAITING_FOR_APPROVAL'
               ? latest.status
-              : latest.status === 'WAITING_FOR_APPROVAL'
-                ? 'WAITING_APPROVAL'
-                : 'READY';
+              : 'READY';
           this.allocator.transitionTaskStatus({
             ownerId: run.ownerId,
             taskId: this.workforceTaskId(run.id, task.taskId),

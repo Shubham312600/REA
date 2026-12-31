@@ -176,7 +176,11 @@ describe('APK Build Batch 7: ReaApkBuilderPlugin.kt Hygiene', () => {
     assert.match(codeOnly, /@PluginMethod\s+fun signApk\(/);
     assert.match(codeOnly, /0xd935/);
     assert.match(codeOnly, /16384/);
-    assert.match(codeOnly, /TOOLCHAIN_DEPENDENCY_MISSING/);
+    assert.match(codeOnly, /ReaAapt2Bridge\.compile\(/);
+    const bridgeCode = readFileSync('native/android/aapt2/kotlin/ReaAapt2Bridge.kt', 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '');
+    assert.match(bridgeCode, /AAPT2_NOT_PACKAGED/);
     assert.match(codeOnly, /put\("rootRequired", false\)/);
     assert.equal(/ProcessBuilder|Runtime\.getRuntime\(\)\.exec|QUERY_ALL_PACKAGES|READ_LOGS|MANAGE_EXTERNAL_STORAGE/.test(codeOnly), false);
   });
