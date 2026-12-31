@@ -49,11 +49,46 @@ export type SharedRebuildInitiator = 'chat_ai' | 'team_ai' | 'ui';
 
 export type SharedRebuildStatus =
   | 'QUEUED'
+  | 'DISPATCHING'
+  | 'WORKER_ACCEPTED'
   | 'RUNNING'
+  | 'VERIFYING'
+  | 'BUILD_SUCCEEDED_NOT_VERIFIED'
   | 'READY'
   | 'FAILED'
+  | 'CANCELLING'
   | 'CANCELLED'
+  | 'INTERRUPTED'
+  | 'RECOVERY_PENDING'
   | 'DEAD_LETTER';
+
+export type DispatchOutboxStatus = 'pending' | 'dispatching' | 'dispatched' | 'failed';
+
+export interface SharedRebuildAttemptRecord {
+  attemptNumber: number;
+  workerJobId: string | null;
+  status: SharedRebuildStatus;
+  startedAtEpochMs: number;
+  finishedAtEpochMs: number | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+}
+
+const ALLOWED_SHARED_TRANSITIONS: Record<SharedRebuildStatus, ReadonlySet<SharedRebuildStatus>> = {
+  QUEUED: new Set(['DISPATCHING', 'WORKER_ACCEPTED', 'RUNNING', 'CANCELLING', 'CANCELLED', 'FAILED', 'DEAD_LETTER']),
+  DISPATCHING: new Set(['QUEUED', 'WORKER_ACCEPTED', 'RUNNING', 'INTERRUPTED', 'CANCELLING', 'CANCELLED', 'FAILED']),
+  WORKER_ACCEPTED: new Set(['RUNNING', 'VERIFYING', 'INTERRUPTED', 'CANCELLING', 'CANCELLED', 'FAILED']),
+  RUNNING: new Set(['RUNNING', 'VERIFYING', 'BUILD_SUCCEEDED_NOT_VERIFIED', 'READY', 'INTERRUPTED', 'CANCELLING', 'CANCELLED', 'FAILED']),
+  VERIFYING: new Set(['BUILD_SUCCEEDED_NOT_VERIFIED', 'READY', 'FAILED', 'INTERRUPTED', 'CANCELLING', 'CANCELLED']),
+  BUILD_SUCCEEDED_NOT_VERIFIED: new Set(['VERIFYING', 'READY', 'FAILED', 'CANCELLED']),
+  INTERRUPTED: new Set(['RECOVERY_PENDING', 'QUEUED', 'FAILED', 'DEAD_LETTER']),
+  RECOVERY_PENDING: new Set(['QUEUED', 'FAILED', 'DEAD_LETTER']),
+  CANCELLING: new Set(['CANCELLED', 'FAILED']),
+  READY: new Set([]),
+  FAILED: new Set(['QUEUED', 'DEAD_LETTER']),
+  CANCELLED: new Set([]),
+  DEAD_LETTER: new Set(['QUEUED']),
+};
 
 export type SharedRebuildAction =
   | 'start'
@@ -114,6 +149,15 @@ export interface SharedApkRebuildRecord {
   };
   preservesCoreAgentTopology: true;
   releaseDecision: 'NO-GO';
+  correlationId?: string;
+  dispatchOutboxStatus?: DispatchOutboxStatus;
+  dispatchAttempts?: number;
+  lastDispatchError?: string | null;
+  attemptNumber?: number;
+  attempts?: SharedRebuildAttemptRecord[];
+  lastEventSeq?: number;
+  seenEventIds?: string[];
+  lastHeartbeatAtEpochMs?: number | null;
   createdAtEpochMs: number;
   updatedAtEpochMs: number;
 }
@@ -161,14 +205,16 @@ export type SharedRebuildServiceResult<T> =
   | { ok: false; code: string; status: number; message: string };
 
 export interface SharedApkRebuildServiceOptions {
-  /** Optional JSON file path enabling restart-safe atomic persistence. */
+  /** Optional PostgreSQL repository; takes priority over stateFilePath as source of truth. */
+  repository?: import('./rebuildRepository.ts').SharedApkRebuildRepository | null;
+  /** Optional JSON file path enabling restart-safe atomic persistence when no SQL repository is configured. */
   stateFilePath?: string;
   clock?: () => number;
   maxRetriesDefault?: number;
   /** Optional hook forwarding newly queued jobs into an isolated worker queue. */
   onStartWorkerJob?: (record: SharedApkRebuildRecord) => Promise<{ workerJobId: string } | null>;
-  onCancelWorkerJob?: (workerJobId: string, ownerId: string) => Promise<void>;
-  onRetryWorkerJob?: (workerJobId: string, ownerId: string) => Promise<void>;
+  onCancelWorkerJob?: (workerJobId: string, ownerId: string, projectId?: string, buildId?: string) => Promise<void>;
+  onRetryWorkerJob?: (workerJobId: string, ownerId: string, projectId?: string, buildId?: string) => Promise<void>;
 }
 
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -218,17 +264,53 @@ function deriveDeterministicIdempotencyKey(input: {
 
 export function createSharedApkRebuildService(options: SharedApkRebuildServiceOptions = {}) {
   const clock = options.clock ?? (() => Date.now());
-  const stateFilePath = options.stateFilePath ? path.resolve(options.stateFilePath) : null;
+  const repository = options.repository ?? null;
+  const stateFilePath = !repository && options.stateFilePath ? path.resolve(options.stateFilePath) : null;
   const maxRetriesDefault = Math.max(0, Math.min(options.maxRetriesDefault ?? 2, 5));
 
   const records = new Map<string, SharedApkRebuildRecord>();
   const idempotencyIndex = new Map<string, string>(); // `${ownerId}::${projectId}::${idempotencyKey}` -> buildId
+  let writeChain: Promise<void> = Promise.resolve();
+  let lastPersistenceError: string | null = null;
 
   function makeIdemKey(ownerId: string, projectId: string, key: string): string {
     return `${ownerId}::${projectId}::${key}`;
   }
 
-  function persistState(): void {
+  function scheduleRepoSave(
+    record: SharedApkRebuildRecord,
+    opts?: { auditEvent?: { eventType: string; detail: string }; outboxAction?: 'submit' | 'cancel' | 'retry' },
+  ): void {
+    if (!repository) return;
+    const snapshot = structuredClone(record);
+    writeChain = writeChain
+      .then(async () => {
+        const res = await repository.saveRecord(snapshot, opts);
+        if (!res.ok) {
+          lastPersistenceError = `${res.code}: ${res.message}`;
+        } else {
+          lastPersistenceError = null;
+        }
+      })
+      .catch((err) => {
+        lastPersistenceError = safeRedact(err instanceof Error ? err.message : 'PERSISTENCE_ERROR', 200);
+      });
+  }
+
+  function persistState(
+    changedRecord?: SharedApkRebuildRecord,
+    opts?: { auditEvent?: { eventType: string; detail: string }; outboxAction?: 'submit' | 'cancel' | 'retry' },
+  ): void {
+    if (repository) {
+      if (changedRecord) {
+        scheduleRepoSave(changedRecord, opts);
+      } else {
+        for (const rec of records.values()) {
+          scheduleRepoSave(rec, opts);
+        }
+      }
+      return;
+    }
     if (!stateFilePath) return;
     mkdirSync(path.dirname(stateFilePath), { recursive: true });
     const tmpPath = `${stateFilePath}.tmp`;
@@ -251,8 +333,24 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
     renameSync(tmpPath, stateFilePath);
   }
 
+  async function hydrateFromRepository(): Promise<{ loaded: number; backend: 'postgres' | 'file' | 'memory' }> {
+    if (!repository) {
+      return { loaded: records.size, backend: stateFilePath ? 'file' : 'memory' };
+    }
+    const loaded = await repository.loadAll();
+    records.clear();
+    idempotencyIndex.clear();
+    for (const r of loaded.records) {
+      records.set(r.buildId, r);
+      if (typeof r.idempotencyKey === 'string' && r.idempotencyKey) {
+        idempotencyIndex.set(makeIdemKey(r.ownerId, r.projectId, r.idempotencyKey), r.buildId);
+      }
+    }
+    return { loaded: records.size, backend: 'postgres' };
+  }
+
   function hydrateState(): void {
-    if (!stateFilePath || !existsSync(stateFilePath)) return;
+    if (repository || !stateFilePath || !existsSync(stateFilePath)) return;
     try {
       const parsed = JSON.parse(readFileSync(stateFilePath, 'utf8')) as {
         schemaVersion?: unknown;
@@ -435,20 +533,72 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
       },
       preservesCoreAgentTopology: true,
       releaseDecision: 'NO-GO',
+      correlationId: `corr_${randomUUID().slice(0, 16)}`,
+      dispatchOutboxStatus: 'pending',
+      dispatchAttempts: 0,
+      lastDispatchError: null,
+      attemptNumber: 1,
+      attempts: [
+        {
+          attemptNumber: 1,
+          workerJobId: null,
+          status: 'QUEUED',
+          startedAtEpochMs: now,
+          finishedAtEpochMs: null,
+          errorCode: null,
+          errorMessage: null,
+        },
+      ],
+      lastEventSeq: 0,
+      seenEventIds: [],
+      lastHeartbeatAtEpochMs: null,
       createdAtEpochMs: now,
       updatedAtEpochMs: now,
     };
 
-    if (options.onStartWorkerJob) {
-      const workerRef = await options.onStartWorkerJob(structuredClone(record));
-      if (workerRef?.workerJobId) {
-        record.workerJobId = workerRef.workerJobId;
-      }
-    }
-
     records.set(record.buildId, record);
     idempotencyIndex.set(compositeKey, record.buildId);
-    persistState();
+    persistState(record, {
+      outboxAction: 'submit',
+      auditEvent: { eventType: 'rebuild_created', detail: `Created rebuild by ${initiatedBy}.` },
+    });
+
+    if (options.onStartWorkerJob) {
+      record.dispatchOutboxStatus = 'dispatching';
+      record.dispatchAttempts = (record.dispatchAttempts ?? 0) + 1;
+      try {
+        const workerRef = await options.onStartWorkerJob(structuredClone(record));
+        if (workerRef?.workerJobId) {
+          record.workerJobId = workerRef.workerJobId;
+          record.dispatchOutboxStatus = 'dispatched';
+          record.status = 'DISPATCHING';
+          record.lastDispatchError = null;
+          if (record.attempts?.[0]) {
+            record.attempts[0].workerJobId = workerRef.workerJobId;
+            record.attempts[0].status = 'DISPATCHING';
+          }
+          record.checkpoints.push({
+            stage: 'DISPATCH_OUTBOX',
+            status: 'ok',
+            outputSha256Hex: null,
+            detail: `Dispatched to isolated worker job ${workerRef.workerJobId}.`,
+            recordedAtEpochMs: clock(),
+          });
+        } else {
+          // Keep honestly QUEUED with pending outbox until worker is reachable.
+          record.dispatchOutboxStatus = 'pending';
+          record.lastDispatchError = 'WORKER_NOT_READY_DEFERRED';
+        }
+      } catch (err) {
+        record.dispatchOutboxStatus = 'pending';
+        record.lastDispatchError = safeRedact(
+          err instanceof Error ? err.message : 'DISPATCH_FAILED',
+          160,
+        );
+      }
+      record.updatedAtEpochMs = clock();
+      persistState(record, { outboxAction: 'submit' });
+    }
 
     return {
       ok: true,
@@ -526,10 +676,16 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
       };
     }
     if (r.workerJobId && options.onCancelWorkerJob) {
-      await options.onCancelWorkerJob(r.workerJobId, ownerId);
+      await options.onCancelWorkerJob(r.workerJobId, ownerId, r.projectId, r.buildId);
     }
     r.status = 'CANCELLED';
+    r.dispatchOutboxStatus = 'failed';
     r.updatedAtEpochMs = clock();
+    const activeAttempt = r.attempts?.[r.attempts.length - 1];
+    if (activeAttempt && activeAttempt.finishedAtEpochMs === null) {
+      activeAttempt.status = 'CANCELLED';
+      activeAttempt.finishedAtEpochMs = r.updatedAtEpochMs;
+    }
     r.checkpoints.push({
       stage: 'CANCEL',
       status: 'skipped',
@@ -537,7 +693,10 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
       detail: 'Rebuild cancelled by owner.',
       recordedAtEpochMs: r.updatedAtEpochMs,
     });
-    persistState();
+    persistState(r, {
+      outboxAction: 'cancel',
+      auditEvent: { eventType: 'rebuild_cancelled', detail: 'Cancelled by owner.' },
+    });
     return { ok: true, data: structuredClone(r) };
   }
 
@@ -548,7 +707,7 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
     const owned = getOwnedRecord(buildId, ownerId);
     if (!owned.ok) return owned;
     const r = owned.data;
-    if (r.status !== 'FAILED' && r.status !== 'DEAD_LETTER') {
+    if (r.status !== 'FAILED' && r.status !== 'DEAD_LETTER' && r.status !== 'RECOVERY_PENDING') {
       return {
         ok: false,
         code: 'CANNOT_RETRY',
@@ -561,7 +720,9 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
       r.errorCode = 'MAX_RETRIES_EXCEEDED';
       r.errorMessage = `Retry cap (${r.maxRetries}) exhausted.`;
       r.updatedAtEpochMs = clock();
-      persistState();
+      persistState(r, {
+        auditEvent: { eventType: 'rebuild_dead_letter', detail: r.errorMessage },
+      });
       return {
         ok: false,
         code: 'MAX_RETRIES_EXCEEDED',
@@ -570,21 +731,44 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
       };
     }
     if (r.workerJobId && options.onRetryWorkerJob) {
-      await options.onRetryWorkerJob(r.workerJobId, ownerId);
+      await options.onRetryWorkerJob(r.workerJobId, ownerId, r.projectId, r.buildId);
     }
     r.retryCount += 1;
+    const nextAttemptNumber = (r.attemptNumber ?? 1) + 1;
+    r.attemptNumber = nextAttemptNumber;
+    const now = clock();
+    if (!Array.isArray(r.attempts)) r.attempts = [];
+    const prevAttempt = r.attempts[r.attempts.length - 1];
+    if (prevAttempt && prevAttempt.finishedAtEpochMs === null) {
+      prevAttempt.finishedAtEpochMs = now;
+    }
+    r.attempts.push({
+      attemptNumber: nextAttemptNumber,
+      workerJobId: r.workerJobId,
+      status: 'QUEUED',
+      startedAtEpochMs: now,
+      finishedAtEpochMs: null,
+      errorCode: null,
+      errorMessage: null,
+    });
     r.status = 'QUEUED';
+    r.dispatchOutboxStatus = 'pending';
+    r.lastDispatchError = null;
+    r.lastHeartbeatAtEpochMs = null;
     r.errorCode = null;
     r.errorMessage = null;
-    r.updatedAtEpochMs = clock();
+    r.updatedAtEpochMs = now;
     r.checkpoints.push({
       stage: 'RETRY',
       status: 'ok',
       outputSha256Hex: null,
-      detail: `Manual retry ${r.retryCount}/${r.maxRetries} queued by owner.`,
-      recordedAtEpochMs: r.updatedAtEpochMs,
+      detail: `Manual retry ${r.retryCount}/${r.maxRetries} (attempt #${nextAttemptNumber}) queued by owner.`,
+      recordedAtEpochMs: now,
     });
-    persistState();
+    persistState(r, {
+      outboxAction: 'retry',
+      auditEvent: { eventType: 'rebuild_retried', detail: `Retry ${r.retryCount}/${r.maxRetries} queued.` },
+    });
     return { ok: true, data: structuredClone(r) };
   }
 
@@ -619,7 +803,21 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
             'Marking a rebuild READY requires verified artifactId, 64-char sha256Hex, and signerCertSha256.',
         };
       }
-      r.outputArtifact = structuredClone(art);
+    }
+
+    if (update.status && update.status !== r.status) {
+      if (!ALLOWED_SHARED_TRANSITIONS[r.status]?.has(update.status)) {
+        return {
+          ok: false,
+          code: 'INVALID_STATE_TRANSITION',
+          status: 409,
+          message: `Cannot transition rebuild job from ${r.status} to ${update.status}.`,
+        };
+      }
+    }
+
+    if (update.status === 'READY' && update.outputArtifact) {
+      r.outputArtifact = structuredClone(update.outputArtifact);
     }
 
     if (update.checkpoint) {
@@ -631,16 +829,196 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
         recordedAtEpochMs: clock(),
       });
     }
-    if (update.status) {
+    if (update.status && update.status !== r.status) {
       r.status = update.status;
+      const activeAttempt = r.attempts?.[r.attempts.length - 1];
+      if (activeAttempt) {
+        activeAttempt.status = update.status;
+        if (update.status === 'READY' || update.status === 'FAILED' || update.status === 'CANCELLED' || update.status === 'DEAD_LETTER') {
+          activeAttempt.finishedAtEpochMs = clock();
+        }
+      }
     }
     if (update.errorCode !== undefined) r.errorCode = update.errorCode;
     if (update.errorMessage !== undefined) {
       r.errorMessage = update.errorMessage ? safeRedact(update.errorMessage) : null;
+      const activeAttempt = r.attempts?.[r.attempts.length - 1];
+      if (activeAttempt && update.errorCode) {
+        activeAttempt.errorCode = update.errorCode;
+        activeAttempt.errorMessage = r.errorMessage;
+      }
     }
     r.updatedAtEpochMs = clock();
-    persistState();
+    persistState(r);
     return { ok: true, data: structuredClone(r) };
+  }
+
+  function ingestWorkerEvent(
+    buildId: string,
+    event: {
+      eventId: string;
+      sequence: number;
+      workerJobId: string;
+      attemptNumber?: number;
+      status?: SharedRebuildStatus;
+      stage?: string;
+      checkpointStatus?: 'ok' | 'failed' | 'skipped';
+      outputSha256Hex?: string | null;
+      detail?: string;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      heartbeat?: boolean;
+      outputArtifact?: SharedRebuildOutputArtifact;
+    },
+  ): SharedRebuildServiceResult<{ build: SharedApkRebuildRecord; deduplicated: boolean }> {
+    const r = records.get(buildId);
+    if (!r) {
+      return { ok: false, code: 'BUILD_NOT_FOUND', status: 404, message: 'Rebuild job not found.' };
+    }
+    const cleanEventId = typeof event.eventId === 'string' ? event.eventId.trim() : '';
+    if (!cleanEventId || !Number.isSafeInteger(event.sequence) || event.sequence < 1) {
+      return { ok: false, code: 'INVALID_WORKER_EVENT', status: 400, message: 'eventId and positive sequence are required.' };
+    }
+    if (!r.workerJobId || r.workerJobId !== event.workerJobId) {
+      return { ok: false, code: 'WORKER_EXECUTION_MISMATCH', status: 409, message: 'Worker event does not match active workerJobId.' };
+    }
+    if (!Array.isArray(r.seenEventIds)) r.seenEventIds = [];
+    if (r.seenEventIds.includes(cleanEventId)) {
+      return { ok: true, data: { build: structuredClone(r), deduplicated: true } };
+    }
+    const lastSeq = r.lastEventSeq ?? 0;
+    if (event.sequence <= lastSeq) {
+      return {
+        ok: false,
+        code: 'OUT_OF_ORDER_EVENT',
+        status: 409,
+        message: `Event sequence ${event.sequence} is stale (last=${lastSeq}).`,
+      };
+    }
+
+    const now = clock();
+    if (event.heartbeat) {
+      r.lastHeartbeatAtEpochMs = now;
+    }
+    const res = recordApkRebuildProgress(buildId, r.ownerId, {
+      status: event.status,
+      checkpoint: event.stage
+        ? {
+            stage: event.stage,
+            status: event.checkpointStatus ?? 'ok',
+            outputSha256Hex: event.outputSha256Hex ?? null,
+            detail: event.detail ?? `Worker event ${event.stage}`,
+          }
+        : undefined,
+      outputArtifact: event.outputArtifact,
+      errorCode: event.errorCode,
+      errorMessage: event.errorMessage,
+    });
+    if (!res.ok) return res;
+
+    const updated = records.get(buildId)!;
+    updated.lastEventSeq = event.sequence;
+    updated.lastHeartbeatAtEpochMs = now;
+    if (!Array.isArray(updated.seenEventIds)) updated.seenEventIds = [];
+    updated.seenEventIds.push(cleanEventId);
+    if (updated.seenEventIds.length > 256) {
+      updated.seenEventIds.shift();
+    }
+    updated.updatedAtEpochMs = now;
+    persistState(updated);
+    return { ok: true, data: { build: structuredClone(updated), deduplicated: false } };
+  }
+
+  async function flushDispatchOutbox(): Promise<{ dispatched: number; deferred: number }> {
+    if (!options.onStartWorkerJob) return { dispatched: 0, deferred: 0 };
+    let dispatched = 0;
+    let deferred = 0;
+    for (const r of records.values()) {
+      if (r.status !== 'QUEUED' || r.dispatchOutboxStatus !== 'pending') continue;
+      r.dispatchOutboxStatus = 'dispatching';
+      r.dispatchAttempts = (r.dispatchAttempts ?? 0) + 1;
+      try {
+        const ref = await options.onStartWorkerJob(structuredClone(r));
+        if (ref?.workerJobId) {
+          r.workerJobId = ref.workerJobId;
+          r.dispatchOutboxStatus = 'dispatched';
+          r.status = 'DISPATCHING';
+          r.lastDispatchError = null;
+          const activeAttempt = r.attempts?.[r.attempts.length - 1];
+          if (activeAttempt) {
+            activeAttempt.workerJobId = ref.workerJobId;
+            activeAttempt.status = 'DISPATCHING';
+          }
+          r.checkpoints.push({
+            stage: 'DISPATCH_OUTBOX',
+            status: 'ok',
+            outputSha256Hex: null,
+            detail: `Outbox dispatched to worker job ${ref.workerJobId}.`,
+            recordedAtEpochMs: clock(),
+          });
+          dispatched += 1;
+        } else {
+          r.dispatchOutboxStatus = 'pending';
+          r.lastDispatchError = 'WORKER_NOT_READY_DEFERRED';
+          deferred += 1;
+        }
+      } catch (err) {
+        r.dispatchOutboxStatus = 'pending';
+        r.lastDispatchError = safeRedact(err instanceof Error ? err.message : 'DISPATCH_FAILED', 160);
+        deferred += 1;
+      }
+      r.updatedAtEpochMs = clock();
+    }
+    if (dispatched > 0 || deferred > 0) persistState();
+    return { dispatched, deferred };
+  }
+
+  function reconcileStaleHeartbeats(staleAfterMs = 180_000): { interrupted: string[]; requeued: string[]; deadLettered: string[] } {
+    const now = clock();
+    const interrupted: string[] = [];
+    const requeued: string[] = [];
+    const deadLettered: string[] = [];
+    const activeSet = new Set<SharedRebuildStatus>(['DISPATCHING', 'WORKER_ACCEPTED', 'RUNNING', 'VERIFYING']);
+
+    for (const r of records.values()) {
+      if (!activeSet.has(r.status)) continue;
+      const lastBeat = r.lastHeartbeatAtEpochMs ?? r.updatedAtEpochMs;
+      if (now - lastBeat < staleAfterMs) continue;
+
+      r.status = 'INTERRUPTED';
+      interrupted.push(r.buildId);
+      const nextRetry = r.retryCount + 1;
+      if (nextRetry <= r.maxRetries) {
+        r.retryCount = nextRetry;
+        r.status = 'QUEUED';
+        r.dispatchOutboxStatus = 'pending';
+        r.lastHeartbeatAtEpochMs = null;
+        r.checkpoints.push({
+          stage: 'HEARTBEAT_RECOVERY',
+          status: 'skipped',
+          outputSha256Hex: null,
+          detail: `Stale worker heartbeat recovered; requeued attempt ${nextRetry}/${r.maxRetries}.`,
+          recordedAtEpochMs: now,
+        });
+        requeued.push(r.buildId);
+      } else {
+        r.status = 'DEAD_LETTER';
+        r.errorCode = 'HEARTBEAT_TIMEOUT_MAX_RETRIES';
+        r.errorMessage = `Worker heartbeat timed out after ${r.maxRetries} retries.`;
+        r.checkpoints.push({
+          stage: 'HEARTBEAT_RECOVERY',
+          status: 'failed',
+          outputSha256Hex: null,
+          detail: r.errorMessage,
+          recordedAtEpochMs: now,
+        });
+        deadLettered.push(r.buildId);
+      }
+      r.updatedAtEpochMs = now;
+    }
+
+    if (interrupted.length > 0) persistState();
+    return { interrupted, requeued, deadLettered };
   }
 
   function getApkRebuildDownloadRef(
@@ -675,8 +1053,18 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
     cancelApkRebuild,
     retryApkRebuild,
     recordApkRebuildProgress,
+    ingestWorkerEvent,
+    flushDispatchOutbox,
+    reconcileStaleHeartbeats,
     getApkRebuildDownloadRef,
-    isDurable: () => Boolean(stateFilePath),
+    hydrateFromRepository,
+    flushPersistence: async () => {
+      await writeChain;
+    },
+    getLastPersistenceError: () => lastPersistenceError,
+    getStorageBackend: (): 'postgres' | 'file' | 'memory' =>
+      repository ? 'postgres' : stateFilePath ? 'file' : 'memory',
+    isDurable: () => Boolean(repository || stateFilePath),
     size: () => records.size,
   };
 }

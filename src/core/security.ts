@@ -11,8 +11,8 @@ export const SECURITY_POLICY = {
 } as const;
 
 export const APP_BUILD_INFO = {
-  versionName: '2.1.25',
-  versionCode: 252,
+  versionName: '2.1.31',
+  versionCode: 258,
   applicationId: 'com.aistudio.apkinspector.vkmqtr',
   modeValue: 'Offline-first • Static-safe',
 } as const;

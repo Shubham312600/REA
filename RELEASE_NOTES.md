@@ -1,3 +1,65 @@
+# REA v2.1.31 (`versionCode: 258`, tag `v2.1.31`)
+
+- **Version:** `2.1.31` (`versionCode: 258`, tag `v2.1.31`)
+- **Posture:** **`NO-GO`** (public production promotion remains blocked until remote GitHub Actions CI, live Codespaces worker health, pinned `BAKSMALI_SHA256`/`SMALI_SHA256` checksums, and physical Android 12–16 device acceptance tests pass).
+- **Rebuild Completion Batch 6 (P1/P2 — Split APKs, Completeness Ledger Wiring, Observability, CI Emulator Lane & Adversarial Gate):**
+  - Added `server/rebuild/splitApkPackager.ts` validating base/config/feature split-APK sets (consistent package, `versionCode`, and signer certificate digest; rejects `.aab` direct install and traversal filenames; emits deterministic `rea.split_delivery_manifest.v1` with tokenized `adb install-multiple` args).
+  - Wired real per-file decode failure reporting via `recordEntryDecodeFailures()` in `src/features/apkBuild/decompilationCompletenessLedger.ts`.
+  - Added secret-free observability metrics & alerts (`server/multiAgent/rebuildObservability.ts`) and mounted owner-scoped `GET /api/rebuild-jobs-metrics` in `server.ts`.
+  - Added automated API 34 `android-emulator-smoke` install/launch job in `.github/workflows/ci.yml`.
+  - Added `src/engines/rebuildBatch6SplitObservabilityAndAdversarial.test.ts`.
+
+# REA v2.1.30 (`versionCode: 257`, tag `v2.1.30`)
+
+- **Posture:** **`NO-GO`** (public production promotion remains blocked until remote GitHub Actions CI, live Codespaces worker health, and physical Android 12–16 device acceptance tests pass).
+- **Rebuild Completion Batch 5 (P0 — Streaming Verified APK Download & Build Studio / Chat AI / Team AI Wiring):**
+  - Upgraded `GET /api/rebuild-jobs/:buildId/download` in `server.ts` to stream actual verified APK bytes directly from the isolated worker via `openCodespaceArtifactDownload` with signed tenant assertions, `X-REA-Artifact-Sha256`, `X-REA-Signer-Cert-Sha256`, `application/vnd.android.package-archive`, safe attachment filenames, Range support, abort cleanup, and fail-closed `503 WORKER_DOWNLOAD_UNAVAILABLE` when unconfigured.
+  - Added `src/features/apkBuild/sharedRebuildClient.ts` providing typed `/api/rebuild-jobs` actions and client-side streaming SHA-256/byte-size verification (`downloadVerifiedRebuildApk`) that discards mismatched downloads before saving.
+  - Added `src/components/apkBuild/SharedRebuildJobsBar.tsx` and wired it across Build Studio (`BuildStudioPanel.tsx`), Team AI (`MultiAgentControlRoom.tsx`), and Chat AI (`AiScreen.tsx`) with honest remote `compileResources` labeling.
+  - Added `src/engines/rebuildBatch5StreamingAndUi.test.ts`.
+
+# REA v2.1.29 (`versionCode: 256`, tag `v2.1.29`)
+
+- **Posture:** **`NO-GO`** (public production promotion remains blocked until remote GitHub Actions CI, live Codespaces worker health, and physical Android 12–16 device acceptance tests pass).
+- **Rebuild Completion Batch 4 (P0 — Authoritative Stage Artifact Handoffs, Explicit Unsigned Mode & Byte-Level Verification):**
+  - Added `server/rebuild/apkByteInspector.ts` using `fflate` to inspect final APK ZIP bytes (entry count, `AndroidManifest.xml` SHA-256, `resources.arsc` SHA-256, `classes*.dex` SHA-256 digests, native ABIs, and signature files) and verify expected modified digests.
+  - Removed the inaccurate `consumedCompiledResources: Boolean(compiledResourcesPath)` flag in `server/rebuild/stageExecutor.ts`, replacing it with honest `consumedArtifactsManifest` reporting (`resourceRebuildMode: 'apktool_direct_res'`) and fail-closed validation of optional upstream compiled-resource files/digests.
+  - Added explicit opt-in unsigned export mode (`allowUnsignedOutput: true`) in `SIGN_APK` and `VERIFY_OUTPUT` without ever silently falling back to unsigned or to REA's key.
+  - Upgraded `VERIFY_OUTPUT` and `server/rebuild/jobRunner.ts` to include byte-level APK inspection results in verification checkpoints.
+  - Added `src/engines/rebuildBatch4StageHandoffsAndVerify.test.ts`.
+
+# REA v2.1.28 (`versionCode: 255`, tag `v2.1.28`)
+
+- **Posture:** **`NO-GO`** (public production promotion remains blocked until remote GitHub Actions CI, live Codespaces worker health, and physical Android 12–16 device acceptance tests pass).
+- **Rebuild Completion Batch 3 (P0 — Durable PostgreSQL Shared Job Persistence):**
+  - Added ordered PostgreSQL migration `018_apk_rebuild_jobs.sql` creating `apk_rebuild_jobs`, `apk_rebuild_idempotency`, `apk_rebuild_attempts`, `apk_rebuild_stage_events`, `apk_rebuild_dispatch_outbox`, `apk_rebuild_artifacts`, and `apk_rebuild_audit_events` with tenant-scoped unique idempotency and optimistic `row_version` concurrency.
+  - Added `server/multiAgent/rebuildRepository.ts` using repository `SQL_*` conventions exclusively, transactional `BEGIN/COMMIT/ROLLBACK` writes, and fail-closed production durability checks.
+  - Wired PostgreSQL repository into `server/multiAgent/sharedApkRebuildService.ts` and `server.ts` as authoritative source of truth when SQL is configured (no `tmpdir()` JSON writes in Postgres mode), with startup hydration and explicit `storageBackend` reporting.
+  - Updated `scripts/verify-live-workforce.mjs`, `.github/workflows/ci.yml`, and migration parity tests for `001-018`.
+
+
+# REA v2.1.27 (`versionCode: 254`, tag `v2.1.27`)
+
+- **Posture:** **`NO-GO`** (public production promotion remains blocked until remote GitHub Actions CI, live Codespaces worker health, and physical Android 12–16 device acceptance tests pass).
+- **Rebuild Completion Batch 2 (P0 — Shared Dispatch, Authenticated Worker Callbacks, Recovery & Workforce V2 Unblocking):**
+  - Added `server/multiAgent/rebuildDispatcher.ts` bridging `createSharedApkRebuildService()` to the isolated Codespaces/host worker HTTP API (`/v1/rebuild/jobs`, `/cancel`, `/retry`) with signed HMAC-SHA256 `X-REA-Tenant-Assertion` headers and constant-time worker callback token verification (`verifyWorkerCallbackAuth`).
+  - Upgraded `server/multiAgent/sharedApkRebuildService.ts` with full lifecycle states (`DISPATCHING`, `WORKER_ACCEPTED`, `RUNNING`, `VERIFYING`, `BUILD_SUCCEEDED_NOT_VERIFIED`, `READY`, `CANCELLING`, `CANCELLED`, `INTERRUPTED`, `RECOVERY_PENDING`, `FAILED`, `DEAD_LETTER`), strict transition validation, linked `attempts[]` history, dispatch outbox (`flushDispatchOutbox`), idempotent sequence-checked `ingestWorkerEvent()`, and stale-heartbeat recovery (`reconcileStaleHeartbeats`).
+  - Wired `rebuildDispatcher` + periodic outbox flush/recovery into `server.ts` and mounted authenticated worker callback endpoint `POST /api/rebuild-jobs/:buildId/events` (constant-time callback bearer token only — never browser session cookies).
+  - Unblocked all 6 Workforce V2 feature flags by default in `src/features/ai/multiAgent/featureFlags.ts` and `.env.example` (preserving explicit `REA_FF_*=false` opt-out).
+  - Added `src/engines/rebuildBatch2DispatchAndFlags.test.ts` and updated Workforce default-flag test assertions.
+  - Bumped version from `2.1.26` (`versionCode: 253`) to **`2.1.27` (`versionCode: 254`)** across all parity files, docs, tests, and release workflow examples.
+
+# REA v2.1.26 (`versionCode: 253`, tag `v2.1.26`)
+
+- **Posture:** **`NO-GO`** (public production promotion remains blocked until remote GitHub Actions CI, live Codespaces worker health, and physical Android 12–16 device acceptance tests pass).
+- **Rebuild Completion Batch 1 (P0 — Docker Worker Packaging & Background Queue Runner):**
+  - Rebuilt `server/rebuild/Dockerfile` as a clean multi-stage image (`oven/bun:1.2.15` glibc deps stage → `eclipse-temurin:17-jdk-jammy`) installing `fflate`, `tsx`, and runtime dependencies directly from committed `package.json` + `bun.lock` (`--frozen-lockfile --production`, zero global npm install), asserting `require('fflate')` at build time, and adding fail-closed `REQUIRE_SMALI_CHECKSUMS` enforcement.
+  - Added `.dockerignore` to keep the Docker build context clean and secret-free.
+  - Added `server/rebuild/jobRunner.ts` and wired it into `server/rebuild/hostServer.ts` so `POST /v1/rebuild/jobs` actually claims queued jobs, runs stages with heartbeats/checkpoints/abort handling, registers verified output artifacts in `artifactStore` (via new owner/project-scoped `findArtifactBySha256`), exposes `jobRunnerEnabled` + `smaliChecksumsPinned` on `/health`, and shuts down cleanly.
+  - Added `server/rebuild/smokeOverlayFixture.ts` and wired it into `.github/workflows/ci.yml` Docker smoke tests to exercise `fflate` + `overlayMaterializer` against a real `rea.build_input_manifest.v1` fixture and confirm structured error rejection on corrupted archives.
+  - Added `src/engines/rebuildBatch1WorkerRunner.test.ts`.
+  - Bumped version from `2.1.25` (`versionCode: 252`) to **`2.1.26` (`versionCode: 253`)** across all parity files, docs, tests, and release workflow examples.
+
 # REA v2.1.25 (`versionCode: 252`, tag `v2.1.25`)
 
 - **Promotion Decision:** `NO-GO` *(External Batch 9 live gates remain **`BLOCKED` / `NOT TESTED`** inside this container).*

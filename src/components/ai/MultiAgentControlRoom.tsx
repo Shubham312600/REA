@@ -27,6 +27,7 @@ import { AgentLiveInspectorDrawer } from './AgentLiveInspectorDrawer';
 import { ProviderHealthPanel } from './ProviderHealthPanel';
 import { TeamLeadReportChat } from './TeamLeadReportChat';
 import { WarRoomPanelsPart1 } from './WarRoomPanelsPart1';
+import { SharedRebuildJobsBar } from '../apkBuild/SharedRebuildJobsBar';
 import {
   AGENT_MODE_OPTIONS,
   AUTONOMY_OPTIONS,
@@ -647,6 +648,14 @@ export function MultiAgentControlRoom({
         workspaceView === 'war_room' ? 'max-w-[1280px]' : 'max-w-[1040px]'
       }`}
     >
+      {/* Shared durable rebuild jobs bar (Chat AI + Team AI + Build Studio parity) */}
+      <SharedRebuildJobsBar
+        projectId={selectedProjectId}
+        surface="team_ai"
+        compact
+        onNotify={onShowSnackbar}
+      />
+
       {/* Unified Control Room Workspace Switch */}
       <div className="flex items-center justify-between gap-3">
         <div

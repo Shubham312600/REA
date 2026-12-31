@@ -73,18 +73,27 @@ describe('Workforce Batch 1 — Core Identity & Role Hierarchy Invariants', () =
 });
 
 describe('Workforce Batch 1 — Feature Flags & Dependency Gating', () => {
-  it('defaults all Workforce V2 feature flags to false', () => {
+  it('defaults all Workforce V2 feature flags to true (unblocked) and supports explicit opt-out', () => {
     const resolved = readWorkforceFeatureFlagsFromEnv({});
     assert.deepEqual(resolved.raw, DEFAULT_WORKFORCE_FEATURE_FLAGS);
     assert.deepEqual(resolved.effective, DEFAULT_WORKFORCE_FEATURE_FLAGS);
     for (const value of Object.values(resolved.effective)) {
+      assert.equal(value, true);
+    }
+
+    const optedOut = readWorkforceFeatureFlagsFromEnv({
+      REA_FF_WORKFORCE_V2: 'false',
+    });
+    for (const value of Object.values(optedOut.effective)) {
       assert.equal(value, false);
     }
   });
 
   it('discloses disabled reasons when a child flag is enabled without its parent', () => {
     const resolved = resolveEffectiveWorkforceFlags({
+      workforce_v2_enabled: false,
       repo_intel_enabled: true,
+      task_swarms_enabled: false,
       mission_mode_enabled: true,
     });
     assert.equal(resolved.raw.repo_intel_enabled, true);
@@ -99,6 +108,7 @@ describe('Workforce Batch 1 — Feature Flags & Dependency Gating', () => {
       REA_FF_WORKFORCE_V2: 'true',
       REA_FF_TASK_SWARMS: '1',
       REA_FF_MISSION_MODE: 'yes',
+      REA_FF_WAR_ROOM_LIVE: 'false',
     });
     assert.equal(withParent.effective.workforce_v2_enabled, true);
     assert.equal(withParent.effective.task_swarms_enabled, true);
@@ -188,7 +198,7 @@ describe('Workforce Batch 1 — Secret Redaction & Compatibility Metadata', () =
     assert.deepEqual(payload.agentIds, ['lead', 'developer', 'reviewer', 'research', 'testing']);
     assert.equal(payload.workforceContract.schemaVersion, 1);
     assert.equal(payload.workforceContract.specialistRoleCount, 12);
-    assert.equal(payload.featureFlags.effective.workforce_v2_enabled, false);
+    assert.equal(payload.featureFlags.effective.workforce_v2_enabled, true);
     assert.equal(getWorkforceContractSnapshot().specialistRoles.length, 12);
   });
 

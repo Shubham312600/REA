@@ -44,11 +44,11 @@ function createDeterministicInvoker(
 }
 
 describe('Workforce Live Integration Batch 3: Orchestrator & Durable Worker', () => {
-  it('keeps zero Workforce V2 side effects when REA_FF_WORKFORCE_V2 is off (default)', async () => {
+  it('keeps zero Workforce V2 side effects when REA_FF_WORKFORCE_V2 is explicitly disabled', async () => {
     const store = new InMemoryMultiAgentStore();
     const orch = new MultiAgentOrchestrator({
       store,
-      env: {},
+      env: { REA_FF_WORKFORCE_V2: 'false' },
       agentInvoker: createDeterministicInvoker(),
     });
 

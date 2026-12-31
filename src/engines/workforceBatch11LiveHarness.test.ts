@@ -11,8 +11,8 @@ describe('Workforce Batch 11 — Live Postgres Harness, CI Job & Go-Live Runbook
   it('validates dry-run report covers all 16 migrations and 20 Workforce tables', () => {
     const report = runDryRunReport();
     assert.equal(report.ok, true);
-    assert.equal(report.migrationCount, 17);
-    assert.equal(report.latestMigration, '017_autonomy_level_4_compile.sql');
+    assert.equal(report.migrationCount, 18);
+    assert.equal(report.latestMigration, '018_apk_rebuild_jobs.sql');
     assert.equal(report.expectedWorkforceTables.length, 20);
     assert.equal(EXPECTED_WORKFORCE_TABLES.includes('repository_indexes'), true);
     assert.equal(EXPECTED_WORKFORCE_TABLES.includes('war_room_alerts'), true);

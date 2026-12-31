@@ -201,8 +201,40 @@ describe('Autonomous Rebuild Audit Remediation — Batch 7 (Shared Durable Rebui
       assert.equal(dead.data.releaseDecision, 'NO-GO');
     }
 
-    // Verified READY succeeds and allows download reference
-    const okReady = svc.recordApkRebuildProgress(id, 'tenant_alice', {
+    // DEAD_LETTER must not jump directly to READY
+    const deadReady = svc.recordApkRebuildProgress(id, 'tenant_alice', {
+      status: 'READY',
+      outputArtifact: {
+        artifactId: 'art_should_not_attach',
+        fileName: 'rebuilt-signed.apk',
+        sha256Hex: SAMPLE_OUT_HASH,
+        byteSize: 123_456,
+        signerCertSha256: SAMPLE_CERT_HASH,
+        schemesVerified: ['v2', 'v3'],
+        zipAligned: true,
+        aligned16Kb: true,
+      },
+    });
+    assert.equal(deadReady.ok, false);
+    if (!deadReady.ok) assert.equal(deadReady.code, 'INVALID_STATE_TRANSITION');
+    const stillDead = svc.getApkRebuildStatus(id, 'tenant_alice');
+    assert.equal(stillDead.ok, true);
+    if (stillDead.ok) assert.equal(stillDead.data.outputArtifact, null);
+
+    // Verified READY on an active RUNNING job succeeds and allows download reference
+    const okJob = await svc.startApkRebuild(
+      {
+        projectId: 'proj-sec-ready',
+        sourceApkSha256: SAMPLE_SRC_HASH,
+        initiatedBy: 'team_ai',
+      },
+      'tenant_alice',
+    );
+    assert.equal(okJob.ok, true);
+    if (!okJob.ok) return;
+    const readyId = okJob.data.build.buildId;
+    assert.equal(svc.recordApkRebuildProgress(readyId, 'tenant_alice', { status: 'RUNNING' }).ok, true);
+    const okReady = svc.recordApkRebuildProgress(readyId, 'tenant_alice', {
       status: 'READY',
       outputArtifact: {
         artifactId: 'art_verified_001',
@@ -216,7 +248,7 @@ describe('Autonomous Rebuild Audit Remediation — Batch 7 (Shared Durable Rebui
       },
     });
     assert.equal(okReady.ok, true);
-    const dl = svc.getApkRebuildDownloadRef(id, 'tenant_alice');
+    const dl = svc.getApkRebuildDownloadRef(readyId, 'tenant_alice');
     assert.equal(dl.ok, true);
     if (dl.ok) assert.equal(dl.data.artifact.artifactId, 'art_verified_001');
   });

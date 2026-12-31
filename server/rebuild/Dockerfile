@@ -1,5 +1,15 @@
 # Isolated Rootless Worker for REA Host Rebuild Service
 # Pinned versions ensure reproducible Android resource/DEX rebuilds and signing verification.
+
+# Stage 1: Install committed lockfile runtime dependencies (including fflate and tsx) on glibc Debian
+# so native esbuild/tsx binaries and JS modules match the Ubuntu Jammy runtime stage.
+FROM oven/bun:1.2.15 AS worker-deps
+WORKDIR /deps
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --production \
+    && node -e "const p=require('/deps/package.json'); console.log('locked fflate:', p.dependencies.fflate, 'tsx:', p.dependencies.tsx);"
+
+# Stage 2: Rootless Android build & signing worker runtime
 FROM eclipse-temurin:17-jdk-jammy AS base
 
 ARG NODE_MAJOR=22
@@ -12,13 +22,15 @@ ARG APKTOOL_VERSION=2.10.0
 ARG APKTOOL_SHA256=c0350abbab5314248dfe2ee0c907def4edd14f6faef1f5d372d3d4abd28f0431
 ARG SMALI_VERSION=2.5.2
 # Optional pinned SHA-256 checksums for legacy Bitbucket JARs; verified whenever non-empty.
+# Set REQUIRE_SMALI_CHECKSUMS=true in hardened release builds to fail closed if either is empty.
 ARG BAKSMALI_SHA256=""
 ARG SMALI_SHA256=""
+ARG REQUIRE_SMALI_CHECKSUMS=false
 
 ARG TSX_VERSION=4.23.16
 
 ENV ANDROID_HOME=/opt/android-sdk
-ENV PATH="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS_VERSION}:${ANDROID_HOME}/cmdline-tools/latest/bin:${PATH}"
+ENV PATH="/app/node_modules/.bin:${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS_VERSION}:${ANDROID_HOME}/cmdline-tools/latest/bin:${PATH}"
 ENV REA_REBUILD_HOST=0.0.0.0
 ENV REA_REBUILD_PORT=4100
 ENV REA_REBUILD_WORKSPACE_ROOT=/home/rea/workspace
@@ -31,8 +43,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" > /etc/apt/sources.list.d/nodesource.list \
     && apt-get update && apt-get install -y --no-install-recommends nodejs \
     && node -e "const major = Number(process.versions.node.split('.')[0]); if (major < 22) throw new Error('Node 22+ required, got ' + process.version);" \
-    && npm install -g --no-audit --no-fund "tsx@${TSX_VERSION}" \
-    && npm cache clean --force \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p "${ANDROID_HOME}/cmdline-tools" \
     && curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_TOOLS_REV}_latest.zip" -o /tmp/cmdtools.zip \
@@ -47,6 +57,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && echo "${APKTOOL_SHA256}  /opt/apktool.jar" | sha256sum -c - \
     && APKTOOL_DIGEST="$(sha256sum /opt/apktool.jar | awk '{print $1}')" \
     && printf '#!/bin/sh\nexec java -jar /opt/apktool.jar "$@"\n' > /usr/local/bin/apktool \
+    && if [ "${REQUIRE_SMALI_CHECKSUMS}" = "true" ] && { [ -z "${BAKSMALI_SHA256}" ] || [ -z "${SMALI_SHA256}" ]; }; then \
+         echo "ERROR: REQUIRE_SMALI_CHECKSUMS=true requires non-empty BAKSMALI_SHA256 and SMALI_SHA256." >&2; exit 1; \
+       fi \
     && curl -fsSL "https://bitbucket.org/JesusFreke/smali/downloads/baksmali-${SMALI_VERSION}.jar" -o /opt/baksmali.jar \
     && if [ -n "${BAKSMALI_SHA256}" ]; then echo "${BAKSMALI_SHA256}  /opt/baksmali.jar" | sha256sum -c -; fi \
     && BAKSMALI_DIGEST="$(sha256sum /opt/baksmali.jar | awk '{print $1}')" \
@@ -65,10 +78,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chown -R rea:rea "${REA_REBUILD_WORKSPACE_ROOT}" \
     && chmod 0700 "${REA_REBUILD_WORKSPACE_ROOT}"
 
-USER rea
 WORKDIR /app
 
+# Copy lockfile-installed runtime dependencies and worker source (zero global npm install).
+COPY --from=worker-deps --chown=rea:rea /deps/node_modules ./node_modules
+COPY --chown=rea:rea package.json bun.lock ./
 COPY --chown=rea:rea server/rebuild/ ./server/rebuild/
+
+# Fail the image build immediately if any required runtime module (fflate, tsx) fails to resolve.
+RUN node -e "const fflate = require('fflate'); if (typeof fflate.unzipSync !== 'function') throw new Error('fflate.unzipSync missing'); console.log('runtime deps OK: fflate');" \
+    && tsx --version
+
+USER rea
 
 EXPOSE 4100
 

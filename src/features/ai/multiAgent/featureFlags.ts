@@ -44,12 +44,12 @@ export interface EffectiveWorkforceFlags {
 }
 
 export const DEFAULT_WORKFORCE_FEATURE_FLAGS: WorkforceFeatureFlagMap = {
-  workforce_v2_enabled: false,
-  repo_intel_enabled: false,
-  task_swarms_enabled: false,
-  isolated_workspaces_enabled: false,
-  war_room_live_enabled: false,
-  mission_mode_enabled: false,
+  workforce_v2_enabled: true,
+  repo_intel_enabled: true,
+  task_swarms_enabled: true,
+  isolated_workspaces_enabled: true,
+  war_room_live_enabled: true,
+  mission_mode_enabled: true,
 };
 
 function parseBooleanFlag(rawValue: string | undefined): boolean | undefined {

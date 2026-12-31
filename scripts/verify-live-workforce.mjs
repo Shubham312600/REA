@@ -33,7 +33,18 @@ export const EXPECTED_WORKFORCE_TABLES = [
   'war_room_presence_heartbeats',
 ];
 
-export const EXPECTED_MIN_MIGRATIONS = 17;
+export const EXPECTED_REBUILD_TABLES = [
+  // 018
+  'apk_rebuild_jobs',
+  'apk_rebuild_idempotency',
+  'apk_rebuild_attempts',
+  'apk_rebuild_stage_events',
+  'apk_rebuild_dispatch_outbox',
+  'apk_rebuild_artifacts',
+  'apk_rebuild_audit_events',
+];
+
+export const EXPECTED_MIN_MIGRATIONS = 18;
 export const EXPECTED_WORKFORCE_CONSTRAINTS = ['ai_runs_autonomy_level_check'];
 
 const DEFAULT_MIGRATIONS_DIR = path.resolve(
@@ -195,6 +206,10 @@ async function runPostgresVerification(env) {
     const missingTables = EXPECTED_WORKFORCE_TABLES.filter((t) => !tableSet.has(t));
     if (missingTables.length > 0) {
       throw new Error(`Missing expected Workforce tables: ${missingTables.join(', ')}`);
+    }
+    const missingRebuildTables = EXPECTED_REBUILD_TABLES.filter((t) => !tableSet.has(t));
+    if (missingRebuildTables.length > 0) {
+      throw new Error(`Missing expected APK rebuild tables (migration 018): ${missingRebuildTables.join(', ')}`);
     }
 
     // 2b. Confirm migration 017 expanded ai_runs.autonomy_level CHECK constraint to allow Level 4.

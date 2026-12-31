@@ -423,3 +423,87 @@ export function buildDecompilationCompletenessLedger(
     summary,
   };
 }
+
+export interface EntryDecodeFailureInput {
+  normalizedPath: string;
+  severity: 'partial' | 'unsupported' | 'rejected';
+  reason: string;
+}
+
+/**
+ * Wires real per-file decode failures directly into the completeness ledger
+ * so failed or partial files never remain labeled DECODED.
+ */
+export function recordEntryDecodeFailures(
+  ledger: DecompilationCompletenessLedger,
+  failures: readonly EntryDecodeFailureInput[],
+): DecompilationCompletenessLedger {
+  if (!failures.length) return ledger;
+  const byPath = new Map<string, EntryDecodeFailureInput>();
+  for (const f of failures) {
+    const key = f.normalizedPath.replace(/^\/+/, '').trim();
+    if (key) byPath.set(key, { ...f, normalizedPath: key });
+  }
+
+  const nextEntries = ledger.entries.map((entry) => {
+    const hit = byPath.get(entry.normalizedPath.replace(/^\/+/, '').trim());
+    if (!hit) return entry;
+    const nextStatus: EntryDecodeStatus =
+      hit.severity === 'rejected'
+        ? 'REJECTED'
+        : hit.severity === 'unsupported'
+          ? 'UNSUPPORTED'
+          : 'PARTIALLY_DECODED';
+    return {
+      ...entry,
+      status: nextStatus,
+      editability: nextStatus === 'PARTIALLY_DECODED' ? entry.editability : ('PRESERVE_ONLY' as EntryEditability),
+      warnings: Array.from(new Set([...entry.warnings, hit.reason])),
+      reason: hit.reason,
+    };
+  });
+
+  let decodedCount = 0;
+  let partiallyDecodedCount = 0;
+  let preservedByteForByteCount = 0;
+  let unsupportedCount = 0;
+  let rejectedCount = 0;
+  for (const e of nextEntries) {
+    if (e.status === 'DECODED') decodedCount += 1;
+    else if (e.status === 'PARTIALLY_DECODED') partiallyDecodedCount += 1;
+    else if (e.status === 'PRESERVED_BYTE_FOR_BYTE') preservedByteForByteCount += 1;
+    else if (e.status === 'UNSUPPORTED') unsupportedCount += 1;
+    else if (e.status === 'REJECTED') rejectedCount += 1;
+  }
+
+  const overallLabel: CompletenessOverallLabel =
+    unsupportedCount > 0 || rejectedCount > 0
+      ? 'INCOMPLETE_WITH_UNSUPPORTED'
+      : partiallyDecodedCount > 0
+        ? 'PARTIALLY_DECODED'
+        : ledger.overallLabel;
+
+  const nextCounts: CompletenessLedgerCounts = {
+    ...ledger.counts,
+    decodedCount,
+    partiallyDecodedCount,
+    preservedByteForByteCount,
+    unsupportedCount,
+    rejectedCount,
+  };
+
+  const summary =
+    `Entries=${nextCounts.archiveEntryCount}, decoded=${nextCounts.decodedCount}, ` +
+    `partial=${nextCounts.partiallyDecodedCount}, preserved=${nextCounts.preservedByteForByteCount}, ` +
+    `unsupported=${nextCounts.unsupportedCount}, rejected=${nextCounts.rejectedCount} ` +
+    `(${overallLabel}; ${byPath.size} decode failure(s) recorded; Java-like output is reconstructed pseudocode, not original source).`;
+
+  return {
+    ...ledger,
+    entries: nextEntries,
+    counts: nextCounts,
+    overallLabel,
+    summary,
+  };
+}
+

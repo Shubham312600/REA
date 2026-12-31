@@ -19,6 +19,10 @@ import {
   verifyBearerTokenConstantTime,
 } from './jobQueue';
 import {
+  createRebuildJobRunner,
+  type RebuildRunnerLifecycleEvent,
+} from './jobRunner';
+import {
   createHostStageExecutor,
   parseSigningProfilesFromEnv,
   type ServerSigningProfile,
@@ -108,6 +112,14 @@ export interface HostRebuildServerConfig {
     sourceApkSha256: string;
     payload: Record<string, unknown>;
   }) => Promise<RebuildServiceResult<{ detail: string; output?: Record<string, unknown> }>>;
+  /** Enables the background job queue runner loop. Defaults to true when workspace/artifactStore and stageExecutor are available. */
+  enableJobRunner?: boolean;
+  /** Optional stable worker identifier for queue leases and lifecycle events. */
+  workerId?: string;
+  /** Optional polling interval in ms for the background job runner. */
+  runnerPollIntervalMs?: number;
+  /** Optional lifecycle event hook (used to push authenticated progress callbacks to the main API). */
+  onJobLifecycleEvent?: (event: RebuildRunnerLifecycleEvent) => void | Promise<void>;
 }
 
 function hasForbiddenKey(value: unknown, depth = 0): string | null {
@@ -348,6 +360,21 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
         })
       : undefined);
 
+  const runner =
+    artifactStore && stageExecutor && config.enableJobRunner !== false
+      ? createRebuildJobRunner({
+          queue,
+          artifactStore,
+          executeStage: stageExecutor,
+          workerId: config.workerId,
+          pollIntervalMs: config.runnerPollIntervalMs,
+          onLifecycleEvent: config.onJobLifecycleEvent,
+        })
+      : undefined;
+  if (runner) {
+    runner.start();
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
@@ -375,8 +402,14 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           artifactTransferEnabled: Boolean(artifactStore),
           chunkedOverlayTransferEnabled: Boolean(artifactStore),
           durableQueueEnabled: queue.isDurable(),
+          jobRunnerEnabled: Boolean(runner),
+          workerId: runner?.workerId ?? null,
           signingProfilesConfigured: signingProfiles.length > 0,
           tenantAssertionsRequired: Boolean(config.requireTenantAssertion || config.tenantSigningSecret?.trim()),
+          smaliChecksumsPinned: Boolean(
+            toolDigests?.baksmali?.verifiedByPinnedChecksum &&
+              toolDigests?.smali?.verifiedByPinnedChecksum,
+          ),
           toolDigests,
           toolchainMatrix: TOOLCHAIN_COMPATIBILITY_MATRIX,
           diskQuota: {
@@ -896,6 +929,11 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           sendJson(res, result.status, { ok: false, code: result.code, message: result.message });
           return;
         }
+        if (runner) {
+          setImmediate(() => {
+            void runner.runOnce();
+          });
+        }
         sendJson(res, 201, { ok: true, job: result.data });
         return;
       }
@@ -989,7 +1027,13 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
     }
   });
 
-  return { server, queue, artifactStore };
+  server.on('close', () => {
+    if (runner) {
+      void runner.stop();
+    }
+  });
+
+  return { server, queue, artifactStore, runner };
 }
 
 export type { RebuildJobState, RebuildOperation };

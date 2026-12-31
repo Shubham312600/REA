@@ -113,6 +113,9 @@ import {
   createSharedApkRebuildService,
   type ResolvedCallerIdentity,
 } from './server/multiAgent/index.ts';
+import { createRebuildDispatcher } from './server/multiAgent/rebuildDispatcher.ts';
+import { createSharedRebuildRepository } from './server/multiAgent/rebuildRepository.ts';
+import { computeRebuildObservabilitySnapshot } from './server/multiAgent/rebuildObservability.ts';
 import { isSqlConfigured } from './src/db/index.ts';
 import {
   checkDatabaseReadiness,
@@ -1841,13 +1844,51 @@ async function startServer() {
     }
   });
 
-  // ── Shared Durable APK Rebuild Service (Chat AI + Team AI + UI, Batch 7 / P0-01) ──
-  const sharedRebuildStatePath =
-    process.env['REA_SHARED_REBUILD_STATE_PATH']?.trim() ||
-    join(tmpdir(), 'rea-shared-rebuild-jobs.json');
-  const sharedApkRebuildService = createSharedApkRebuildService({
-    stateFilePath: sharedRebuildStatePath,
+  // ── Shared Durable APK Rebuild Service (Chat AI + Team AI + UI, Batch 3 PostgreSQL SoT) ──
+  const sharedRebuildRepository = createSharedRebuildRepository(process.env);
+  const sharedRebuildStatePath = sharedRebuildRepository
+    ? undefined
+    : process.env['REA_SHARED_REBUILD_STATE_PATH']?.trim() ||
+      join(tmpdir(), 'rea-shared-rebuild-jobs.json');
+  const rebuildDispatcher = createRebuildDispatcher({
+    workerBaseUrl: process.env['REA_REBUILD_WORKER_URL'],
+    bearerToken: process.env['REA_REBUILD_BEARER_TOKEN'],
+    tenantSigningSecret: process.env['REA_REBUILD_TENANT_SECRET'],
+    callbackToken: process.env['REA_REBUILD_CALLBACK_TOKEN'],
+    callbackBaseUrl: process.env['APP_URL'] || process.env['RENDER_EXTERNAL_URL'],
   });
+  const sharedApkRebuildService = createSharedApkRebuildService({
+    repository: sharedRebuildRepository,
+    stateFilePath: sharedRebuildStatePath,
+    onStartWorkerJob: async (record) => {
+      const res = await rebuildDispatcher.submitToWorker(record);
+      return res.dispatched && res.workerJobId ? { workerJobId: res.workerJobId } : null;
+    },
+    onCancelWorkerJob: async (workerJobId, ownerId, projectId, buildId) => {
+      await rebuildDispatcher.cancelOnWorker(workerJobId, ownerId, projectId, buildId);
+    },
+    onRetryWorkerJob: async (workerJobId, ownerId, projectId, buildId) => {
+      await rebuildDispatcher.retryOnWorker(workerJobId, ownerId, projectId, buildId);
+    },
+  });
+  if (sharedRebuildRepository) {
+    try {
+      const hydrated = await sharedApkRebuildService.hydrateFromRepository();
+      if (hydrated.loaded > 0) {
+        console.log(`Hydrated ${hydrated.loaded} APK rebuild job(s) from PostgreSQL.`);
+      }
+    } catch (err) {
+      console.warn(
+        'APK rebuild PostgreSQL hydration warning:',
+        err instanceof Error ? err.message : 'Unknown hydration error',
+      );
+    }
+  }
+  const rebuildDispatchTimer = setInterval(() => {
+    void sharedApkRebuildService.flushDispatchOutbox();
+    sharedApkRebuildService.reconcileStaleHeartbeats();
+  }, 30_000);
+  if (typeof rebuildDispatchTimer.unref === 'function') rebuildDispatchTimer.unref();
   const SAFE_REBUILD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
   function requireSharedRebuildCaller(
@@ -1907,6 +1948,7 @@ async function startServer() {
       build: result.data.build,
       deduplicated: result.data.deduplicated,
       durable: sharedApkRebuildService.isDurable(),
+      storageBackend: sharedApkRebuildService.getStorageBackend(),
     });
   });
 
@@ -1926,7 +1968,29 @@ async function startServer() {
       return;
     }
     const builds = sharedApkRebuildService.listApkRebuilds(auth.tenantOwnerId, projectId);
-    res.json({ ok: true, builds, durable: sharedApkRebuildService.isDurable() });
+    res.json({
+      ok: true,
+      builds,
+      durable: sharedApkRebuildService.isDurable(),
+      storageBackend: sharedApkRebuildService.getStorageBackend(),
+    });
+  });
+
+  app.get('/api/rebuild-jobs-metrics', (req, res) => {
+    if (!isTrustedCodespacesReadOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const auth = requireSharedRebuildCaller(req, res);
+    if (!auth) return;
+    const ownedBuilds = sharedApkRebuildService.listApkRebuilds(auth.tenantOwnerId);
+    const snapshot = computeRebuildObservabilitySnapshot(ownedBuilds);
+    res.json({
+      ok: true,
+      storageBackend: sharedApkRebuildService.getStorageBackend(),
+      durable: sharedApkRebuildService.isDurable(),
+      ...snapshot,
+    });
   });
 
   app.get('/api/rebuild-jobs/:buildId', (req, res) => {
@@ -2009,7 +2073,7 @@ async function startServer() {
     res.json({ ok: true, build: result.data });
   });
 
-  app.get('/api/rebuild-jobs/:buildId/download', (req, res) => {
+  app.get('/api/rebuild-jobs/:buildId/download', async (req, res) => {
     if (!isTrustedCodespacesReadOrigin(req)) {
       res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
       return;
@@ -2026,7 +2090,151 @@ async function startServer() {
       res.status(result.status).json({ ok: false, code: result.code, message: result.message });
       return;
     }
-    res.json({ ok: true, buildId: result.data.buildId, artifact: result.data.artifact });
+
+    const wantsMetadataJson =
+      req.query['format'] === 'json' ||
+      (req.query['stream'] !== '1' && String(req.headers.accept ?? '').includes('application/json'));
+    if (wantsMetadataJson) {
+      res.json({
+        ok: true,
+        buildId: result.data.buildId,
+        artifact: result.data.artifact,
+        streamUrl: `/api/rebuild-jobs/${encodeURIComponent(buildId)}/download?stream=1`,
+      });
+      return;
+    }
+
+    const workerUrl = process.env['REA_REBUILD_WORKER_URL']?.trim() || '';
+    const bearerToken = process.env['REA_REBUILD_BEARER_TOKEN']?.trim() || '';
+    const tenantSecret = process.env['REA_REBUILD_TENANT_SECRET']?.trim() || '';
+    if (!workerUrl || !bearerToken || tenantSecret.length < MIN_TENANT_SECRET_LENGTH) {
+      res.status(503).json({
+        ok: false,
+        code: 'WORKER_DOWNLOAD_UNAVAILABLE',
+        message: 'Isolated rebuild worker streaming download is not configured on this backend.',
+      });
+      return;
+    }
+
+    const art = result.data.artifact;
+    const safeFileName = (art.fileName.split(/[\\/]/).pop() ?? 'rebuilt.apk')
+      .replace(/[^A-Za-z0-9._-]/g, '_')
+      .replace(/^\.+/, '') || 'rebuilt.apk';
+    const tenantAssertion = signTenantAssertion(auth.tenantOwnerId, tenantSecret);
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+
+    try {
+      const upstream = await openCodespaceArtifactDownload(
+        workerUrl,
+        bearerToken,
+        art.artifactId,
+        rangeHeader,
+        { tenantAssertion },
+      );
+      const upstreamSha = upstream.headers.get('x-artifact-sha256')?.trim().toLowerCase();
+      if (upstreamSha && upstreamSha !== art.sha256Hex.toLowerCase()) {
+        await upstream.body?.cancel().catch(() => undefined);
+        res.status(502).json({
+          ok: false,
+          code: 'ARTIFACT_DIGEST_MISMATCH',
+          message: 'Worker artifact digest does not match verified rebuild record.',
+        });
+        return;
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-REA-Artifact-Sha256', art.sha256Hex);
+      res.setHeader('X-REA-Signer-Cert-Sha256', art.signerCertSha256);
+      const contentLen = upstream.headers.get('content-length');
+      if (contentLen) res.setHeader('Content-Length', contentLen);
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+      const nodeStream = Readable.fromWeb(upstream.body as NodeWebReadableStream<Uint8Array>);
+      req.on('close', () => {
+        if (!res.writableEnded) nodeStream.destroy();
+      });
+      nodeStream.on('error', () => {
+        if (!res.headersSent) {
+          res.status(502).json({ ok: false, code: 'STREAM_FAILED', message: 'Upstream APK stream interrupted.' });
+        } else {
+          res.destroy();
+        }
+      });
+      nodeStream.pipe(res);
+    } catch (err) {
+      if (err instanceof CodespaceWorkerError) {
+        res.status(err.status).json({ ok: false, code: err.code, message: err.message });
+        return;
+      }
+      res.status(502).json({
+        ok: false,
+        code: 'WORKER_DOWNLOAD_ERROR',
+        message: 'Failed to stream verified APK from rebuild worker.',
+      });
+    }
+  });
+
+  // Authenticated worker callback ingestion (NEVER browser session auth; constant-time Bearer token only).
+  app.post('/api/rebuild-jobs/:buildId/events', (req, res) => {
+    if (!rebuildDispatcher.verifyCallbackHeader(req.headers.authorization)) {
+      res.status(401).json({
+        ok: false,
+        code: 'UNAUTHORIZED_WORKER_CALLBACK',
+        message: 'Valid worker callback bearer token is required.',
+      });
+      return;
+    }
+    const buildId = String(req.params.buildId ?? '').trim();
+    if (!SAFE_REBUILD_ID_RE.test(buildId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_BUILD_ID', message: 'Invalid buildId.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body
+      : {}) as Record<string, unknown>;
+    const eventId = typeof body.eventId === 'string' ? body.eventId.trim() : '';
+    const sequence = typeof body.sequence === 'number' ? body.sequence : Number.NaN;
+    const workerJobId = typeof body.workerJobId === 'string' ? body.workerJobId.trim() : '';
+    const result = sharedApkRebuildService.ingestWorkerEvent(buildId, {
+      eventId,
+      sequence,
+      workerJobId,
+      attemptNumber: typeof body.attemptNumber === 'number' ? body.attemptNumber : undefined,
+      status: typeof body.status === 'string' ? (body.status as Parameters<typeof sharedApkRebuildService.ingestWorkerEvent>[1]['status']) : undefined,
+      stage: typeof body.stage === 'string' ? body.stage : undefined,
+      checkpointStatus:
+        body.checkpointStatus === 'failed' || body.checkpointStatus === 'skipped'
+          ? body.checkpointStatus
+          : 'ok',
+      outputSha256Hex: typeof body.outputSha256Hex === 'string' ? body.outputSha256Hex : null,
+      detail: typeof body.detail === 'string' ? body.detail : undefined,
+      errorCode: typeof body.errorCode === 'string' ? body.errorCode : undefined,
+      errorMessage: typeof body.errorMessage === 'string' ? body.errorMessage : undefined,
+      heartbeat: body.heartbeat === true,
+      outputArtifact:
+        body.outputArtifact && typeof body.outputArtifact === 'object' && !Array.isArray(body.outputArtifact)
+          ? (body.outputArtifact as Parameters<typeof sharedApkRebuildService.ingestWorkerEvent>[1]['outputArtifact'])
+          : undefined,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, code: result.code, message: result.message });
+      return;
+    }
+    res.json({
+      ok: true,
+      deduplicated: result.data.deduplicated,
+      build: result.data.build,
+    });
   });
 
   function ensureGitSessionId(req: express.Request, res: express.Response): string {

@@ -90,7 +90,7 @@ jobs:
       - name: Verify live Workforce dry-run manifest
         run: node scripts/verify-live-workforce.mjs --dry-run
 
-      - name: Apply migrations 001-017 & verify Workforce tables + Level 4 constraint (cold run)
+      - name: Apply migrations 001-018 & verify Workforce + rebuild tables + Level 4 constraint (cold run)
         run: node scripts/verify-live-workforce.mjs --postgres
 
       - name: Re-run migrations & verify idempotency (warm run)
@@ -239,6 +239,7 @@ jobs:
             assert.equal(h.ok, true);
             assert.equal(h.deployed, true);
             assert.equal(h.durableQueueEnabled, true);
+            assert.equal(h.jobRunnerEnabled, true);
             assert.equal(h.chunkedOverlayTransferEnabled, true);
             assert.equal(h.tenantAssertionsRequired, true);
             assert.ok(h.toolDigests && Object.keys(h.toolDigests).length >= 4, 'expected toolDigests for cmdtools/apktool/baksmali/smali');
@@ -246,6 +247,9 @@ jobs:
               assert.equal(h.toolDigests[key]?.verifiedByPinnedChecksum, true, key + ' must be verified by pinned checksum');
             }
           "
+
+          # Verify runtime dependencies (fflate) resolve inside the image and overlayMaterializer works on a real ZIP fixture + rejects invalid input cleanly
+          docker exec rea-worker-ci tsx server/rebuild/smokeOverlayFixture.ts
 
           STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:4100/v1/rebuild/stage -H 'Content-Type: application/json' -d '{}')"
           test "$STATUS" = "401"
@@ -256,3 +260,44 @@ jobs:
           docker logs rea-worker-ci || true
           docker rm -f rea-worker-ci || true
           rm -f /tmp/rea-health.json
+
+  android-emulator-smoke:
+    name: Android Emulator Install & Launch Smoke Test
+    needs: android-debug
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Download debug APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: REA-debug-apk
+          path: /tmp/rea-apk
+
+      - name: Enable KVM group permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+
+      - name: Boot API 34 emulator, install & launch debug APK
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            APK_PATH="/tmp/rea-apk/app-debug.apk"
+            test -s "$APK_PATH"
+            adb wait-for-device
+            adb logcat -c
+            adb install -r "$APK_PATH"
+            adb shell pm path com.aistudio.apkinspector.vkmqtr
+            adb shell monkey -p com.aistudio.apkinspector.vkmqtr -c android.intent.category.LAUNCHER 1
+            sleep 5
+            if adb logcat -d -s AndroidRuntime:E | grep -q "FATAL EXCEPTION"; then
+              adb logcat -d -s AndroidRuntime:E
+              exit 1
+            fi
+

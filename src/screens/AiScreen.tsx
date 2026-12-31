@@ -38,6 +38,7 @@ import { formatTimestamp } from '../core/format';
 import { SafeMarkdownView } from '../components/SafeMarkdownView';
 import { SegmentedControl } from '../ui/primitives';
 import { MultiAgentControlRoom } from '../components/ai/MultiAgentControlRoom';
+import { SharedRebuildJobsBar } from '../components/apkBuild/SharedRebuildJobsBar';
 import { MessageActionSheet, MessageEditDialog } from '../components/ai/MessageActionSheet';
 import {
   LONG_PRESS_DELAY_MS,
@@ -1965,6 +1966,14 @@ export function AiScreen({
         />
       ) : (
         <>
+      <div className="px-3 sm:px-4 pt-2 shrink-0">
+        <SharedRebuildJobsBar
+          projectId={selectedProjectId}
+          surface="chat_ai"
+          compact
+          onNotify={showSnackbar}
+        />
+      </div>
       {/* Conversation Area */}
       <div
         ref={scrollContainerRef}

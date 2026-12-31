@@ -656,6 +656,29 @@ export function createHostArtifactStore(options: ArtifactStoreOptions) {
     return { uploads: uploads.size, artifacts: artifacts.size, diskUploadDirs };
   }
 
+  function findArtifactBySha256(
+    ownerId: string,
+    projectId: string,
+    sha256Hex: string,
+  ): { artifactId: string; relativePath: string; fileName: string; byteSize: number; sha256Hex: string } | null {
+    cleanupExpired();
+    const targetSha = sha256Hex.trim().toLowerCase();
+    if (!targetSha || targetSha.length !== 64) return null;
+    for (const rec of artifacts.values()) {
+      if (rec.ownerId !== ownerId || rec.projectId !== projectId) continue;
+      if (rec.sha256Hex.toLowerCase() !== targetSha) continue;
+      if (!existsSync(rec.absolutePath)) continue;
+      return {
+        artifactId: rec.artifactId,
+        relativePath: rec.relativePath,
+        fileName: rec.fileName,
+        byteSize: rec.byteSize,
+        sha256Hex: rec.sha256Hex,
+      };
+    }
+    return null;
+  }
+
   return {
     workspaceRoot,
     initUpload,
@@ -663,6 +686,7 @@ export function createHostArtifactStore(options: ArtifactStoreOptions) {
     finalizeUpload,
     registerExistingWorkspaceFile,
     getArtifact,
+    findArtifactBySha256,
     openArtifactStream,
     deleteArtifact,
     cleanupExpired,

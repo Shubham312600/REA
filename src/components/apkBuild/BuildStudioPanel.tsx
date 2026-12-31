@@ -58,6 +58,7 @@ import {
 } from '../../features/apkBuild/buildStudioController';
 import { EphemeralSigningPromptModal } from './EphemeralSigningPromptModal';
 import { HostWorkerSessionModal } from './HostWorkerSessionModal';
+import { SharedRebuildJobsBar } from './SharedRebuildJobsBar';
 
 type BuildStudioTab = 'overview' | 'capabilities' | 'timeline' | 'verification' | 'logs';
 
@@ -807,6 +808,14 @@ export function BuildStudioPanel({
                 Configure Host
               </button>
             </div>
+          </div>
+
+          <div className="md:col-span-2">
+            <SharedRebuildJobsBar
+              projectId={project?.projectId ?? null}
+              surface="ui"
+              onNotify={onNotify}
+            />
           </div>
         </div>
       )}

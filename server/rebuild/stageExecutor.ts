@@ -14,6 +14,7 @@
 import { execFile } from 'node:child_process';
 import {
   closeSync,
+  copyFileSync,
   existsSync,
   fsyncSync,
   mkdirSync,
@@ -26,6 +27,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { inspectApkFile, verifyApkMatchesExpectedEvidence } from './apkByteInspector';
 import { resolveSafeContainedPath, sha256HexBuffer, sha256HexFile } from './artifactStore';
 import type { RebuildServiceResult } from './contracts';
 import { materializeOverlayBundleAtomic } from './overlayMaterializer';
@@ -658,6 +660,43 @@ export function createHostStageExecutor(
               message: 'compiledResourcesRelativePath escapes worker workspace.',
             };
           }
+          const expectedCompiledResourcesSha256 =
+            typeof params.payload.expectedCompiledResourcesSha256 === 'string' &&
+            /^[0-9a-fA-F]{64}$/.test(params.payload.expectedCompiledResourcesSha256.trim())
+              ? params.payload.expectedCompiledResourcesSha256.trim().toLowerCase()
+              : null;
+          let verifiedCompiledResourcesDigest: { sha256Hex: string; byteSize: number } | null = null;
+          if (compiledResourcesPath && usingDefaultExec) {
+            if (!existsSync(compiledResourcesPath)) {
+              return {
+                ok: false,
+                code: 'COMPILED_RESOURCES_MISSING',
+                status: 400,
+                message: 'Referenced compiledResourcesRelativePath does not exist on disk.',
+              };
+            }
+            const compiledDigest = await readOutputFileDigestIfExists(compiledResourcesPath);
+            if (!compiledDigest || compiledDigest.byteSize <= 0) {
+              return {
+                ok: false,
+                code: 'COMPILED_RESOURCES_CORRUPT',
+                status: 400,
+                message: 'Referenced compiledResourcesRelativePath is empty or unreadable.',
+              };
+            }
+            if (
+              expectedCompiledResourcesSha256 &&
+              compiledDigest.sha256Hex.toLowerCase() !== expectedCompiledResourcesSha256
+            ) {
+              return {
+                ok: false,
+                code: 'COMPILED_RESOURCES_DIGEST_MISMATCH',
+                status: 400,
+                message: 'Upstream compiled resources archive SHA-256 mismatch.',
+              };
+            }
+            verifiedCompiledResourcesDigest = compiledDigest;
+          }
           const frameDir = path.join(cwd, '.apktool-framework');
           if (usingDefaultExec) {
             mkdirSync(frameDir, { recursive: true });
@@ -692,6 +731,8 @@ export function createHostStageExecutor(
             }
           }
           const digest = await readOutputFileDigestIfExists(outApk);
+          // Honest handoff reporting: apktool b reads staging/res directly and does NOT
+          // inject a separate compiled-resources.zip archive. Never claim consumption that did not occur.
           return {
             ok: true,
             data: {
@@ -700,7 +741,16 @@ export function createHostStageExecutor(
                 stageRole: 'UNSIGNED_APK_PACKAGE',
                 outputKind: 'unsigned_apk',
                 distinctFromStage: 'REBUILD_RESOURCES',
-                consumedCompiledResources: Boolean(compiledResourcesPath),
+                resourceRebuildMode: 'apktool_direct_res',
+                consumedCompiledResources: false,
+                compiledResourcesVerifiedNotInjected: Boolean(verifiedCompiledResourcesDigest),
+                consumedArtifactsManifest: {
+                  mode: 'apktool_direct_res',
+                  directInputStagingDir: params.payload.stagingDirRelativePath ?? null,
+                  verifiedUpstreamCompiledResourcesSha256: verifiedCompiledResourcesDigest?.sha256Hex ?? null,
+                  outputSha256Hex: digest?.sha256Hex ?? null,
+                  outputByteSize: digest?.byteSize ?? null,
+                },
                 ...(digest ? { sha256Hex: digest.sha256Hex, byteSize: digest.byteSize } : {}),
               },
             },
@@ -772,18 +822,50 @@ export function createHostStageExecutor(
               : '') ||
             (typeof profileObj?.profileId === 'string' ? profileObj.profileId.trim() : '');
 
-          if (!apksigner?.available) {
-            return { ok: false, code: 'TOOLCHAIN_MISSING_APKSIGNER', status: 503, message: 'apksigner binary unavailable on host.' };
-          }
+          const allowUnsignedOutput = params.payload.allowUnsignedOutput === true;
           if (!inputApk || !outApk) {
             return { ok: false, code: 'INVALID_STAGE_PATH', status: 400, message: 'Contained inputApkRelativePath and outputApkRelativePath are required.' };
+          }
+          // Explicit opt-in unsigned export mode — never silently falls back to unsigned or to REA's key.
+          if (allowUnsignedOutput && (!signingProfileId || signingProfileId === 'unsigned')) {
+            if (usingDefaultExec) {
+              if (!existsSync(inputApk)) {
+                return {
+                  ok: false,
+                  code: 'INPUT_APK_MISSING',
+                  status: 400,
+                  message: 'Aligned input APK does not exist for unsigned export.',
+                };
+              }
+              mkdirSync(path.dirname(outApk), { recursive: true });
+              copyFileSync(inputApk, outApk);
+            }
+            const digest = await readOutputFileDigestIfExists(outApk);
+            return {
+              ok: true,
+              data: {
+                detail: 'Unsigned APK exported explicitly (allowUnsignedOutput=true). Signing is required before Android installation.',
+                output: {
+                  signed: false,
+                  unsignedExportExplicit: true,
+                  signatureVerifiedIndependently: false,
+                  signerCertSha256: null,
+                  schemesApplied: [],
+                  zipAligned: true,
+                  ...(digest ? { sha256Hex: digest.sha256Hex, byteSize: digest.byteSize } : {}),
+                },
+              },
+            };
+          }
+          if (!apksigner?.available) {
+            return { ok: false, code: 'TOOLCHAIN_MISSING_APKSIGNER', status: 503, message: 'apksigner binary unavailable on host.' };
           }
           if (!signingProfileId || !signingProfileMap.has(signingProfileId)) {
             return {
               ok: false,
               code: 'SIGNING_PROFILE_NOT_CONFIGURED',
               status: 501,
-              message: 'Requested signing profile is not configured on this host worker.',
+              message: 'Requested signing profile is not configured on this host worker. Pass allowUnsignedOutput=true explicitly to export an unsigned APK.',
             };
           }
 
@@ -879,26 +961,40 @@ export function createHostStageExecutor(
         case 'VERIFY_OUTPUT': {
           const apksigner = toolByName.get('apksigner');
           const targetApk = resolveInput('targetApkRelativePath');
-          if (!apksigner?.available) {
-            return { ok: false, code: 'TOOLCHAIN_MISSING_APKSIGNER', status: 503, message: 'apksigner binary unavailable on host.' };
-          }
+          const allowUnsignedOutput = params.payload.allowUnsignedOutput === true;
           if (!targetApk) {
             return { ok: false, code: 'INVALID_STAGE_PATH', status: 400, message: 'Contained targetApkRelativePath is required.' };
           }
-          const res = await runExec(
-            apksigner.binary,
-            ['verify', '--verbose', '--print-certs', targetApk],
-            { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
-          );
-          const combinedVerify = `${res.stdout}\n${res.stderr}`;
-          const parsedVerify = parseApksignerVerifyOutput(combinedVerify);
-          if (!parsedVerify.signerCertSha256) {
-            return {
-              ok: false,
-              code: 'SIGNATURE_VERIFICATION_FAILED',
-              status: 500,
-              message: 'apksigner verify did not report a valid signer certificate SHA-256 digest.',
-            };
+
+          let signatureVerifiedIndependently = false;
+          let signerCertSha256: string | null = null;
+          let schemesApplied: string[] = [];
+          let combinedVerify = '';
+
+          if (allowUnsignedOutput) {
+            combinedVerify = 'Unsigned output explicitly requested; signature verification skipped honestly.';
+          } else {
+            if (!apksigner?.available) {
+              return { ok: false, code: 'TOOLCHAIN_MISSING_APKSIGNER', status: 503, message: 'apksigner binary unavailable on host.' };
+            }
+            const res = await runExec(
+              apksigner.binary,
+              ['verify', '--verbose', '--print-certs', targetApk],
+              { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+            );
+            combinedVerify = `${res.stdout}\n${res.stderr}`;
+            const parsedVerify = parseApksignerVerifyOutput(combinedVerify);
+            if (!parsedVerify.signerCertSha256) {
+              return {
+                ok: false,
+                code: 'SIGNATURE_VERIFICATION_FAILED',
+                status: 500,
+                message: 'apksigner verify did not report a valid signer certificate SHA-256 digest.',
+              };
+            }
+            signatureVerifiedIndependently = true;
+            signerCertSha256 = parsedVerify.signerCertSha256;
+            schemesApplied = parsedVerify.schemesApplied;
           }
 
           let zipAligned: boolean | undefined;
@@ -923,16 +1019,63 @@ export function createHostStageExecutor(
             }
           }
 
+          // Byte-level APK ZIP inspection when target exists on disk (proves DEX, manifest, resources, ABIs).
+          let byteInspection: Record<string, unknown> | undefined;
+          if (usingDefaultExec && existsSync(targetApk)) {
+            const inspected = inspectApkFile(targetApk);
+            const expectedDexSha256ByName =
+              params.payload.expectedDexSha256ByName &&
+              typeof params.payload.expectedDexSha256ByName === 'object' &&
+              !Array.isArray(params.payload.expectedDexSha256ByName)
+                ? (params.payload.expectedDexSha256ByName as Record<string, string>)
+                : undefined;
+            const evidenceCheck = verifyApkMatchesExpectedEvidence(inspected, {
+              expectedDexSha256ByName,
+              expectedAndroidManifestSha256:
+                typeof params.payload.expectedAndroidManifestSha256 === 'string'
+                  ? params.payload.expectedAndroidManifestSha256
+                  : undefined,
+              expectedResourcesArscSha256:
+                typeof params.payload.expectedResourcesArscSha256 === 'string'
+                  ? params.payload.expectedResourcesArscSha256
+                  : undefined,
+              requireAndroidManifest: params.payload.requireAndroidManifest !== false,
+              requireDex: params.payload.requireDex !== false,
+            });
+            if (!evidenceCheck.ok) {
+              return {
+                ok: false,
+                code: evidenceCheck.code,
+                status: 500,
+                message: evidenceCheck.message,
+              };
+            }
+            byteInspection = {
+              validZip: inspected.validZip,
+              entryCount: inspected.entryCount,
+              hasAndroidManifest: inspected.hasAndroidManifest,
+              androidManifestSha256: inspected.androidManifestSha256,
+              hasResourcesArsc: inspected.hasResourcesArsc,
+              resourcesArscSha256: inspected.resourcesArscSha256,
+              dexFiles: inspected.dexFiles,
+              nativeAbis: inspected.nativeAbis,
+              signatureFilesPresent: inspected.signatureFilesPresent,
+            };
+          }
+
           const digest = await readOutputFileDigestIfExists(targetApk);
           return {
             ok: true,
             data: {
-              detail: redactOutput(combinedVerify || 'apksigner verify passed.'),
+              detail: redactOutput(combinedVerify || 'VERIFY_OUTPUT passed.'),
               output: {
-                signatureVerifiedIndependently: true,
-                signerCertSha256: parsedVerify.signerCertSha256,
-                schemesApplied: parsedVerify.schemesApplied,
+                signed: signatureVerifiedIndependently,
+                unsignedExportExplicit: allowUnsignedOutput,
+                signatureVerifiedIndependently,
+                signerCertSha256,
+                schemesApplied,
                 ...(zipAligned !== undefined ? { zipAligned, alignNative16Kb } : {}),
+                ...(byteInspection ? { byteInspection } : {}),
                 ...(digest ? { sha256Hex: digest.sha256Hex, byteSize: digest.byteSize } : {}),
               },
             },
