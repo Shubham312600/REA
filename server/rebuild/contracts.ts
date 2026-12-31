@@ -86,6 +86,9 @@ export interface RebuildJobSubmission {
   callbackUrl?: string;
   overlayArtifactId?: string;
   edits?: Array<Record<string, unknown>>;
+  allowUnsignedOutput?: boolean;
+  splitEntries?: Array<Record<string, unknown>>;
+  smaliDirRelativePath?: string;
 }
 
 export interface RebuildJobCheckpoint {
@@ -99,9 +102,11 @@ export interface RebuildJobCheckpoint {
 export interface RebuildJobOutputInfo {
   sha256Hex: string;
   byteSize: number;
-  signerCertSha256: string;
-  signatureVerifiedIndependently: true;
-  zipAligned: true;
+  signerCertSha256: string | null;
+  signatureVerifiedIndependently: boolean;
+  zipAligned: boolean;
+  unsignedExportExplicit?: boolean;
+  splitDeliveryManifest?: Record<string, unknown>;
 }
 
 export interface RebuildJobRecord {
@@ -136,6 +141,9 @@ export interface RebuildJobRecord {
   callbackUrl?: string | null;
   overlayArtifactId?: string | null;
   edits?: Array<Record<string, unknown>>;
+  allowUnsignedOutput?: boolean;
+  splitEntries?: Array<Record<string, unknown>>;
+  smaliDirRelativePath?: string | null;
 }
 
 export type RebuildServiceResult<T> =

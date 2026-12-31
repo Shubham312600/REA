@@ -12,10 +12,12 @@ export interface SharedRebuildArtifactView {
   fileName: string;
   sha256Hex: string;
   byteSize: number;
-  signerCertSha256: string;
+  signerCertSha256: string | null;
   schemesVerified: string[];
   zipAligned: boolean;
   aligned16Kb: boolean | null;
+  unsignedExportExplicit?: boolean;
+  splitDeliveryManifest?: Record<string, unknown>;
 }
 
 export interface SharedRebuildCheckpointView {
@@ -130,6 +132,12 @@ export async function startSharedRebuildJob(
     hasResourceEdits?: boolean;
     hasManifestEdits?: boolean;
     hasSmaliEdits?: boolean;
+    overlayArtifactId?: string | null;
+    edits?: Array<Record<string, unknown>>;
+    transformations?: Array<Record<string, unknown>>;
+    allowUnsignedOutput?: boolean;
+    splitEntries?: Array<Record<string, unknown>>;
+    smaliDirRelativePath?: string | null;
   },
   opts: SharedRebuildClientOptions = {},
 ): Promise<{ ok: true; build: SharedRebuildJobView; deduplicated: boolean } | { ok: false; message: string; status: number }> {

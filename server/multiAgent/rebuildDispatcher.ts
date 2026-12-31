@@ -158,16 +158,24 @@ export function createRebuildDispatcher(config: RebuildDispatcherConfig = {}) {
       const callbackUrl = callbackBase
         ? `${callbackBase}/api/rebuild-jobs/${encodeURIComponent(record.buildId)}/events`
         : undefined;
+      const transformations = Array.isArray(record.transformations) ? record.transformations : [];
       const body: Record<string, unknown> = {
         projectId: record.projectId,
         sourceApkSha256: record.sourceApkSha256,
         operations,
-        transformations: [],
+        transformations,
         signingProfileId: record.signingProfileId ?? 'unsigned',
         idempotencyKey: record.idempotencyKey,
         correlationId: record.correlationId ?? record.buildId,
         externalBuildId: record.buildId,
         maxRetries: record.maxRetries,
+        ...(record.overlayArtifactId ? { overlayArtifactId: record.overlayArtifactId } : {}),
+        ...(Array.isArray(record.edits) && record.edits.length > 0 ? { edits: record.edits } : {}),
+        ...(record.allowUnsignedOutput === true ? { allowUnsignedOutput: true } : {}),
+        ...(Array.isArray(record.splitEntries) && record.splitEntries.length > 0
+          ? { splitEntries: record.splitEntries }
+          : {}),
+        ...(record.smaliDirRelativePath ? { smaliDirRelativePath: record.smaliDirRelativePath } : {}),
         ...(callbackUrl ? { callbackUrl } : {}),
       };
       const res = await fetchFn(`${validatedBaseUrl}/v1/rebuild/jobs`, {

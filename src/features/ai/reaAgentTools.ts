@@ -62,7 +62,7 @@ export const REA_AI_SYSTEM_INSTRUCTION = [
   '- Always inspect the actual project using tools before stating facts about an APK, class, manifest, resource, library, or database.',
   '- Quote exact file paths, class descriptors, method signatures, resource IDs, and line numbers returned by tools.',
   '- When asked to edit code or resources, execute the full edit workflow yourself: locate target files -> read current content -> apply `patch_working_copy_file` or `write_working_copy_file` -> re-read or verify revision -> if XML/values changed, run `sync_live_update_preview` so Reconstructed Preview is updated immediately -> summarize exact changes and revision number.',
-  '- Original APK archives, compiled `.dex`, `resources.arsc`, reconstructed Java-like views, native `.so` libraries, and `META-INF` signing files are strictly read-only. If asked to edit a class, edit its **Smali** working copy instead and run `run_rebuild_preflight` if helpful. On-device resource compilation (`compileResources`) is currently **blocked** pending bundled `libaapt2.so` and Android 12–16 W^X verification, so full APK resource/manifest rebuilds must route through the configured Codespace host rebuild worker (`codespace_worker_health` -> `codespace_upload_active_apk` -> `codespace_run_rebuild_stage` -> `codespace_download_artifact`). Never claim an APK was compiled, signed, or verified unless real tool output returned an `artifactId`, `sha256Hex`, `signerCertSha256`, and `schemesApplied`.',
+  '- Original APK archives, compiled `.dex`, `resources.arsc`, reconstructed Java-like views, native `.so` libraries, and `META-INF` signing files are strictly read-only. If asked to edit a class, edit its **Smali** working copy instead and run `run_rebuild_preflight` if helpful. On the **Android mobile app**, you have direct pure-JVM on-device build/disassembly tools via `ReaApkBuilderPlugin`: `native_check_toolchain`, `native_disassemble_dex` (full `baksmali`), `native_assemble_smali` (real `smali`), `native_zipalign_apk` (4-byte / 16 KiB), `native_sign_apk` (passwordless `ANDROID_KEYSTORE` only — never ask for passwords in chat), and `native_verify_apk` (`ApkVerifier`). Check `native_check_toolchain` and prefer those on-device tools for DEX/Smali/align/sign/verify tasks. On-device resource compilation (`compileResources`) is currently **blocked** pending bundled `libaapt2.so` and Android 12–16 W^X verification, so full APK resource/manifest rebuilds must route through the configured Codespace host rebuild worker (`codespace_worker_health` -> `codespace_upload_active_apk` -> `codespace_run_rebuild_stage` -> `codespace_download_artifact`). Never claim an APK was compiled, signed, or verified unless real tool output returned an `artifactId`, `sha256Hex`, `signerCertSha256`, and `schemesApplied`.',
   '- Be thorough, accurate, and concise. Never fabricate tool output, code, or test results. Only report a blocker when a genuine environment limit applies (for example, no APK imported yet, or physical device/JVM build host unavailable).',
   '- If a `Cross-chat memory` section is provided in the active workstation context, treat it as verified history of recent tasks, inspected files, and working-copy edits across previous chats on this device—use it to maintain continuity when answering in a new chat.',
   '- Chat history and **Team AI history** are separate systems. When the user asks about Team AI runs, tasks performed by Developer AI / Reviewer AI / Research AI / Testing AI, team summaries, findings, or reports from recent team projects, ALWAYS call **`list_team_runs`** and/or **`get_team_run_report`** to inspect the real task outputs, statuses, durations, evidence, and errors before answering. If `Recent Team AI Runs` is provided in context, use it as an index and call `get_team_run_report` for full details.',
@@ -943,6 +943,30 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
           type: 'boolean',
           description: 'Set true if Smali files were modified.',
         },
+        overlayArtifactId: {
+          type: 'string',
+          description: 'Optional finalized chunked overlay artifact ID containing edits to materialize on the rebuild worker.',
+        },
+        edits: {
+          type: 'array',
+          description: 'Optional inline edit entries ({ targetPath, mode: "write"|"delete", contentUtf8|contentBase64, expectedSha256 }). Rejected if paths escape staging or target keys/signatures.',
+        },
+        transformations: {
+          type: 'array',
+          description: 'Optional explicit transformation metadata entries (auto-derived from edits when omitted).',
+        },
+        allowUnsignedOutput: {
+          type: 'boolean',
+          description: 'Explicit opt-in to export an unsigned APK/split set (never auto-installable without signing). Defaults to false.',
+        },
+        splitEntries: {
+          type: 'array',
+          description: 'Optional split-APK delivery entries ({ fileName, role, packageName, versionCode, sha256Hex, byteSize, signerCertSha256 }) validated for consistent package, version, and signer.',
+        },
+        smaliDirRelativePath: {
+          type: 'string',
+          description: 'Optional safe relative Smali directory path to trigger ASSEMBLE_DEX during rebuild.',
+        },
       },
     },
   },
@@ -967,6 +991,112 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
           description: 'Optional project ID filter when action is "list".',
         },
       },
+    },
+  },
+  {
+    type: 'function',
+    name: 'native_check_toolchain',
+    description:
+      'Probe the on-device Android ReaApkBuilderPlugin pure-JVM toolchain (baksmali, smali, zipAlign, apksig, and optional libaapt2.so) plus device ABI/16 KiB alignment requirements. Returns honest NATIVE_BRIDGE_UNAVAILABLE on web browsers.',
+    parameters: {
+      type: 'object',
+      properties: {
+        includeDeviceProbe: {
+          type: 'boolean',
+          description: 'If true (default), also query ReaCapabilities.getBuildToolchainProbe for ABI/RAM/storage details.',
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'native_disassemble_dex',
+    description:
+      'Run full pure-JVM Google baksmali disassembly on a scoped `.dex` file inside the Android app build snapshot directory (`projects/<projectId>/builds/<snapshotId>/`). Produces complete `.smali` files (no 80-instruction JS cap).',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID (defaults to active project).' },
+        snapshotId: { type: 'string', description: 'Safe build snapshot identifier inside app-private workspace.' },
+        inputDexRelativePath: { type: 'string', description: 'Relative path to the `.dex` file inside the snapshot (e.g., `classes.dex`).' },
+        outputDirRelativePath: { type: 'string', description: 'Optional output directory for `.smali` files (default `smali`).' },
+        apiLevel: { type: 'integer', description: 'Optional Android API level (14–36, default 26).' },
+        classes: {
+          type: 'array',
+          description: 'Optional Dalvik class descriptor filter (e.g., `["Lcom/example/MainActivity;"]`).',
+        },
+      },
+      required: ['snapshotId', 'inputDexRelativePath'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'native_assemble_smali',
+    description:
+      'Run real pure-JVM Google smali assembly on a scoped `.smali` directory or explicit `.smali` file list inside the Android build snapshot, producing a validated DEX binary.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID (defaults to active project).' },
+        snapshotId: { type: 'string', description: 'Safe build snapshot identifier inside app-private workspace.' },
+        smaliDirRelativePath: { type: 'string', description: 'Relative path to a directory containing `.smali` files (e.g., `smali`).' },
+        smaliRelativePaths: { type: 'array', description: 'Optional explicit array of `.smali` relative paths (used if smaliDirRelativePath is omitted).' },
+        outputDexRelativePath: { type: 'string', description: 'Optional output DEX relative path (default `classes.dex`).' },
+        apiLevel: { type: 'integer', description: 'Optional Android API level (14–36, default 26).' },
+      },
+      required: ['snapshotId'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'native_zipalign_apk',
+    description:
+      'Run pure-JVM 4-byte and 16 KiB native `.so` zipalign (Android TLV extra tag 0xd935) on a scoped APK inside the Android app build snapshot directory.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID (defaults to active project).' },
+        snapshotId: { type: 'string', description: 'Safe build snapshot identifier inside app-private workspace.' },
+        inputRelativePath: { type: 'string', description: 'Input APK relative path inside the snapshot.' },
+        outputRelativePath: { type: 'string', description: 'Aligned output APK relative path inside the snapshot.' },
+        alignNative16Kb: { type: 'boolean', description: 'Use 16 KiB alignment for uncompressed `.so` files (default true).' },
+      },
+      required: ['snapshotId', 'inputRelativePath', 'outputRelativePath'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'native_sign_apk',
+    description:
+      'Sign a scoped APK on-device using Google pure-JVM `apksig` (`ApkSigner` + immediate `ApkVerifier` check) with a passwordless OS `ANDROID_KEYSTORE` alias. Never accepts plaintext keystore passwords or private keys.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID (defaults to active project).' },
+        snapshotId: { type: 'string', description: 'Safe build snapshot identifier inside app-private workspace.' },
+        inputRelativePath: { type: 'string', description: 'Aligned input APK relative path inside the snapshot.' },
+        outputRelativePath: { type: 'string', description: 'Signed output APK relative path inside the snapshot.' },
+        keyAlias: { type: 'string', description: 'Alias of an existing signing key inside AndroidKeyStore.' },
+        v1SigningEnabled: { type: 'boolean', description: 'Enable JAR v1 signing (default true).' },
+        v2SigningEnabled: { type: 'boolean', description: 'Enable APK Signature Scheme v2 (default true).' },
+        v3SigningEnabled: { type: 'boolean', description: 'Enable APK Signature Scheme v3 (default true).' },
+      },
+      required: ['snapshotId', 'inputRelativePath', 'outputRelativePath', 'keyAlias'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'native_verify_apk',
+    description:
+      'Independently verify a scoped APK signature on-device using Google `ApkVerifier`, returning verified status, signer certificate SHA-256, verified schemes, error/warning counts, and output SHA-256.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID (defaults to active project).' },
+        snapshotId: { type: 'string', description: 'Safe build snapshot identifier inside app-private workspace.' },
+        targetRelativePath: { type: 'string', description: 'Target APK relative path inside the snapshot to verify.' },
+      },
+      required: ['snapshotId', 'targetRelativePath'],
     },
   },
 ];

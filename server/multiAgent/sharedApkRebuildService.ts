@@ -43,6 +43,10 @@ import {
   validateCanonicalStageGraph,
   type CanonicalPlannedStep,
 } from '../../src/features/apkBuild/canonicalStageGraph.ts';
+import {
+  buildSplitDeliveryManifest,
+  type SplitApkEntryInput,
+} from '../rebuild/splitApkPackager.ts';
 import { redactForPersistence } from './store/redact.ts';
 
 export type SharedRebuildInitiator = 'chat_ai' | 'team_ai' | 'ui';
@@ -112,10 +116,28 @@ export interface SharedRebuildOutputArtifact {
   fileName: string;
   sha256Hex: string;
   byteSize: number;
-  signerCertSha256: string;
+  signerCertSha256: string | null;
   schemesVerified: string[];
   zipAligned: boolean;
   aligned16Kb: boolean | null;
+  unsignedExportExplicit?: boolean;
+  splitDeliveryManifest?: Record<string, unknown>;
+}
+
+export interface SharedRebuildEditEntry {
+  targetPath: string;
+  mode?: 'write' | 'delete';
+  expectedSha256?: string;
+  contentUtf8?: string;
+  contentBase64?: string;
+  operation?: 'RESOURCE_EDIT' | 'MANIFEST_EDIT' | 'SMALI_DEX_EDIT' | 'REPACKAGE';
+}
+
+export interface SharedRebuildTransformationEntry {
+  operation: 'RESOURCE_EDIT' | 'MANIFEST_EDIT' | 'SMALI_DEX_EDIT' | 'REPACKAGE';
+  targetPath: string;
+  contentSha256: string;
+  byteLength: number;
 }
 
 export interface SharedApkRebuildRecord {
@@ -132,6 +154,12 @@ export interface SharedApkRebuildRecord {
   hasResourceEdits: boolean;
   hasManifestEdits: boolean;
   hasSmaliEdits: boolean;
+  overlayArtifactId?: string | null;
+  edits?: SharedRebuildEditEntry[];
+  transformations?: SharedRebuildTransformationEntry[];
+  allowUnsignedOutput?: boolean;
+  splitEntries?: SplitApkEntryInput[];
+  smaliDirRelativePath?: string | null;
   status: SharedRebuildStatus;
   workerJobId: string | null;
   retryCount: number;
@@ -174,6 +202,12 @@ export interface StartApkRebuildInput {
   hasResourceEdits?: boolean;
   hasManifestEdits?: boolean;
   hasSmaliEdits?: boolean;
+  overlayArtifactId?: string | null;
+  edits?: SharedRebuildEditEntry[];
+  transformations?: SharedRebuildTransformationEntry[];
+  allowUnsignedOutput?: boolean;
+  splitEntries?: SplitApkEntryInput[];
+  smaliDirRelativePath?: string | null;
   maxRetries?: number;
 }
 
@@ -241,6 +275,143 @@ function safeRedact(raw: string, maxLen = 400): string {
   return String(redactForPersistence(raw ?? '')).slice(0, maxLen);
 }
 
+const SAFE_OVERLAY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const FORBIDDEN_EDIT_EXT_RE = /\.(?:jks|keystore|p12|pfx|pem|key|der|crt)$/i;
+const STALE_SIGNATURE_ENTRY_RE = /^META-INF\/[^/]+\.(?:SF|RSA|DSA|EC|MF)$/i;
+const MAX_SHARED_EDITS = 64;
+const MAX_SINGLE_EDIT_BYTES = 10 * 1024 * 1024;
+const MAX_TOTAL_EDIT_BYTES = 50 * 1024 * 1024;
+
+function isSafeRelativePath(raw: string): boolean {
+  if (!raw || raw.length > 512) return false;
+  if (raw.startsWith('/') || raw.startsWith('\\') || raw.includes('\\')) return false;
+  if (/^[A-Za-z]:/.test(raw)) return false;
+  if (/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/.test(raw)) return false;
+  const parts = raw.split('/').filter(Boolean);
+  if (parts.length === 0 || parts.length > 32) return false;
+  return parts.every((seg) => seg !== '.' && seg !== '..');
+}
+
+function inferEditOperation(
+  targetPath: string,
+  explicit?: string,
+): SharedRebuildTransformationEntry['operation'] {
+  if (
+    explicit === 'RESOURCE_EDIT' ||
+    explicit === 'MANIFEST_EDIT' ||
+    explicit === 'SMALI_DEX_EDIT' ||
+    explicit === 'REPACKAGE'
+  ) {
+    return explicit;
+  }
+  const lower = targetPath.toLowerCase();
+  if (lower === 'androidmanifest.xml' || lower.endsWith('/androidmanifest.xml')) {
+    return 'MANIFEST_EDIT';
+  }
+  if (lower.endsWith('.smali') || lower.startsWith('smali/') || /^smali_classes\d+\//.test(lower)) {
+    return 'SMALI_DEX_EDIT';
+  }
+  if (lower.startsWith('res/') || lower === 'resources.arsc') {
+    return 'RESOURCE_EDIT';
+  }
+  return 'REPACKAGE';
+}
+
+function validateAndNormalizeEdits(
+  rawEdits: unknown,
+):
+  | {
+      ok: true;
+      edits: SharedRebuildEditEntry[];
+      transformations: SharedRebuildTransformationEntry[];
+    }
+  | { ok: false; code: string; status: number; message: string } {
+  if (!Array.isArray(rawEdits)) {
+    return { ok: false, code: 'INVALID_EDITS', status: 400, message: 'edits must be an array.' };
+  }
+  if (rawEdits.length > MAX_SHARED_EDITS) {
+    return { ok: false, code: 'TOO_MANY_EDITS', status: 400, message: `edits count exceeds limit (${MAX_SHARED_EDITS}).` };
+  }
+  const edits: SharedRebuildEditEntry[] = [];
+  const transformations: SharedRebuildTransformationEntry[] = [];
+  let totalBytes = 0;
+
+  for (let i = 0; i < rawEdits.length; i += 1) {
+    const item = rawEdits[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, code: 'INVALID_EDIT_ENTRY', status: 400, message: `Edit entry #${i} must be an object.` };
+    }
+    const e = item as Record<string, unknown>;
+    const targetPath = typeof e.targetPath === 'string' ? e.targetPath.trim() : '';
+    const mode: 'write' | 'delete' = e.mode === 'delete' ? 'delete' : 'write';
+    if (!isSafeRelativePath(targetPath)) {
+      return { ok: false, code: 'UNSAFE_EDIT_PATH', status: 400, message: `Unsafe edit targetPath rejected: ${targetPath.slice(0, 64)}` };
+    }
+    if (STALE_SIGNATURE_ENTRY_RE.test(targetPath)) {
+      return { ok: false, code: 'FORBIDDEN_SIGNATURE_ENTRY', status: 400, message: `Refusing to modify signature metadata: ${targetPath}` };
+    }
+    if (FORBIDDEN_EDIT_EXT_RE.test(targetPath)) {
+      return { ok: false, code: 'FORBIDDEN_EDIT_EXTENSION', status: 400, message: `Refusing to stage key/certificate material: ${targetPath}` };
+    }
+    const op = inferEditOperation(targetPath, typeof e.operation === 'string' ? e.operation : undefined);
+
+    if (mode === 'delete') {
+      const zeroSha = '0'.repeat(64);
+      edits.push({ targetPath, mode: 'delete', operation: op });
+      transformations.push({ operation: op, targetPath, contentSha256: zeroSha, byteLength: 0 });
+      continue;
+    }
+
+    let contentBuf: Buffer;
+    let contentField: { contentBase64?: string; contentUtf8?: string };
+    if (typeof e.contentBase64 === 'string') {
+      contentBuf = Buffer.from(e.contentBase64, 'base64');
+      contentField = { contentBase64: e.contentBase64 };
+    } else if (typeof e.contentUtf8 === 'string') {
+      contentBuf = Buffer.from(e.contentUtf8, 'utf8');
+      contentField = { contentUtf8: e.contentUtf8 };
+    } else {
+      return { ok: false, code: 'MISSING_EDIT_CONTENT', status: 400, message: `Edit entry ${targetPath} must provide contentUtf8 or contentBase64.` };
+    }
+
+    if (contentBuf.byteLength > MAX_SINGLE_EDIT_BYTES) {
+      return { ok: false, code: 'EDIT_SIZE_LIMIT', status: 400, message: `Edit entry ${targetPath} exceeds single-file cap.` };
+    }
+    totalBytes += contentBuf.byteLength;
+    if (totalBytes > MAX_TOTAL_EDIT_BYTES) {
+      return { ok: false, code: 'TOTAL_EDIT_SIZE_LIMIT', status: 400, message: 'Combined edits exceed total cap.' };
+    }
+
+    const actualSha = createHash('sha256').update(contentBuf).digest('hex');
+    const providedSha =
+      typeof e.expectedSha256 === 'string' && e.expectedSha256.trim()
+        ? e.expectedSha256.trim().toLowerCase()
+        : actualSha;
+    if (!isValidSha256Hex(providedSha)) {
+      return { ok: false, code: 'INVALID_EDIT_HASH', status: 400, message: `Edit entry ${targetPath} has invalid expectedSha256.` };
+    }
+    if (providedSha !== actualSha) {
+      return { ok: false, code: 'EDIT_SHA256_MISMATCH', status: 400, message: `Edit content SHA-256 mismatch for ${targetPath}.` };
+    }
+
+    edits.push({
+      targetPath,
+      mode: 'write',
+      expectedSha256: providedSha,
+      operation: op,
+      ...contentField,
+    });
+    transformations.push({
+      operation: op,
+      targetPath,
+      contentSha256: providedSha,
+      byteLength: contentBuf.byteLength,
+    });
+  }
+
+  return { ok: true, edits, transformations };
+}
+
 function deriveDeterministicIdempotencyKey(input: {
   ownerId: string;
   projectId: string;
@@ -249,6 +420,10 @@ function deriveDeterministicIdempotencyKey(input: {
   targetFormat: BuildTargetFormat;
   revisionIds: readonly string[];
   signingProfileId: string | null;
+  overlayArtifactId: string | null;
+  allowUnsignedOutput: boolean;
+  transformationsDigest: string;
+  splitEntriesDigest: string;
 }): string {
   const material = JSON.stringify({
     ownerId: input.ownerId,
@@ -258,6 +433,10 @@ function deriveDeterministicIdempotencyKey(input: {
     targetFormat: input.targetFormat,
     revisionIds: [...input.revisionIds].sort(),
     signingProfileId: input.signingProfileId ?? '',
+    overlayArtifactId: input.overlayArtifactId ?? '',
+    allowUnsignedOutput: input.allowUnsignedOutput,
+    transformationsDigest: input.transformationsDigest,
+    splitEntriesDigest: input.splitEntriesDigest,
   });
   return `idem_${createHash('sha256').update(material, 'utf8').digest('hex').slice(0, 24)}`;
 }
@@ -454,6 +633,90 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
         ? rawInput.initiatedBy
         : 'ui';
 
+    const overlayArtifactId =
+      typeof rawInput.overlayArtifactId === 'string' && rawInput.overlayArtifactId.trim()
+        ? rawInput.overlayArtifactId.trim()
+        : null;
+    if (overlayArtifactId && !SAFE_OVERLAY_ID_RE.test(overlayArtifactId)) {
+      return {
+        ok: false,
+        code: 'INVALID_OVERLAY_ARTIFACT_ID',
+        status: 400,
+        message: 'overlayArtifactId contains invalid characters.',
+      };
+    }
+
+    const allowUnsignedOutput = rawInput.allowUnsignedOutput === true;
+    const smaliDirRelativePath =
+      typeof rawInput.smaliDirRelativePath === 'string' && rawInput.smaliDirRelativePath.trim()
+        ? rawInput.smaliDirRelativePath.trim()
+        : null;
+    if (smaliDirRelativePath && !isSafeRelativePath(smaliDirRelativePath)) {
+      return {
+        ok: false,
+        code: 'UNSAFE_SMALI_PATH',
+        status: 400,
+        message: 'smaliDirRelativePath must be a safe relative path without traversal segments.',
+      };
+    }
+
+    let validatedEdits: SharedRebuildEditEntry[] = [];
+    let derivedTransforms: SharedRebuildTransformationEntry[] = [];
+    if (rawInput.edits !== undefined && rawInput.edits !== null) {
+      const editRes = validateAndNormalizeEdits(rawInput.edits);
+      if (!editRes.ok) return editRes;
+      validatedEdits = editRes.edits;
+      derivedTransforms = editRes.transformations;
+    }
+
+    let validatedTransforms: SharedRebuildTransformationEntry[] = derivedTransforms;
+    if (Array.isArray(rawInput.transformations) && rawInput.transformations.length > 0) {
+      const explicit: SharedRebuildTransformationEntry[] = [];
+      for (const t of rawInput.transformations) {
+        if (!t || typeof t !== 'object') {
+          return { ok: false, code: 'INVALID_TRANSFORMATION', status: 400, message: 'Invalid transformation entry.' };
+        }
+        if (!isSafeRelativePath(String(t.targetPath ?? ''))) {
+          return { ok: false, code: 'UNSAFE_TARGET_PATH', status: 400, message: 'Unsafe transformation path rejected.' };
+        }
+        if (!isValidSha256Hex(String(t.contentSha256 ?? ''))) {
+          return { ok: false, code: 'INVALID_TRANSFORM_HASH', status: 400, message: 'Transformation hash must be 64-char hex.' };
+        }
+        explicit.push({
+          operation: inferEditOperation(t.targetPath, t.operation),
+          targetPath: t.targetPath,
+          contentSha256: t.contentSha256.toLowerCase(),
+          byteLength: Number.isSafeInteger(t.byteLength) && t.byteLength >= 0 ? t.byteLength : 0,
+        });
+      }
+      validatedTransforms = explicit;
+    }
+
+    let validatedSplitEntries: SplitApkEntryInput[] = [];
+    if (rawInput.splitEntries !== undefined && rawInput.splitEntries !== null) {
+      const splitRes = buildSplitDeliveryManifest(rawInput.splitEntries, {
+        allowUnsigned: allowUnsignedOutput,
+      });
+      if (!splitRes.ok) {
+        return {
+          ok: false,
+          code: splitRes.code,
+          status: 400,
+          message: splitRes.message,
+        };
+      }
+      validatedSplitEntries = splitRes.manifest.entries;
+    }
+
+    const transformationsDigest =
+      validatedTransforms.length > 0
+        ? createHash('sha256').update(JSON.stringify(validatedTransforms), 'utf8').digest('hex').slice(0, 16)
+        : '';
+    const splitEntriesDigest =
+      validatedSplitEntries.length > 0
+        ? createHash('sha256').update(JSON.stringify(validatedSplitEntries), 'utf8').digest('hex').slice(0, 16)
+        : '';
+
     const idempotencyKey =
       typeof rawInput.idempotencyKey === 'string' && SAFE_ID_RE.test(rawInput.idempotencyKey.trim())
         ? rawInput.idempotencyKey.trim()
@@ -465,6 +728,10 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
             targetFormat,
             revisionIds,
             signingProfileId,
+            overlayArtifactId,
+            allowUnsignedOutput,
+            transformationsDigest,
+            splitEntriesDigest,
           });
 
     const compositeKey = makeIdemKey(cleanOwner, projectId, idempotencyKey);
@@ -479,9 +746,15 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
       }
     }
 
-    const hasResourceEdits = Boolean(rawInput.hasResourceEdits);
-    const hasManifestEdits = Boolean(rawInput.hasManifestEdits);
-    const hasSmaliEdits = Boolean(rawInput.hasSmaliEdits);
+    const hasResourceEdits =
+      Boolean(rawInput.hasResourceEdits) ||
+      validatedTransforms.some((t) => t.operation === 'RESOURCE_EDIT');
+    const hasManifestEdits =
+      Boolean(rawInput.hasManifestEdits) ||
+      validatedTransforms.some((t) => t.operation === 'MANIFEST_EDIT');
+    const hasSmaliEdits =
+      Boolean(rawInput.hasSmaliEdits) ||
+      validatedTransforms.some((t) => t.operation === 'SMALI_DEX_EDIT');
     const plannedSteps = planCanonicalExecution({
       mode,
       targetFormat,
@@ -505,6 +778,12 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
       hasResourceEdits,
       hasManifestEdits,
       hasSmaliEdits,
+      ...(overlayArtifactId ? { overlayArtifactId } : {}),
+      ...(validatedEdits.length > 0 ? { edits: validatedEdits } : {}),
+      ...(validatedTransforms.length > 0 ? { transformations: validatedTransforms } : {}),
+      allowUnsignedOutput,
+      ...(validatedSplitEntries.length > 0 ? { splitEntries: validatedSplitEntries } : {}),
+      ...(smaliDirRelativePath ? { smaliDirRelativePath } : {}),
       status: 'QUEUED',
       workerJobId: null,
       retryCount: 0,
@@ -789,18 +1068,21 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
 
     if (update.status === 'READY') {
       const art = update.outputArtifact;
+      const allowUnsignedReady =
+        r.allowUnsignedOutput === true && art?.unsignedExportExplicit === true;
       if (
         !art ||
         !art.artifactId?.trim() ||
         !isValidSha256Hex(art.sha256Hex) ||
-        !isValidSha256Hex(art.signerCertSha256)
+        (!allowUnsignedReady && !isValidSha256Hex(art.signerCertSha256 ?? ''))
       ) {
         return {
           ok: false,
           code: 'MISSING_VERIFIED_ARTIFACT_EVIDENCE',
           status: 400,
-          message:
-            'Marking a rebuild READY requires verified artifactId, 64-char sha256Hex, and signerCertSha256.',
+          message: allowUnsignedReady
+            ? 'Marking an unsigned rebuild READY requires verified artifactId and 64-char sha256Hex.'
+            : 'Marking a rebuild READY requires verified artifactId, 64-char sha256Hex, and signerCertSha256.',
         };
       }
     }

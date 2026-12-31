@@ -114,6 +114,7 @@ import {
   type ResolvedCallerIdentity,
 } from './server/multiAgent/index.ts';
 import { createRebuildDispatcher } from './server/multiAgent/rebuildDispatcher.ts';
+import { createMultiAgentServerToolExecutor } from './server/multiAgent/serverToolExecutor.ts';
 import { createSharedRebuildRepository } from './server/multiAgent/rebuildRepository.ts';
 import { computeRebuildObservabilitySnapshot } from './server/multiAgent/rebuildObservability.ts';
 import { isSqlConfigured } from './src/db/index.ts';
@@ -458,7 +459,25 @@ async function startServer() {
     // createMultiAgentStore() below will fail closed with missing SQL_* variable names
   }
 
-  const multiAgentOrchestrator = new MultiAgentOrchestrator();
+  const sessionIdByOwner = new Map<string, string>();
+  function rememberOwnerSession(ownerId: string, sid: string): void {
+    if (!ownerId || !sid) return;
+    if (sessionIdByOwner.size >= 2000 && !sessionIdByOwner.has(ownerId)) {
+      const oldest = sessionIdByOwner.keys().next().value;
+      if (oldest) sessionIdByOwner.delete(oldest);
+    }
+    sessionIdByOwner.set(ownerId, sid);
+  }
+  let sharedApkRebuildServiceRef: ReturnType<typeof createSharedApkRebuildService> | null = null;
+  const multiAgentServerToolExecutor = createMultiAgentServerToolExecutor({
+    resolveSessionIdForOwner: (ownerId) => sessionIdByOwner.get(ownerId),
+    getGitHubOAuthToken: (sid) => (sid ? getGitHubSession(sid)?.accessToken ?? null : null),
+    getSharedRebuildService: () => sharedApkRebuildServiceRef,
+    env: process.env,
+  });
+  const multiAgentOrchestrator = new MultiAgentOrchestrator({
+    serverToolExecutor: multiAgentServerToolExecutor,
+  });
   const multiAgentWorker = new DurableJobWorker(multiAgentOrchestrator);
   void multiAgentOrchestrator.toolBroker
     .recoverPendingState()
@@ -493,15 +512,19 @@ async function startServer() {
     if (bearerSid && isValidHex64Token(bearerSid)) {
       const gh = getGitHubSession(bearerSid);
       if (gh) {
+        const ownerId = `gh:${gh.user.id}`;
+        rememberOwnerSession(ownerId, bearerSid);
         return {
-          ownerId: `gh:${gh.user.id}`,
+          ownerId,
           userId: `human:gh:${gh.user.login}`,
           authSource: 'github_oauth',
         };
       }
       const hashed = hashSessionId(bearerSid);
+      const ownerId = `sess:${hashed}`;
+      rememberOwnerSession(ownerId, bearerSid);
       return {
-        ownerId: `sess:${hashed}`,
+        ownerId,
         userId: `human:sess:${hashed.slice(0, 12)}`,
         authSource: 'session_bearer',
       };
@@ -511,15 +534,19 @@ async function startServer() {
     if (typeof cookieSid === 'string' && isValidHex64Token(cookieSid)) {
       const gh = getGitHubSession(cookieSid);
       if (gh) {
+        const ownerId = `gh:${gh.user.id}`;
+        rememberOwnerSession(ownerId, cookieSid);
         return {
-          ownerId: `gh:${gh.user.id}`,
+          ownerId,
           userId: `human:gh:${gh.user.login}`,
           authSource: 'github_oauth',
         };
       }
       const hashed = hashSessionId(cookieSid);
+      const ownerId = `sess:${hashed}`;
+      rememberOwnerSession(ownerId, cookieSid);
       return {
-        ownerId: `sess:${hashed}`,
+        ownerId,
         userId: `human:sess:${hashed.slice(0, 12)}`,
         authSource: 'session_cookie',
       };
@@ -538,9 +565,11 @@ async function startServer() {
       ...baseCookieOptions,
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
+    const ownerId = `sess:${hashed}`;
+    rememberOwnerSession(ownerId, sid);
     return {
       identity: {
-        ownerId: `sess:${hashed}`,
+        ownerId,
         userId: `human:sess:${hashed.slice(0, 12)}`,
         authSource: opts.isNative ? 'session_bearer' : 'session_cookie',
       },
@@ -1871,6 +1900,7 @@ async function startServer() {
       await rebuildDispatcher.retryOnWorker(workerJobId, ownerId, projectId, buildId);
     },
   });
+  sharedApkRebuildServiceRef = sharedApkRebuildService;
   if (sharedRebuildRepository) {
     try {
       const hydrated = await sharedApkRebuildService.hydrateFromRepository();

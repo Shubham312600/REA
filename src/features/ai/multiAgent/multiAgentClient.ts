@@ -848,6 +848,10 @@ const SERIAL_CLIENT_MUTATING_TOOLS = new Set<string>([
   'write_working_copy_file',
   'patch_working_copy_file',
   'restore_working_copy_revision',
+  'native_disassemble_dex',
+  'native_assemble_smali',
+  'native_zipalign_apk',
+  'native_sign_apk',
 ]);
 
 function sleepMs(ms: number): Promise<void> {

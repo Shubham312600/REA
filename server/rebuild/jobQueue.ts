@@ -357,6 +357,97 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
       };
     }
 
+    const allowUnsignedOutput = s.allowUnsignedOutput === true;
+    const rawSmaliDir =
+      typeof s.smaliDirRelativePath === 'string' && s.smaliDirRelativePath.trim()
+        ? s.smaliDirRelativePath.trim()
+        : undefined;
+    if (rawSmaliDir && !isSafeRelativeTargetPath(rawSmaliDir)) {
+      return {
+        ok: false,
+        code: 'UNSAFE_SMALI_PATH',
+        status: 400,
+        message: 'smaliDirRelativePath must be a safe relative path without traversal segments.',
+      };
+    }
+
+    let validatedSplitEntries: Array<Record<string, unknown>> | undefined;
+    if (s.splitEntries !== undefined) {
+      if (!Array.isArray(s.splitEntries) || s.splitEntries.length === 0 || s.splitEntries.length > 64) {
+        return {
+          ok: false,
+          code: 'INVALID_SPLIT_ENTRIES',
+          status: 400,
+          message: 'splitEntries must be a non-empty array with at most 64 entries.',
+        };
+      }
+      const seenSplitNames = new Set<string>();
+      const validRoles = new Set(['base', 'config_abi', 'config_density', 'config_lang', 'feature']);
+      validatedSplitEntries = [];
+      for (const rawEntry of s.splitEntries) {
+        if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+          return { ok: false, code: 'INVALID_SPLIT_ENTRY', status: 400, message: 'Each split entry must be an object.' };
+        }
+        const entry = rawEntry as Record<string, unknown>;
+        const fileName = typeof entry.fileName === 'string' ? entry.fileName.trim() : '';
+        if (/\.aab$/i.test(fileName)) {
+          return {
+            ok: false,
+            code: 'AAB_DIRECT_INSTALL_UNSUPPORTED',
+            status: 400,
+            message: `Android App Bundle (${fileName}) is not directly installable; convert to split APKs with bundletool first.`,
+          };
+        }
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.apk$/i.test(fileName)) {
+          return { ok: false, code: 'INVALID_SPLIT_FILENAME', status: 400, message: `Invalid split APK filename: ${fileName.slice(0, 64)}` };
+        }
+        const lower = fileName.toLowerCase();
+        if (seenSplitNames.has(lower)) {
+          return { ok: false, code: 'DUPLICATE_SPLIT_FILENAME', status: 400, message: `Duplicate split filename: ${fileName}` };
+        }
+        seenSplitNames.add(lower);
+        const role = typeof entry.role === 'string' ? entry.role.trim() : '';
+        if (!validRoles.has(role)) {
+          return { ok: false, code: 'INVALID_SPLIT_ROLE', status: 400, message: `Invalid split role "${role}" for ${fileName}.` };
+        }
+        const packageName = typeof entry.packageName === 'string' ? entry.packageName.trim() : '';
+        if (!/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(packageName)) {
+          return { ok: false, code: 'INVALID_SPLIT_PACKAGE', status: 400, message: `Invalid packageName for split ${fileName}.` };
+        }
+        const versionCode = typeof entry.versionCode === 'number' ? entry.versionCode : NaN;
+        if (!Number.isSafeInteger(versionCode) || versionCode < 0) {
+          return { ok: false, code: 'INVALID_SPLIT_VERSION', status: 400, message: `Invalid versionCode for split ${fileName}.` };
+        }
+        const byteSize = typeof entry.byteSize === 'number' ? entry.byteSize : NaN;
+        if (!Number.isFinite(byteSize) || byteSize <= 0) {
+          return { ok: false, code: 'INVALID_SPLIT_SIZE', status: 400, message: `Split ${fileName} requires a positive byteSize.` };
+        }
+        const sha256Hex = typeof entry.sha256Hex === 'string' ? entry.sha256Hex.trim().toLowerCase() : '';
+        if (!SHA256_RE.test(sha256Hex)) {
+          return { ok: false, code: 'INVALID_SPLIT_DIGEST', status: 400, message: `Split ${fileName} requires a valid 64-char sha256Hex.` };
+        }
+        const signerCertSha256 =
+          typeof entry.signerCertSha256 === 'string' && entry.signerCertSha256.trim()
+            ? entry.signerCertSha256.trim().toLowerCase()
+            : null;
+        if (signerCertSha256 && !SHA256_RE.test(signerCertSha256)) {
+          return { ok: false, code: 'INVALID_SPLIT_SIGNER', status: 400, message: `Split ${fileName} has invalid signerCertSha256.` };
+        }
+        validatedSplitEntries.push({
+          fileName,
+          role,
+          packageName,
+          versionCode,
+          sha256Hex,
+          byteSize,
+          signerCertSha256,
+          ...(typeof entry.splitName === 'string' && entry.splitName.trim()
+            ? { splitName: entry.splitName.trim().slice(0, 80) }
+            : {}),
+        });
+      }
+    }
+
     const rawExternalBuildId =
       typeof s.externalBuildId === 'string' && s.externalBuildId.trim()
         ? s.externalBuildId.trim()
@@ -471,6 +562,9 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
         callbackUrl: validatedCallbackUrl,
         overlayArtifactId: rawOverlayArtifactId,
         edits: rawEdits,
+        allowUnsignedOutput,
+        ...(validatedSplitEntries ? { splitEntries: validatedSplitEntries } : {}),
+        ...(rawSmaliDir ? { smaliDirRelativePath: rawSmaliDir } : {}),
       },
     };
   }
@@ -539,6 +633,9 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
       callbackUrl: sub.callbackUrl ?? null,
       overlayArtifactId: sub.overlayArtifactId ?? null,
       ...(sub.edits && sub.edits.length > 0 ? { edits: sub.edits } : {}),
+      allowUnsignedOutput: sub.allowUnsignedOutput === true,
+      ...(sub.splitEntries && sub.splitEntries.length > 0 ? { splitEntries: sub.splitEntries } : {}),
+      ...(sub.smaliDirRelativePath ? { smaliDirRelativePath: sub.smaliDirRelativePath } : {}),
       checkpoints: [],
       deadLetterReason: null,
     };

@@ -11,9 +11,9 @@ import {
 import { MAX_EVIDENCE_SUMMARY_BYTES, MAX_MESSAGE_PAYLOAD_BYTES } from './schemas.ts';
 
 /**
- * Exhaustive catalog of all 52 live REA AI workstation tools.
+ * Exhaustive catalog of all 58 live REA AI workstation tools.
  * Matches REA_AGENT_TOOL_DECLARATIONS in reaAgentTools.ts 1:1.
- * Note: 35 tools run client-side against IndexedDB; 17 Git/Codespaces/Rebuild tools run on the server proxy.
+ * Note: 41 tools run client-side against IndexedDB / native Android plugins; 17 Git/Codespaces/Rebuild tools run on the server proxy.
  */
 export const REA_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   // Client IndexedDB / Workstation Tools (31)
@@ -50,6 +50,13 @@ export const REA_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   { name: 'navigate_app_screen', category: 'navigation', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Suggest or open a workstation screen.' },
   { name: 'list_team_runs', category: 'diagnostics', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'List separate Team AI runs with agent verdicts, task counts, and timings.' },
   { name: 'get_team_run_report', category: 'diagnostics', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Load full Team AI run report with every agent task output, evidence, and errors.' },
+  // On-Device Android Pure-JVM Builder Tools (ReaApkBuilderPlugin, 6)
+  { name: 'native_check_toolchain', category: 'diagnostics', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Probe on-device Android ReaApkBuilderPlugin pure-JVM tools and device build readiness.' },
+  { name: 'native_disassemble_dex', category: 'project_write', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: false, summary: 'Disassemble a scoped DEX file to full Smali on-device using Google baksmali.' },
+  { name: 'native_assemble_smali', category: 'project_write', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: false, summary: 'Assemble scoped Smali sources to a validated DEX binary on-device using Google smali.' },
+  { name: 'native_zipalign_apk', category: 'project_write', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: false, summary: 'Zipalign a scoped APK (4-byte and 16 KiB native alignment) on-device.' },
+  { name: 'native_sign_apk', category: 'project_write', executionTarget: 'client_indexeddb', readOnly: false, alwaysRequiresApproval: true, summary: 'Sign a scoped APK on-device via apksig using passwordless AndroidKeyStore alias.' },
+  { name: 'native_verify_apk', category: 'diagnostics', executionTarget: 'client_indexeddb', readOnly: true, alwaysRequiresApproval: false, summary: 'Independently verify a scoped APK signature on-device via Google ApkVerifier.' },
 
   // Server-Side Git & Codespaces Proxy Tools (15)
   { name: 'git_get_status', category: 'git_read', executionTarget: 'server_git_proxy', readOnly: true, alwaysRequiresApproval: false, summary: 'Read connected Git provider and cloned workspace status.' },
@@ -154,6 +161,8 @@ export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
       'run_decompilation',
       'run_rebuild_preflight',
       'run_self_diagnostics',
+      'native_check_toolchain',
+      'native_verify_apk',
       'navigate_app_screen',
       ...GIT_READ_INSPECT_TOOLS,
       'git_clone_repo',
@@ -195,6 +204,12 @@ export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
       'codespace_upload_active_apk',
       'codespace_download_artifact',
       'start_apk_rebuild',
+      'native_check_toolchain',
+      'native_disassemble_dex',
+      'native_assemble_smali',
+      'native_zipalign_apk',
+      'native_sign_apk',
+      'native_verify_apk',
     ],
     contextBudgetChars: 40_000,
     maxToolRounds: 14,
@@ -214,6 +229,8 @@ export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
     readOnlyByDefault: true,
     allowedToolNames: [
       ...READ_ONLY_APK_TOOLS,
+      'native_check_toolchain',
+      'native_verify_apk',
       ...GIT_READ_INSPECT_TOOLS,
     ],
     contextBudgetChars: 36_000,
@@ -255,6 +272,8 @@ export const AGENT_REGISTRY: Record<AgentId, AgentDefinition> = {
       ...READ_ONLY_APK_TOOLS,
       'run_rebuild_preflight',
       'run_self_diagnostics',
+      'native_check_toolchain',
+      'native_verify_apk',
       'sync_live_update_preview',
       ...GIT_READ_INSPECT_TOOLS,
     ],

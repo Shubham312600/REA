@@ -94,6 +94,10 @@ import type { MultiAgentRunSnapshot } from './multiAgent/multiAgentClient';
 import type { RunRecord } from './multiAgent/types';
 import { resolveAiApiUrl } from './reaAgentClient';
 import { getStoredNativeSessionToken } from '../github/githubClient';
+import {
+  createNativeApkBuildBridge,
+  type NativeApkBuildBridge,
+} from '../apkBuild/nativeApkBuildBridge';
 import { REA_EDITABLE_FORMATS, redactPotentialSecrets, truncateToolText } from './reaAgentTools';
 
 export interface ReaToolExecutionContext {
@@ -108,6 +112,7 @@ export interface ReaToolExecutionContext {
   selectProject: (projectId: string | null) => void;
   upsertProject?: (project: InspectorProject) => void;
   recordJob?: (job: AnalysisJobRecord) => void;
+  nativeBuildBridge?: NativeApkBuildBridge;
   recordActivity: (title: string, detail: string) => void;
   appendLog: (level: LogLevel, tag: string, message: string, diagnosticId?: string) => LogEntry | null;
   showSnackbar: (message: string) => void;
@@ -2732,6 +2737,18 @@ export async function executeReaTool(
         if (Array.isArray(args.revisionIds)) {
           payload.revisionIds = args.revisionIds.filter((x): x is string => typeof x === 'string');
         }
+        const overlayArtifactId = asString(args.overlayArtifactId).trim();
+        if (overlayArtifactId) payload.overlayArtifactId = overlayArtifactId;
+        const smaliDirRelativePath = asString(args.smaliDirRelativePath).trim();
+        if (smaliDirRelativePath) payload.smaliDirRelativePath = smaliDirRelativePath;
+        if (args.allowUnsignedOutput === true) payload.allowUnsignedOutput = true;
+        if (Array.isArray(args.edits) && args.edits.length > 0) payload.edits = args.edits;
+        if (Array.isArray(args.transformations) && args.transformations.length > 0) {
+          payload.transformations = args.transformations;
+        }
+        if (Array.isArray(args.splitEntries) && args.splitEntries.length > 0) {
+          payload.splitEntries = args.splitEntries;
+        }
         ctx.onToolProgress?.('Queueing shared durable APK rebuild job…');
         const res = await fetch(resolveAiApiUrl('/api/rebuild-jobs'), {
           method: 'POST',
@@ -2821,6 +2838,238 @@ export async function executeReaTool(
           ok: true,
           summary: `Completed shared rebuild "${action}"${buildId ? ` for ${buildId}` : ''}.`,
           data: json,
+        };
+      }
+
+      case 'native_check_toolchain': {
+        const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+        const statusRes = await bridge.checkToolchain();
+        if (!statusRes.ok) {
+          return {
+            ok: false,
+            summary: `On-device Android build toolchain unavailable (${statusRes.code}).`,
+            data: { code: statusRes.code, error: statusRes.message, available: false },
+          };
+        }
+        const includeProbe = args.includeDeviceProbe !== false;
+        const probeRes = includeProbe ? await bridge.getBuildToolchainProbe() : null;
+        return {
+          ok: true,
+          summary: statusRes.data.dexAndSignReady
+            ? `On-device ReaApkBuilder ready: baksmali=${statusRes.data.baksmaliReady}, smali=${statusRes.data.smaliReady}, zipalign=${statusRes.data.zipAlignReady}, apksig=${statusRes.data.apksigReady}, aapt2=${statusRes.data.aapt2Ready}.`
+            : 'On-device ReaApkBuilder responded, but one or more pure-JVM build libraries are unavailable.',
+          data: {
+            toolchain: statusRes.data,
+            deviceProbe: probeRes && probeRes.ok ? probeRes.data : null,
+            deviceProbeError: probeRes && !probeRes.ok ? { code: probeRes.code, message: probeRes.message } : null,
+            note: statusRes.data.aapt2Ready
+              ? 'Native libaapt2.so detected, but compileResources remains gated pending Android 12–16 W^X verification.'
+              : 'On-device DEX/Smali/align/sign ready; resource/manifest compilation routes to the Codespace worker.',
+          },
+        };
+      }
+
+      case 'native_disassemble_dex': {
+        const project = resolveProject(ctx, args.projectId);
+        const projectId = asString(args.projectId).trim() || project?.id || '';
+        const snapshotId = asString(args.snapshotId).trim();
+        const inputDexRelativePath = asString(args.inputDexRelativePath).trim();
+        if (!projectId || !snapshotId || !inputDexRelativePath) {
+          return {
+            ok: false,
+            summary: 'Missing projectId, snapshotId, or inputDexRelativePath.',
+            data: { error: 'Provide snapshotId and inputDexRelativePath (and select/pass projectId).' },
+          };
+        }
+        const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+        ctx.onToolProgress?.(`Disassembling ${inputDexRelativePath} on-device with baksmali…`);
+        const res = await bridge.disassembleDex({
+          projectId,
+          snapshotId,
+          inputDexRelativePath,
+          outputDirRelativePath: asString(args.outputDirRelativePath).trim() || 'smali',
+          ...(typeof args.apiLevel === 'number' ? { apiLevel: Math.floor(args.apiLevel) } : {}),
+          ...(Array.isArray(args.classes)
+            ? { classes: args.classes.filter((c): c is string => typeof c === 'string' && c.trim().length > 0) }
+            : {}),
+        });
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `On-device baksmali disassembly failed (${res.code}).`,
+            data: { code: res.code, error: res.message },
+          };
+        }
+        ctx.recordActivity('AI Disassembled DEX On-Device', `${inputDexRelativePath} → ${res.data.smaliFileCount} Smali files`);
+        return {
+          ok: true,
+          summary: `Disassembled "${inputDexRelativePath}" on-device into ${res.data.smaliFileCount} .smali file(s) at "${res.data.outputDirRelativePath}".`,
+          data: res.data,
+        };
+      }
+
+      case 'native_assemble_smali': {
+        const project = resolveProject(ctx, args.projectId);
+        const projectId = asString(args.projectId).trim() || project?.id || '';
+        const snapshotId = asString(args.snapshotId).trim();
+        const smaliDirRelativePath = asString(args.smaliDirRelativePath).trim() || undefined;
+        const smaliRelativePaths = Array.isArray(args.smaliRelativePaths)
+          ? args.smaliRelativePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+          : undefined;
+        if (!projectId || !snapshotId || (!smaliDirRelativePath && (!smaliRelativePaths || smaliRelativePaths.length === 0))) {
+          return {
+            ok: false,
+            summary: 'Missing projectId, snapshotId, or Smali input paths.',
+            data: { error: 'Provide snapshotId and either smaliDirRelativePath or smaliRelativePaths.' },
+          };
+        }
+        const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+        ctx.onToolProgress?.('Assembling Smali to DEX on-device…');
+        const res = await bridge.assembleSmali({
+          projectId,
+          snapshotId,
+          smaliDirRelativePath,
+          smaliRelativePaths,
+          outputDexRelativePath: asString(args.outputDexRelativePath).trim() || 'classes.dex',
+          ...(typeof args.apiLevel === 'number' ? { apiLevel: Math.floor(args.apiLevel) } : {}),
+        });
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `On-device Smali assembly failed (${res.code}).`,
+            data: { code: res.code, error: res.message },
+          };
+        }
+        ctx.recordActivity('AI Assembled Smali On-Device', `${res.data.outputDexRelativePath} (${res.data.byteSize} bytes)`);
+        return {
+          ok: true,
+          summary: `Assembled Smali on-device into "${res.data.outputDexRelativePath}" (${res.data.byteSize} bytes, SHA-256 ${res.data.sha256Hex.slice(0, 12)}…).`,
+          data: res.data,
+        };
+      }
+
+      case 'native_zipalign_apk': {
+        const project = resolveProject(ctx, args.projectId);
+        const projectId = asString(args.projectId).trim() || project?.id || '';
+        const snapshotId = asString(args.snapshotId).trim();
+        const inputRelativePath = asString(args.inputRelativePath).trim();
+        const outputRelativePath = asString(args.outputRelativePath).trim();
+        if (!projectId || !snapshotId || !inputRelativePath || !outputRelativePath) {
+          return {
+            ok: false,
+            summary: 'Missing projectId, snapshotId, inputRelativePath, or outputRelativePath.',
+            data: { error: 'Provide snapshotId, inputRelativePath, and outputRelativePath.' },
+          };
+        }
+        const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+        ctx.onToolProgress?.(`Zipaligning ${inputRelativePath} on-device…`);
+        const res = await bridge.zipAlignApk({
+          projectId,
+          snapshotId,
+          inputRelativePath,
+          outputRelativePath,
+          alignNative16Kb: args.alignNative16Kb !== false,
+        });
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `On-device zipalign failed (${res.code}).`,
+            data: { code: res.code, error: res.message },
+          };
+        }
+        ctx.recordActivity('AI Zipaligned APK On-Device', `${res.data.outputRelativePath} (16KB=${res.data.alignNative16Kb})`);
+        return {
+          ok: true,
+          summary: `Zipaligned "${inputRelativePath}" on-device → "${res.data.outputRelativePath}" (${res.data.alignedStoredCount} stored entries aligned, SHA-256 ${res.data.sha256Hex.slice(0, 12)}…).`,
+          data: res.data,
+        };
+      }
+
+      case 'native_sign_apk': {
+        // Strictly reject plaintext passwords or private key arguments in AI tool calls.
+        if ('storePassword' in args || 'keyPassword' in args || 'privateKey' in args || 'keystoreBase64' in args) {
+          return {
+            ok: false,
+            summary: 'Plaintext keystore passwords and private keys are forbidden in AI tool calls.',
+            data: {
+              code: 'NO_PLAINTEXT_SECRETS',
+              error: 'Use passwordless ANDROID_KEYSTORE aliases from AI tools, or sign USER_KEYSTORE_FILE manually in Build Studio.',
+            },
+          };
+        }
+        const project = resolveProject(ctx, args.projectId);
+        const projectId = asString(args.projectId).trim() || project?.id || '';
+        const snapshotId = asString(args.snapshotId).trim();
+        const inputRelativePath = asString(args.inputRelativePath).trim();
+        const outputRelativePath = asString(args.outputRelativePath).trim();
+        const keyAlias = asString(args.keyAlias).trim();
+        if (!projectId || !snapshotId || !inputRelativePath || !outputRelativePath || !keyAlias) {
+          return {
+            ok: false,
+            summary: 'Missing projectId, snapshotId, inputRelativePath, outputRelativePath, or keyAlias.',
+            data: { error: 'Provide snapshotId, inputRelativePath, outputRelativePath, and AndroidKeyStore keyAlias.' },
+          };
+        }
+        const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+        ctx.onToolProgress?.(`Signing ${inputRelativePath} on-device via AndroidKeyStore…`);
+        const res = await bridge.signApk({
+          projectId,
+          snapshotId,
+          inputRelativePath,
+          outputRelativePath,
+          custodyMode: 'ANDROID_KEYSTORE',
+          keyAlias,
+          v1SigningEnabled: args.v1SigningEnabled !== false,
+          v2SigningEnabled: args.v2SigningEnabled !== false,
+          v3SigningEnabled: args.v3SigningEnabled !== false,
+        });
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `On-device APK signing failed (${res.code}).`,
+            data: { code: res.code, error: res.message },
+          };
+        }
+        ctx.recordActivity('AI Signed APK On-Device', `${res.data.outputRelativePath} (${res.data.schemesApplied.join(', ')})`);
+        return {
+          ok: true,
+          summary: `Signed and verified "${res.data.outputRelativePath}" on-device (schemes: ${res.data.schemesApplied.join(', ') || 'none'}, cert: ${res.data.signerCertSha256?.slice(0, 12) ?? 'unknown'}…).`,
+          data: res.data,
+        };
+      }
+
+      case 'native_verify_apk': {
+        const project = resolveProject(ctx, args.projectId);
+        const projectId = asString(args.projectId).trim() || project?.id || '';
+        const snapshotId = asString(args.snapshotId).trim();
+        const targetRelativePath = asString(args.targetRelativePath).trim();
+        if (!projectId || !snapshotId || !targetRelativePath) {
+          return {
+            ok: false,
+            summary: 'Missing projectId, snapshotId, or targetRelativePath.',
+            data: { error: 'Provide snapshotId and targetRelativePath.' },
+          };
+        }
+        const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+        ctx.onToolProgress?.(`Verifying ${targetRelativePath} on-device with ApkVerifier…`);
+        const res = await bridge.verifyApk({
+          projectId,
+          snapshotId,
+          targetRelativePath,
+        });
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `On-device APK verification failed (${res.code}).`,
+            data: { code: res.code, error: res.message },
+          };
+        }
+        return {
+          ok: true,
+          summary: res.data.verified
+            ? `Verified "${targetRelativePath}" on-device (schemes: ${res.data.schemesApplied.join(', ') || 'none'}, cert: ${res.data.signerCertSha256?.slice(0, 12) ?? 'unknown'}…).`
+            : `Signature verification FAILED for "${targetRelativePath}" (${res.data.errorCount} error(s)).`,
+          data: res.data,
         };
       }
 

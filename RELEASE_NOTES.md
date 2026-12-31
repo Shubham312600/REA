@@ -1,3 +1,33 @@
+# REA v2.1.35 (`versionCode: 262`, tag `v2.1.35`)
+
+- **Version:** `2.1.35` (`versionCode: 262`, tag `v2.1.35`)
+- **Batch 3 — Rebuild Payload Forwarding (`v2.1.35`):**
+  - Extended `start_apk_rebuild` (declaration, Chat AI executor, Team AI server executor), `sharedRebuildClient.ts`, `sharedApkRebuildService.ts`, `rebuildDispatcher.ts`, `contracts.ts`, `jobQueue.ts`, and `jobRunner.ts` to forward `edits`, `overlayArtifactId`, `transformations`, `allowUnsignedOutput`, `splitEntries`, and `smaliDirRelativePath` end-to-end.
+  - Replaced hardcoded `transformations: []` in `rebuildDispatcher.ts` with real SHA-256 transformation entries auto-derived from validated edits.
+  - Wired `ASSEMBLE_DEX` execution into `jobRunner.ts` when `smaliDirRelativePath` is provided or `SMALI_DEX_EDIT` runs against a decoded `staging/smali` directory.
+  - Preserved strict signing verification while allowing explicit `allowUnsignedOutput: true` exports to complete honestly (`signatureVerifiedIndependently: false`, `unsignedExportExplicit: true`, `signerCertSha256: null`), and attached validated `splitDeliveryManifest` metadata.
+  - Release decision remains **`NO-GO`** pending external GitHub Actions CI compilation, live Codespace worker `/health`, and physical Android 12–16 device acceptance tests.
+
+---
+# REA v2.1.34 (`versionCode: 261`, tag `v2.1.34`)
+
+- **Version:** `2.1.34` (`versionCode: 261`, tag `v2.1.34`)
+- **Posture:** **`NO-GO`** (public production promotion remains blocked until remote GitHub Actions CI, live Codespaces worker health, pinned `BAKSMALI_SHA256`/`SMALI_SHA256` checksums, and physical Android 12–16 device acceptance tests pass).
+- **Batch 2 — On-Device Android Engine (`ReaApkBuilderPlugin`) AI Tools (`v2.1.34`):**
+  - Added 6 client/on-device AI tools (`native_check_toolchain`, `native_disassemble_dex`, `native_assemble_smali`, `native_zipalign_apk`, `native_sign_apk`, `native_verify_apk`) wired to `NativeApkBuildBridge` / `ReaApkBuilderPlugin` (bringing total live tools from 52 to **58**: 41 client/on-device + 17 server).
+  - Enforced passwordless `ANDROID_KEYSTORE` signing on `native_sign_apk` (rejecting plaintext passwords/keys with `NO_PLAINTEXT_SECRETS`), Level 2 block / Level 3 approval / Level 4 auto-allow for `developer`, and serialized execution in `multiAgentClient.ts`.
+  - Added `src/engines/batch2NativeBuilderAiTools.test.ts` and updated `src/engines/multiAgentRegistry.test.ts`.
+
+# REA v2.1.33 (`versionCode: 260`, tag `v2.1.33`)
+
+- **Version:** `2.1.33` (`versionCode: 260`, tag `v2.1.33`)
+- **Posture:** **`NO-GO`** (public production promotion remains blocked until remote GitHub Actions CI, live Codespaces worker health, pinned `BAKSMALI_SHA256`/`SMALI_SHA256` checksums, and physical Android 12–16 device acceptance tests pass).
+- **Batch 1 — Team AI Server Tool Execution & Level 4 Codespace Control (`v2.1.33`):**
+  - Added `server/multiAgent/serverToolExecutor.ts` implementing all 17 `server_git_proxy` tools (Codespaces VM control, host rebuild worker health/stage execution with signed `X-REA-Tenant-Assertion`, shared durable APK rebuild service, and tenant-scoped multi-provider Git workspace tools).
+  - Wired `createMultiAgentServerToolExecutor` into `new MultiAgentOrchestrator(...)` in `server.ts`, eliminating production `SERVER_EXECUTOR_UNAVAILABLE` denials for Team AI runs, and bound authenticated cookie/bearer session IDs per `ownerId` with bounded eviction.
+  - Enabled `codespace_start` and `codespace_stop` under Autonomy Level 4 (`LEVEL_4_AUTO_COMPILE_TOOLS`) for `developer` tasks while keeping them approval-gated at Level 3 and forbidden for read-only agents.
+  - Added `src/engines/batch1ServerToolExecutor.test.ts` and updated `src/engines/multiAgentLevel4Compile.test.ts`.
+
 # REA v2.1.32 (`versionCode: 259`, tag `v2.1.32`)
 
 - **Version:** `2.1.32` (`versionCode: 259`, tag `v2.1.32`)

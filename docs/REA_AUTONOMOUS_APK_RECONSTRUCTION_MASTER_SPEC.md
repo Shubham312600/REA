@@ -1,6 +1,6 @@
 # REA Autonomous APK Reconstruction — Master Specification
 
-> **Version Baseline:** `v2.1.32` (`versionCode: 259`) — *Single final version bump completed after Batch 15.*  
+> **Version Baseline:** `v2.1.35` (`versionCode: 262`) — *Single final version bump completed after Batch 15.*  
 > **Companion Docs:** `REA_APK_RECONSTRUCTION_COMPLETE_AUDIT.md` · `REA_APK_RECONSTRUCTION_IMPLEMENTATION_ROADMAP.md`
 
 ---

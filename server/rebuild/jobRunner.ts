@@ -157,6 +157,11 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
     };
 
     try {
+      const workspaceRootResolved = path.resolve(options.artifactStore.workspaceRoot);
+      if (!scratchAbs.startsWith(workspaceRootResolved + path.sep)) {
+        await fail('INVALID_WORKSPACE_PATH', 'Scratch workspace path escapes worker root.', 'VALIDATING');
+        return;
+      }
       mkdirSync(scratchAbs, { recursive: true });
       await emit(job, 'VALIDATING', 5, `Worker ${workerId} claimed job.`);
 
@@ -288,6 +293,40 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
             : undefined;
       }
 
+      const needsDexAssemble =
+        Boolean(job.smaliDirRelativePath?.trim()) ||
+        (job.operations.includes('SMALI_DEX_EDIT') && existsSync(path.join(scratchAbs, 'staging', 'smali')));
+      if (needsDexAssemble) {
+        if (isAbortError(signal)) return;
+        const smaliDirRel =
+          job.smaliDirRelativePath?.trim() || path.posix.join(stagingRel, 'smali');
+        const outDexRel = path.posix.join(scratchRel, 'classes.dex');
+        const dexRes = await options.executeStage({
+          stage: 'ASSEMBLE_DEX',
+          projectId: job.projectId,
+          sourceApkSha256: job.sourceApkSha256,
+          payload: {
+            ownerId: job.ownerId,
+            smaliDirRelativePath: smaliDirRel,
+            outputDexRelativePath: outDexRel,
+          },
+        });
+        if (!dexRes.ok) {
+          await fail(dexRes.code, dexRes.message, 'ASSEMBLE_DEX');
+          return;
+        }
+        const dexSha =
+          typeof dexRes.data.output?.sha256Hex === 'string'
+            ? dexRes.data.output.sha256Hex
+            : null;
+        options.queue.recordCheckpoint(job.jobId, {
+          stage: 'BUILDING',
+          outputSha256Hex: dexSha,
+          attempt: (job.retryCount ?? 0) + 1,
+          detail: dexRes.data.detail,
+        });
+      }
+
       if (isAbortError(signal)) return;
       const packageRes = await options.executeStage({
         stage: 'PACKAGE_APK',
@@ -356,6 +395,7 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
       });
       await emit(job, 'SIGNING', 75, 'Signing aligned APK.', { stage: 'SIGN_APK' });
 
+      const allowUnsignedOutput = job.allowUnsignedOutput === true;
       const signRes = await options.executeStage({
         stage: 'SIGN_APK',
         projectId: job.projectId,
@@ -365,6 +405,7 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
           inputApkRelativePath: alignedApkRel,
           outputApkRelativePath: signedApkRel,
           signingProfileId: job.signingProfileId,
+          ...(allowUnsignedOutput ? { allowUnsignedOutput: true } : {}),
         },
       });
       if (!signRes.ok) {
@@ -400,6 +441,10 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
           targetApkRelativePath: signedApkRel,
           checkAlignment: true,
           alignNative16Kb: true,
+          ...(allowUnsignedOutput ? { allowUnsignedOutput: true } : {}),
+          ...(Array.isArray(job.splitEntries) && job.splitEntries.length > 0
+            ? { splitEntries: job.splitEntries }
+            : {}),
         },
       });
       if (!verifyRes.ok) {
@@ -409,18 +454,28 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
 
       const verifiedOut = verifyRes.data.output ?? {};
       const signerCertSha256 =
-        typeof verifiedOut.signerCertSha256 === 'string' ? verifiedOut.signerCertSha256 : '';
+        typeof verifiedOut.signerCertSha256 === 'string' && verifiedOut.signerCertSha256.trim()
+          ? verifiedOut.signerCertSha256.trim()
+          : null;
       const outSha =
         typeof verifiedOut.sha256Hex === 'string' ? verifiedOut.sha256Hex : signedSha ?? '';
       const outBytes =
         typeof verifiedOut.byteSize === 'number' && verifiedOut.byteSize > 0
           ? verifiedOut.byteSize
           : 0;
+      const splitDeliveryManifest =
+        verifiedOut.splitDeliveryManifest &&
+        typeof verifiedOut.splitDeliveryManifest === 'object' &&
+        !Array.isArray(verifiedOut.splitDeliveryManifest)
+          ? (verifiedOut.splitDeliveryManifest as Record<string, unknown>)
+          : undefined;
 
-      if (!signerCertSha256 || !outSha) {
+      if (!outSha || (!allowUnsignedOutput && !signerCertSha256)) {
         await fail(
           'INCOMPLETE_VERIFICATION_EVIDENCE',
-          'Independent verifier did not return both output SHA-256 and signer certificate digest.',
+          allowUnsignedOutput
+            ? 'Independent verifier did not return output SHA-256.'
+            : 'Independent verifier did not return both output SHA-256 and signer certificate digest.',
           'VERIFY_OUTPUT',
         );
         return;
@@ -450,12 +505,15 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
         registeredByteSize = reg.data.byteSize;
       }
 
+      const isUnsignedOutput = allowUnsignedOutput && !signerCertSha256;
       const outputInfo: RebuildJobOutputInfo = {
         sha256Hex: outSha,
         byteSize: registeredByteSize,
         signerCertSha256,
-        signatureVerifiedIndependently: true,
+        signatureVerifiedIndependently: !isUnsignedOutput,
         zipAligned: true,
+        ...(isUnsignedOutput ? { unsignedExportExplicit: true } : {}),
+        ...(splitDeliveryManifest ? { splitDeliveryManifest } : {}),
       };
 
       const byteSummary =
@@ -477,10 +535,18 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
         log: 'Build, alignment, signing, and independent verification completed.',
         workerCleanedUp: true,
       });
-      await emit(job, 'READY', 100, 'Verified APK ready for download.', {
-        stage: 'VERIFY_OUTPUT',
-        output: outputInfo,
-      });
+      await emit(
+        job,
+        'READY',
+        100,
+        isUnsignedOutput
+          ? 'Unsigned APK exported explicitly (sign before Android installation).'
+          : 'Verified APK ready for download.',
+        {
+          stage: 'VERIFY_OUTPUT',
+          output: outputInfo,
+        },
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await fail('RUNNER_EXCEPTION', msg.slice(0, 300));

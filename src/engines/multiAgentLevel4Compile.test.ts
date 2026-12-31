@@ -155,14 +155,12 @@ describe('Multi-Agent Level 4: Compile & Build Policy, Orchestration & View Mode
     assert.equal(l4Reviewer.verdict, 'DENY');
     if (l4Reviewer.verdict === 'DENY') assert.equal(l4Reviewer.code, 'ROLE_FORBIDDEN');
 
-    // Destructive/external tools remain approval-gated even at Level 4
+    // Destructive/external Git-write tools remain approval-gated even at Level 4
     for (const gatedTool of [
       'git_push_changes',
       'git_export_project_to_repo',
       'git_write_cloned_file',
       'restore_working_copy_revision',
-      'codespace_start',
-      'codespace_stop',
     ]) {
       const decision = evaluateToolPolicy({
         agentId: 'developer',
@@ -176,6 +174,46 @@ describe('Multi-Agent Level 4: Compile & Build Policy, Orchestration & View Mode
         decision.verdict,
         'REQUIRE_APPROVAL',
         `${gatedTool} must stay approval-gated at Level 4`,
+      );
+    }
+
+    // Batch 1: codespace_start / codespace_stop auto-allowed at Level 4 for developer, gated at Level 3 & read-only
+    for (const vmTool of ['codespace_start', 'codespace_stop']) {
+      assert.equal(
+        evaluateToolPolicy({
+          agentId: 'developer',
+          toolName: vmTool,
+          arguments: { codespaceName: 'my-cs' },
+          autonomyLevel: 4,
+          taskReadOnly: false,
+          runProjectId: 'proj_1',
+        }).verdict,
+        'ALLOW',
+        `${vmTool} should be allowed at Level 4 for developer`,
+      );
+      assert.equal(
+        evaluateToolPolicy({
+          agentId: 'developer',
+          toolName: vmTool,
+          arguments: { codespaceName: 'my-cs' },
+          autonomyLevel: 3,
+          taskReadOnly: false,
+          runProjectId: 'proj_1',
+        }).verdict,
+        'REQUIRE_APPROVAL',
+        `${vmTool} must stay approval-gated at Level 3`,
+      );
+      assert.equal(
+        evaluateToolPolicy({
+          agentId: 'reviewer',
+          toolName: vmTool,
+          arguments: { codespaceName: 'my-cs' },
+          autonomyLevel: 4,
+          taskReadOnly: false,
+          runProjectId: 'proj_1',
+        }).verdict,
+        'DENY',
+        `${vmTool} must stay forbidden for reviewer`,
       );
     }
   });
