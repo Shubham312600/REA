@@ -7,6 +7,16 @@ export const LEVEL_4_COMPILE_REQUIRED_TOOLS = [
   'codespace_download_artifact',
 ] as const;
 
+export const LEVEL_4_NATIVE_COMPILE_REQUIRED_TOOLS = [
+  'native_check_toolchain',
+  'native_stage_snapshot',
+  'native_assemble_smali',
+  'native_package_apk',
+  'native_zipalign_apk',
+  'native_sign_apk',
+  'native_verify_apk',
+] as const;
+
 export const LEVEL_4_COMPILE_REQUIRED_STAGES = [
   'DECODE_AND_STAGE',
   'PACKAGE_APK',
@@ -26,6 +36,7 @@ export interface ObservedToolExecution {
 
 export interface TaskCompletionEvidenceResult {
   ok: boolean;
+  executionMode?: 'codespace' | 'native_jvm';
   requiredTools: string[];
   missingTools: string[];
   failedTools: string[];
@@ -36,6 +47,13 @@ export interface TaskCompletionEvidenceResult {
 }
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const NATIVE_COMPILE_TOOL_SET = new Set<string>(LEVEL_4_NATIVE_COMPILE_REQUIRED_TOOLS);
+const CODESPACE_COMPILE_TOOL_SET = new Set<string>(LEVEL_4_COMPILE_REQUIRED_TOOLS);
+const CODESPACE_PIPELINE_ONLY_SET = new Set<string>([
+  'codespace_upload_active_apk',
+  'codespace_run_rebuild_stage',
+  'codespace_download_artifact',
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -77,6 +95,42 @@ function hasVerifiedSchemes(output: Record<string, unknown>): boolean {
   return false;
 }
 
+function declaresNativeCompileOnly(requiredTools?: readonly string[]): boolean {
+  if (!Array.isArray(requiredTools) || requiredTools.length === 0) return false;
+  let hasNative = false;
+  let hasCodespace = false;
+  for (const raw of requiredTools) {
+    const tool = asNonEmptyString(raw);
+    if (!tool) continue;
+    if (NATIVE_COMPILE_TOOL_SET.has(tool)) hasNative = true;
+    if (CODESPACE_COMPILE_TOOL_SET.has(tool)) hasCodespace = true;
+  }
+  return hasNative && !hasCodespace;
+}
+
+function resolveCompileExecutionMode(
+  requiredTools: readonly string[] | undefined,
+  executions: readonly ObservedToolExecution[],
+): 'codespace' | 'native_jvm' {
+  if (declaresNativeCompileOnly(requiredTools)) return 'native_jvm';
+  const hasNativeExecution = executions.some((e) => NATIVE_COMPILE_TOOL_SET.has(e.toolName));
+  const hasCodespacePipelineExecution = executions.some((e) =>
+    CODESPACE_PIPELINE_ONLY_SET.has(e.toolName),
+  );
+  const hasHealthyDeployedCodespace = executions.some(
+    (e) =>
+      e.toolName === 'codespace_worker_health' &&
+      e.ok &&
+      isRecord(e.data) &&
+      isRecord(e.data['health']) &&
+      e.data['health']['deployed'] === true,
+  );
+  if (hasNativeExecution && !hasCodespacePipelineExecution && !hasHealthyDeployedCodespace) {
+    return 'native_jvm';
+  }
+  return 'codespace';
+}
+
 export function getEffectiveRequiredTools(
   taskId: string,
   requiredTools?: readonly string[],
@@ -89,7 +143,10 @@ export function getEffectiveRequiredTools(
     }
   }
   if (taskId === LEVEL_4_COMPILE_TASK_ID) {
-    for (const tool of LEVEL_4_COMPILE_REQUIRED_TOOLS) {
+    const defaults = declaresNativeCompileOnly(requiredTools)
+      ? LEVEL_4_NATIVE_COMPILE_REQUIRED_TOOLS
+      : LEVEL_4_COMPILE_REQUIRED_TOOLS;
+    for (const tool of defaults) {
       out.add(tool);
     }
   }
@@ -99,7 +156,8 @@ export function getEffectiveRequiredTools(
 /**
  * Pure gate verifying that a task's declared `requiredTools` actually executed
  * via the tool broker and succeeded, and that `task_dev_compile` produced
- * verifiable end-to-end APK build, signing, alignment, and download evidence.
+ * verifiable end-to-end APK build, signing, alignment, and verification evidence
+ * via either the remote Codespaces worker or the on-device pure-JVM toolchain.
  * Free-form agent text and passive/pre-executed steps are intentionally excluded.
  */
 export function evaluateTaskCompletionEvidence(input: {
@@ -107,7 +165,24 @@ export function evaluateTaskCompletionEvidence(input: {
   requiredTools?: readonly string[];
   executions: readonly ObservedToolExecution[];
 }): TaskCompletionEvidenceResult {
-  const requiredTools = getEffectiveRequiredTools(input.taskId, input.requiredTools);
+  const isCompileTask = input.taskId === LEVEL_4_COMPILE_TASK_ID;
+  const executionMode = isCompileTask
+    ? resolveCompileExecutionMode(input.requiredTools, input.executions)
+    : undefined;
+  const requiredTools =
+    isCompileTask && executionMode === 'native_jvm'
+      ? Array.from(
+          new Set([
+            ...(Array.isArray(input.requiredTools)
+              ? input.requiredTools
+                  .map((t) => asNonEmptyString(t))
+                  .filter((t): t is string => t !== null && !CODESPACE_COMPILE_TOOL_SET.has(t))
+              : []),
+            ...LEVEL_4_NATIVE_COMPILE_REQUIRED_TOOLS,
+          ]),
+        )
+      : getEffectiveRequiredTools(input.taskId, input.requiredTools);
+
   if (requiredTools.length === 0) {
     return {
       ok: true,
@@ -145,7 +220,175 @@ export function evaluateTaskCompletionEvidence(input: {
     }
   }
 
-  if (input.taskId === LEVEL_4_COMPILE_TASK_ID) {
+  if (isCompileTask && executionMode === 'native_jvm') {
+    const okCalls = (name: string) => input.executions.filter((e) => e.toolName === name && e.ok);
+
+    // 1. On-device toolchain probe must report dexAndSignReady === true
+    const toolchainOk = okCalls('native_check_toolchain');
+    if (toolchainOk.length > 0) {
+      const ready = toolchainOk.some(
+        (e) =>
+          isRecord(e.data) &&
+          isRecord(e.data['toolchain']) &&
+          e.data['toolchain']['dexAndSignReady'] === true,
+      );
+      if (!ready) {
+        missingArtifacts.push('native_toolchain_ready');
+        reasons.push(
+          'native_check_toolchain did not confirm on-device pure-JVM build tools are ready (toolchain.dexAndSignReady !== true).',
+        );
+      }
+    }
+
+    // 2. Snapshot staging must record snapshotId and at least one staged file with SHA-256
+    const stageOk = okCalls('native_stage_snapshot');
+    if (stageOk.length > 0) {
+      const validStage = stageOk.some((e) => {
+        if (!isRecord(e.data)) return false;
+        if (!asNonEmptyString(e.data['snapshotId'])) return false;
+        const files = e.data['stagedFiles'];
+        return (
+          Array.isArray(files) &&
+          files.some((f) => isRecord(f) && isSha256Hex(f['sha256Hex']))
+        );
+      });
+      if (!validStage) {
+        missingArtifacts.push('native_staged_snapshot');
+        reasons.push(
+          'native_stage_snapshot did not return a snapshotId and staged file SHA-256 checksum.',
+        );
+      }
+    }
+
+    // 3. Smali assembly must confirm assembled === true, dexMagicValid === true, and 64-char sha256Hex
+    const asmOk = okCalls('native_assemble_smali');
+    if (asmOk.length > 0) {
+      const validAsm = asmOk.some(
+        (e) =>
+          isRecord(e.data) &&
+          e.data['assembled'] === true &&
+          e.data['dexMagicValid'] === true &&
+          isSha256Hex(e.data['sha256Hex']),
+      );
+      if (!validAsm) {
+        missingArtifacts.push('native_assembled_dex');
+        reasons.push(
+          'native_assemble_smali did not return verified DEX assembly evidence (assembled: true, dexMagicValid: true, sha256Hex).',
+        );
+      }
+    }
+
+    // 4. Packaging must confirm packaged === true, uncompressed resources.arsc, and sha256Hex
+    const pkgOk = okCalls('native_package_apk');
+    if (pkgOk.length > 0) {
+      const validPkg = pkgOk.some(
+        (e) =>
+          isRecord(e.data) &&
+          e.data['packaged'] === true &&
+          e.data['resourcesArscStored'] !== false &&
+          isSha256Hex(e.data['sha256Hex']),
+      );
+      if (!validPkg) {
+        missingArtifacts.push('native_packaged_apk');
+        reasons.push(
+          'native_package_apk did not return valid APK packaging evidence (packaged: true, resourcesArscStored !== false, sha256Hex).',
+        );
+      }
+    }
+
+    // 5. Zipalign must confirm aligned === true and sha256Hex
+    const alignOk = okCalls('native_zipalign_apk');
+    if (alignOk.length > 0) {
+      const validAlign = alignOk.some(
+        (e) =>
+          isRecord(e.data) &&
+          e.data['aligned'] === true &&
+          isSha256Hex(e.data['sha256Hex']),
+      );
+      if (!validAlign) {
+        missingArtifacts.push('native_zipaligned_apk');
+        reasons.push(
+          'native_zipalign_apk did not return valid alignment evidence (aligned: true, sha256Hex).',
+        );
+      }
+    }
+
+    // 6. Signing must confirm signed, verifiedIndependently, sha256Hex, signerCertSha256, and schemesApplied
+    const signOk = okCalls('native_sign_apk');
+    let nativeSignSha256: string | null = null;
+    if (signOk.length > 0) {
+      const validSign = signOk.find(
+        (e) =>
+          isRecord(e.data) &&
+          e.data['signed'] === true &&
+          e.data['verifiedIndependently'] === true &&
+          isSha256Hex(e.data['sha256Hex']) &&
+          isSha256Hex(e.data['signerCertSha256']) &&
+          hasVerifiedSchemes(e.data),
+      );
+      if (!validSign) {
+        missingArtifacts.push('signed_apk_evidence');
+        reasons.push(
+          'native_sign_apk did not return complete verification evidence (signed: true, verifiedIndependently: true, sha256Hex, signerCertSha256, schemesApplied).',
+        );
+      } else {
+        nativeSignSha256 = ((validSign.data as Record<string, unknown>)['sha256Hex'] as string)
+          .trim()
+          .toLowerCase();
+      }
+    }
+
+    // 7. Independent ApkVerifier check must confirm verified === true, errorCount === 0, matching sha256Hex
+    const verifyOk = okCalls('native_verify_apk');
+    let nativeVerifySha256: string | null = null;
+    if (verifyOk.length > 0) {
+      const validVerify = verifyOk.find(
+        (e) =>
+          isRecord(e.data) &&
+          e.data['verified'] === true &&
+          e.data['errorCount'] === 0 &&
+          isSha256Hex(e.data['sha256Hex']) &&
+          isSha256Hex(e.data['signerCertSha256']) &&
+          hasVerifiedSchemes(e.data),
+      );
+      if (!validVerify) {
+        missingArtifacts.push('verify_output_evidence');
+        reasons.push(
+          'native_verify_apk did not confirm valid APK verification (verified: true, errorCount: 0, sha256Hex, signerCertSha256, schemesApplied).',
+        );
+      } else {
+        nativeVerifySha256 = ((validVerify.data as Record<string, unknown>)['sha256Hex'] as string)
+          .trim()
+          .toLowerCase();
+      }
+    }
+
+    if (nativeSignSha256 && nativeVerifySha256 && nativeSignSha256 !== nativeVerifySha256) {
+      missingArtifacts.push('verify_sha256_mismatch');
+      reasons.push(
+        `native_verify_apk sha256Hex (${nativeVerifySha256}) does not match native_sign_apk sha256Hex (${nativeSignSha256}).`,
+      );
+    }
+
+    return {
+      ok:
+        missingTools.length === 0 &&
+        failedTools.length === 0 &&
+        missingStages.length === 0 &&
+        failedStages.length === 0 &&
+        missingArtifacts.length === 0,
+      executionMode,
+      requiredTools,
+      missingTools,
+      failedTools,
+      missingStages,
+      failedStages,
+      missingArtifacts,
+      reasons,
+    };
+  }
+
+  if (isCompileTask) {
     // 1. Worker health must explicitly report deployed: true
     const healthOkCalls = input.executions.filter(
       (e) => e.toolName === 'codespace_worker_health' && e.ok,

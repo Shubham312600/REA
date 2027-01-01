@@ -3,6 +3,7 @@ import {
   CORE_AGENT_IDS,
   DEFAULT_APPROVAL_TTL_MS,
   DEFAULT_RUN_BUDGET,
+  LEVEL_4_NATIVE_COMPILE_REQUIRED_TOOLS,
   aggregateRunTiming,
   claimNextReadyTasks,
   createEmptyRunTimingSummary,
@@ -617,22 +618,47 @@ export class MultiAgentOrchestrator {
     const allowCompileBuild = run.autonomyLevel === 4;
     if (allowCompileBuild && devId) {
       const signingProfileId = run.preferences.signingProfileId?.trim() || 'debug';
-      tasks.push({
-        taskId: 'task_dev_compile',
-        agent: 'developer',
-        title: 'Compile, Align, Sign & Verify APK',
-        objective: `Probe codespace_worker_health first, call codespace_upload_active_apk to upload the active APK from IndexedDB in verified chunks, then run the allowlisted Codespace rebuild pipeline (DECODE_AND_STAGE with inputArtifactId -> APPLY_EDITS -> PACKAGE_APK -> ZIPALIGN -> SIGN_APK with signingProfileId "${signingProfileId}" and registerOutputArtifact: true -> VERIFY_OUTPUT) using exact option keys, download the verified build via codespace_download_artifact, and report the output APK path, SHA-256 digest, signer certificate SHA-256, and verified signing schemes. Request: ${run.userRequest.slice(0, 300)}`,
-        dependsOn: [devId],
-        priority: 'high',
-        readOnly: false,
-        requiresApproval: false,
-        requiredTools: [
-          'codespace_worker_health',
-          'codespace_upload_active_apk',
-          'codespace_run_rebuild_stage',
-          'codespace_download_artifact',
-        ],
-      });
+      const reqText = run.userRequest;
+      const mentionsNativeBuild =
+        /\b(native_check_toolchain|native_stage_snapshot|native_assemble_smali|native_package_apk|native_zipalign_apk|native_sign_apk|native_verify_apk|pure[- ]jvm|on[- ]device|ReaApkBuilder)\b/i.test(
+          reqText,
+        );
+      const explicitlyRequestsCodespace =
+        /\b(codespace|codespace_worker_health|codespace_run_rebuild_stage|remote worker)\b/i.test(
+          reqText,
+        );
+      const preferNativeJvm = mentionsNativeBuild && !explicitlyRequestsCodespace;
+
+      tasks.push(
+        preferNativeJvm
+          ? {
+              taskId: 'task_dev_compile',
+              agent: 'developer',
+              title: 'Compile, Align, Sign & Verify APK',
+              objective: `Run the on-device pure-JVM rebuild pipeline: probe native_check_toolchain first (confirm dexAndSignReady), stage the active APK via native_stage_snapshot and record its SHA-256, assemble Smali with native_assemble_smali, package via native_package_apk (keep resources.arsc uncompressed and strip stale META-INF signatures), align via native_zipalign_apk (4-byte + 16 KiB), inspect keystore aliases via native_list_keystore_aliases, sign via native_sign_apk (v2/v3; approval required), and verify via native_verify_apk. Report checksums, signer certificate SHA-256, and verified signing schemes. Request: ${reqText.slice(0, 300)}`,
+              dependsOn: [devId],
+              priority: 'high',
+              readOnly: false,
+              requiresApproval: false,
+              requiredTools: [...LEVEL_4_NATIVE_COMPILE_REQUIRED_TOOLS],
+            }
+          : {
+              taskId: 'task_dev_compile',
+              agent: 'developer',
+              title: 'Compile, Align, Sign & Verify APK',
+              objective: `Probe codespace_worker_health first, call codespace_upload_active_apk to upload the active APK from IndexedDB in verified chunks, then run the allowlisted Codespace rebuild pipeline (DECODE_AND_STAGE with inputArtifactId -> APPLY_EDITS -> PACKAGE_APK -> ZIPALIGN -> SIGN_APK with signingProfileId "${signingProfileId}" and registerOutputArtifact: true -> VERIFY_OUTPUT) using exact option keys, download the verified build via codespace_download_artifact, and report the output APK path, SHA-256 digest, signer certificate SHA-256, and verified signing schemes. If codespace_worker_health fails with WORKER_UNREACHABLE on Android for a Smali-only edit, you may instead run the verified on-device pure-JVM pipeline (native_check_toolchain -> native_stage_snapshot -> native_assemble_smali -> native_package_apk -> native_zipalign_apk -> native_list_keystore_aliases -> native_sign_apk -> native_verify_apk). Request: ${reqText.slice(0, 300)}`,
+              dependsOn: [devId],
+              priority: 'high',
+              readOnly: false,
+              requiresApproval: false,
+              requiredTools: [
+                'codespace_worker_health',
+                'codespace_upload_active_apk',
+                'codespace_run_rebuild_stage',
+                'codespace_download_artifact',
+              ],
+            },
+      );
     }
 
     const compileId = tasks.find((t) => t.taskId === 'task_dev_compile')?.taskId;
@@ -1669,7 +1695,12 @@ export class MultiAgentOrchestrator {
     });
 
     if (!completionCheck.ok) {
-      const errorMsg = `Task "${task.title}" blocked from completion — missing required verified execution evidence: ${completionCheck.reasons.join(' ')}`;
+      const unreachableHint = completionCheck.reasons.some((r) =>
+        /WORKER_UNREACHABLE/i.test(r),
+      )
+        ? ' Next step: start the remote Codespaces rebuild worker and verify REA_REBUILD_WORKER_URL / REA_REBUILD_BEARER_TOKEN, or retry on Android using the on-device pure-JVM pipeline (native_check_toolchain -> native_stage_snapshot -> native_assemble_smali -> native_package_apk -> native_zipalign_apk -> native_sign_apk -> native_verify_apk).'
+        : '';
+      const errorMsg = `Task "${task.title}" blocked from completion — missing required verified execution evidence: ${completionCheck.reasons.join(' ')}${unreachableHint}`;
       await this.store.appendEvent({
         id: this.nextId('evt'),
         runId: run.id,
