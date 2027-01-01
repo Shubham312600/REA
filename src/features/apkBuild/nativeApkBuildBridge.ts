@@ -908,6 +908,13 @@ export function createNativeApkBuildBridge(options?: {
 
       try {
         while (offset < opts.bytes.byteLength) {
+          if (!Number.isSafeInteger(offset) || offset < 0) {
+            return {
+              ok: false,
+              code: 'INVALID_INPUT',
+              message: 'offsetBytes must be a safe non-negative integer.',
+            };
+          }
           const end = Math.min(offset + chunkSize, opts.bytes.byteLength);
           const slice = opts.bytes.subarray(offset, end);
           const isFinal = end >= opts.bytes.byteLength;
@@ -920,7 +927,11 @@ export function createNativeApkBuildBridge(options?: {
             isFinal,
             expectedSha256: isFinal ? computedSha256 : undefined,
           });
-          if (!res.written || res.currentOffsetBytes !== end) {
+          if (
+            !res.written ||
+            !Number.isSafeInteger(res.currentOffsetBytes) ||
+            res.currentOffsetBytes !== end
+          ) {
             return {
               ok: false,
               code: 'OFFSET_MISMATCH',
@@ -935,7 +946,7 @@ export function createNativeApkBuildBridge(options?: {
             };
           }
           finalRelativePath = res.relativePath;
-          offset = end;
+          offset = res.currentOffsetBytes;
           chunkCount += 1;
         }
         return {

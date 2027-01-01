@@ -3175,7 +3175,7 @@ export async function executeReaTool(
             const baseRes = await bridge.writeSnapshotFileChunked({
               projectId,
               snapshotId,
-              relativePath: 'staging/base.apk',
+              relativePath: 'base.apk',
               bytes: apkBytes,
             });
             if (!baseRes.ok) {
@@ -3206,10 +3206,18 @@ export async function executeReaTool(
               data: { code: 'UNSAFE_PATH', error: `Invalid relativePath "${relPath}".` },
             };
           }
+          const stagingRelPath = relPath.startsWith('staging/') ? relPath.slice('staging/'.length) : relPath;
+          if (!isSafeRel(stagingRelPath)) {
+            return {
+              ok: false,
+              summary: 'Unsafe or invalid file entry in native_stage_snapshot.',
+              data: { code: 'UNSAFE_PATH', error: `Invalid relativePath "${relPath}".` },
+            };
+          }
           const fRes = await bridge.writeSnapshotFileChunked({
             projectId,
             snapshotId,
-            relativePath: relPath,
+            relativePath: stagingRelPath,
             bytes: encoder.encode(content),
           });
           if (!fRes.ok) {

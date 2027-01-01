@@ -795,13 +795,58 @@ class ReaWorkspacePlugin : Plugin() {
      * with offset-verified resume support. Rejects traversal, symlink escapes, chunks > 512 KiB,
      * and offset mismatches without ever touching original `artifacts/`.
      */
+    private val snapshotWriteLock = Any()
+
+    /**
+     * Reads a non-negative integral numeric argument from Capacitor's PluginCall.
+     *
+     * Capacitor's `PluginCall.getLong(name)` only accepts `instanceof Long`, whereas
+     * Android's `org.json.JSONObject` parses JS numbers in [-2^31, 2^31-1] (including 0
+     * and every chunk offset below 2 GiB) as `java.lang.Integer`. This helper accepts
+     * Long, Int, Short, Byte, and finite integral Double/Float values within JS safe
+     * integer range while strictly rejecting strings, booleans, fractions, NaN/Inf,
+     * and negative values.
+     */
+    private fun parseNonNegativeLongArg(call: PluginCall, name: String): Long? {
+        val raw = call.data.opt(name) ?: return null
+        if (raw === org.json.JSONObject.NULL) return null
+        return when (raw) {
+            is Long -> if (raw >= 0L) raw else null
+            is Int -> if (raw >= 0) raw.toLong() else null
+            is Short -> if (raw >= 0) raw.toLong() else null
+            is Byte -> if (raw >= 0) raw.toLong() else null
+            is Double -> if (
+                raw.isFinite() &&
+                raw >= 0.0 &&
+                raw <= 9_007_199_254_740_991.0 &&
+                raw % 1.0 == 0.0
+            ) {
+                raw.toLong()
+            } else {
+                null
+            }
+            is Float -> if (
+                raw.isFinite() &&
+                raw >= 0.0f &&
+                raw.toDouble() <= 9_007_199_254_740_991.0 &&
+                raw % 1.0f == 0.0f
+            ) {
+                raw.toLong()
+            } else {
+                null
+            }
+            else -> null
+        }
+    }
+
     @PluginMethod
     fun writeBuildSnapshotChunk(call: PluginCall) {
         val projectId = call.getString("projectId")?.trim() ?: ""
         val snapshotId = call.getString("snapshotId")?.trim() ?: ""
         val relPathRaw = call.getString("relativePath")?.trim() ?: ""
         val dataBase64 = call.getString("dataBase64") ?: ""
-        val offsetBytes = call.getLong("offsetBytes") ?: -1L
+        val rawOffset = call.data.opt("offsetBytes")
+        val offsetBytes = parseNonNegativeLongArg(call, "offsetBytes")
         val isFinal = call.getBoolean("isFinal") ?: false
         val expectedFinalSha256 = call.getString("expectedSha256")?.trim()?.lowercase()
 
@@ -820,8 +865,19 @@ class ReaWorkspacePlugin : Plugin() {
             call.reject("Invalid snapshot staging relativePath.", "INVALID_INPUT")
             return
         }
-        if (offsetBytes < 0L) {
+        if (rawOffset == null || rawOffset === org.json.JSONObject.NULL) {
+            call.reject("offsetBytes is required and must be >= 0.", "INVALID_INPUT")
+            return
+        }
+        if (offsetBytes == null || offsetBytes < 0L) {
             call.reject("offsetBytes must be >= 0.", "INVALID_INPUT")
+            return
+        }
+        if (
+            !expectedFinalSha256.isNullOrEmpty() &&
+            !Regex("^[a-f0-9]{64}$").matches(expectedFinalSha256)
+        ) {
+            call.reject("expectedSha256 must be a 64-character hex digest.", "INVALID_INPUT")
             return
         }
         if (dataBase64.isEmpty()) {
@@ -868,39 +924,54 @@ class ReaWorkspacePlugin : Plugin() {
                     return@execute
                 }
 
-                val currentLen = if (targetFile.exists()) targetFile.length() else 0L
-                if (offsetBytes != currentLen) {
-                    call.reject(
-                        "Chunk offset mismatch (expected=$currentLen, got=$offsetBytes). Resume from currentOffsetBytes.",
-                        "OFFSET_MISMATCH"
-                    )
-                    return@execute
-                }
-
-                java.io.FileOutputStream(targetFile, offsetBytes > 0L).use { out ->
-                    out.write(decodedChunk)
-                    out.fd.sync()
-                }
-
-                val newSize = targetFile.length()
-                var verifiedDigest: String? = null
-                if (isFinal) {
-                    val computedDigest = computeSha256(targetFile).second
-                    verifiedDigest = computedDigest
-                    if (!expectedFinalSha256.isNullOrEmpty() && !computedDigest.equals(expectedFinalSha256, ignoreCase = true)) {
-                        call.reject("Final snapshot file SHA-256 mismatch.", "HASH_MISMATCH")
-                        return@execute
+                val resolvedResult = synchronized(snapshotWriteLock) {
+                    val currentLen = if (targetFile.exists()) targetFile.length() else 0L
+                    if (offsetBytes != currentLen) {
+                        call.reject(
+                            "Chunk offset mismatch (expected=$currentLen, got=$offsetBytes). Resume from currentOffsetBytes.",
+                            "OFFSET_MISMATCH"
+                        )
+                        return@synchronized null
                     }
-                    writeBuildJournalEntry(
-                        projectId = projectId,
-                        operationId = "snap_${snapshotId}_chunk_final",
-                        operationType = "BUILD_SNAPSHOT_CREATE",
-                        snapshotId = snapshotId,
-                        stage = "VERIFIED",
-                        finalRel = targetRel,
-                        safeMessage = "Chunked snapshot overlay verified ($newSize bytes)."
-                    )
-                }
+
+                    val usableSpace = parentDir?.usableSpace ?: 0L
+                    if (usableSpace > 0L && usableSpace < decodedChunk.size.toLong()) {
+                        call.reject(
+                            "Insufficient storage space for snapshot chunk write.",
+                            "INSUFFICIENT_STORAGE"
+                        )
+                        return@synchronized null
+                    }
+
+                    java.io.FileOutputStream(targetFile, offsetBytes > 0L).use { out ->
+                        out.write(decodedChunk)
+                        out.fd.sync()
+                    }
+
+                    val newSize = targetFile.length()
+                    var verifiedDigest: String? = null
+                    if (isFinal) {
+                        val computedDigest = computeSha256(targetFile).second
+                        verifiedDigest = computedDigest
+                        if (!expectedFinalSha256.isNullOrEmpty() && !computedDigest.equals(expectedFinalSha256, ignoreCase = true)) {
+                            targetFile.delete()
+                            call.reject("Final snapshot file SHA-256 mismatch.", "HASH_MISMATCH")
+                            return@synchronized null
+                        }
+                        writeBuildJournalEntry(
+                            projectId = projectId,
+                            operationId = "snap_${snapshotId}_chunk_final",
+                            operationType = "BUILD_SNAPSHOT_CREATE",
+                            snapshotId = snapshotId,
+                            stage = "VERIFIED",
+                            finalRel = targetRel,
+                            safeMessage = "Chunked snapshot overlay verified ($newSize bytes)."
+                        )
+                    }
+                    Pair(newSize, verifiedDigest)
+                } ?: return@execute
+                val newSize = resolvedResult.first
+                val verifiedDigest = resolvedResult.second
 
                 call.resolve(
                     JSObject().apply {
@@ -962,7 +1033,15 @@ class ReaWorkspacePlugin : Plugin() {
         val snapshotId = call.getString("snapshotId")?.trim() ?: ""
         val scope = call.getString("scope")
         val relPath = call.getString("relativePath") ?: ""
-        val offsetBytes = call.getLong("offsetBytes") ?: 0L
+        val rawReadOffset = call.data.opt("offsetBytes")
+        val offsetBytes = if (rawReadOffset == null || rawReadOffset === org.json.JSONObject.NULL) {
+            0L
+        } else {
+            parseNonNegativeLongArg(call, "offsetBytes") ?: run {
+                call.reject("offsetBytes must be >= 0.", "INVALID_INPUT")
+                return
+            }
+        }
         val maxChunkBytes = (call.getInt("maxChunkBytes") ?: (512 * 1024))
             .coerceIn(1024, 512 * 1024)
 

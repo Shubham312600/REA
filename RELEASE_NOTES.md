@@ -1,4 +1,12 @@
-# REA v2.2.1 (`versionCode: 278`, tag `v2.2.1`)
+# REA v2.2.2 (`versionCode: 279`, tag `v2.2.2`)
+
+- **Version:** `2.2.2` (`versionCode: 279`, tag `v2.2.2`)
+- **Release `v2.2.2` — Native Snapshot Staging `offsetBytes` & Path Normalization Fix:**
+  - **Root-Cause Fix (`ReaWorkspacePlugin.kt`):** Replaced Capacitor's `call.getLong("offsetBytes")` (which returned `null` for `org.json.JSONObject` integers below 2 GiB, converting `0` to `-1L`) with strict `parseNonNegativeLongArg` across both `writeBuildSnapshotChunk` and `readBuildSnapshotChunk`. Still rejects missing, negative, string, boolean, fractional, and non-finite offsets.
+  - **Write Hardening & Companion Path Fix:** Added `snapshotWriteLock` serialization, `expectedSha256` hex validation, `INSUFFICIENT_STORAGE` guard, and corrupt-file deletion on `HASH_MISMATCH` in `ReaWorkspacePlugin.kt`; hardened `writeSnapshotFileChunked` in `src/features/apkBuild/nativeApkBuildBridge.ts` to validate safe non-negative integer offsets and advance from authoritative `currentOffsetBytes`; fixed double `staging/staging/` nesting in `src/features/ai/reaToolExecutor.ts` (`native_stage_snapshot`) for `base.apk` and `files[]`.
+  - Release decision remains **`NO-GO`** pending external gates (GitHub Actions Kotlin compilation & signed APK build for `v2.2.2`, AOSP prebuilt static libs for real `librea_aapt2.so`, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests).
+
+## Previous Release — REA v2.2.1 (`versionCode: 278`, tag `v2.2.1`)
 
 - **Version:** `2.2.1` (`versionCode: 278`, tag `v2.2.1`)
 - **Release `v2.2.1` — Team AI Native Pure-JVM Compile Routing & Fallback Hardening:**
