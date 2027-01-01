@@ -11,7 +11,6 @@ import {
   Info,
   Play,
   RefreshCw,
-  ShieldCheck,
   Terminal,
   Trash2,
   XCircle,
@@ -168,20 +167,6 @@ export function DiagnosticsScreen({
     if (labFilter === 'ALL') return labReport.results;
     return labReport.results.filter((r) => r.outcome === labFilter);
   }, [labReport, labFilter]);
-
-  const handleSelfCheck = () => {
-    const entry = appendLog(
-      'WARN',
-      'RedactionSelfCheck',
-      'Verify redaction: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c api_key=sk-test-secret123 user=analyst@example.com path=/Users/dev/keystore.jks',
-      `SELF-${Date.now().toString(36).toUpperCase()}`,
-    );
-    if (entry) {
-      showSnackbar(`Self-check logged (${entry.redactionsApplied} sensitive tokens redacted).`);
-    } else {
-      showSnackbar('Logging is currently paused or filtered above WARN.');
-    }
-  };
 
   const handleExportLogs = () => {
     const text = filteredLogs
@@ -394,13 +379,6 @@ export function DiagnosticsScreen({
             <div className="shrink-0 flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={handleSelfCheck}
-                className="rea-btn rea-btn-primary h-9 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-95 flex items-center gap-1.5 cursor-pointer"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" /> Run Self-Check
-              </button>
-              <button
-                type="button"
                 onClick={handleExportBundle}
                 className="rea-btn h-9 px-3.5 rounded-lg border border-outline-variant bg-surface-low text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5 cursor-pointer"
               >
@@ -439,7 +417,7 @@ export function DiagnosticsScreen({
               <EmptyState
                 icon={<Terminal className="h-6 w-6" />}
                 title="No diagnostic entries"
-                body="Run the redaction self-check, execute the Testing Lab, or perform an APK import/extraction to populate local diagnostic logs."
+                body="Execute the Testing Lab or perform an APK import/extraction to populate local redacted diagnostic logs."
               />
             ) : (
               <div className="flex flex-col gap-2">

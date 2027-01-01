@@ -57,10 +57,10 @@ describe('UI Batch 9 — Preview, Runtime, Local Execution, Diagnostics & Settin
     const runtime = read('src/screens/RuntimeMonitorScreen.tsx');
     assert.match(runtime, /rea-enter/);
     assert.match(runtime, /rea-surface-card/);
-    assert.match(runtime, /rea-btn rea-btn-primary/);
+    assert.match(runtime, /rea-btn\b/);
     assert.match(runtime, /rea-press/);
     assert.match(runtime, /tabular-nums/);
-    assert.match(runtime, /totalObservedEvents:\s*0/);
+    assert.equal(runtime.includes('demoModeEnabled'), false);
 
     const localExec = read('src/screens/LocalExecutionScreen.tsx');
     assert.match(localExec, /rea-enter/);

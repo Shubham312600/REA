@@ -183,7 +183,7 @@ export function inspectCapabilities(options?: CapabilityRuntimeOptions): Capabil
       title: 'Actual App Preview Engine',
       summary: isNativeAndroid
         ? 'Native Capacitor Android host is active with PackageInstaller, Shizuku, and compatibility-check plugin bridges. Open Local Execution to probe live plugin readiness and permissions on this device.'
-        : 'Pre-launch signing/ABI/SDK compatibility checks and user-attached screenshots are active. Nine reproducible Kotlin Capacitor plugins (including PackageInstaller sessions, Shizuku, and on-device zipalign builder) live in native/android/plugins/ for CI Android APK builds; native install remains unavailable inside a web browser sandbox.',
+        : 'Pre-launch signing/ABI/SDK compatibility checks and user-attached screenshots are active. Ten reproducible Kotlin Capacitor plugins (including PackageInstaller sessions, Shizuku, Google Auth, and on-device zipalign builder) live in native/android/plugins/ for CI Android APK builds; native install remains unavailable inside a web browser sandbox.',
       category: 'RUNTIME_ISOLATION',
       status: isNativeAndroid ? 'READY' : 'UNAVAILABLE',
       readinessStatus: isNativeAndroid ? 'IMPLEMENTED_LIMITED' : 'BLOCKED_BY_PLATFORM',

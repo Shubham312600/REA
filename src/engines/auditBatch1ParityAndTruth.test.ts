@@ -32,8 +32,8 @@ describe('Autonomous Rebuild Audit Remediation — Batch 1 (CI Migration Parity 
   });
 
   it('keeps Chat AI and Team AI instructions truthful and free of legacy contradictions', () => {
-    assert.match(REA_AI_SYSTEM_INSTRUCTION, /compileResources.*blocked/i);
-    assert.match(REA_AI_SYSTEM_INSTRUCTION, /libaapt2\.so/);
+    assert.match(REA_AI_SYSTEM_INSTRUCTION, /librea_aapt2\.so/i);
+    assert.match(REA_AI_SYSTEM_INSTRUCTION, /LOCAL_RESOURCE_TOOLCHAIN_READY/);
     assert.match(REA_AI_SYSTEM_INSTRUCTION, /codespace_worker_health/);
     assert.match(REA_AI_SYSTEM_INSTRUCTION, /codespace_download_artifact/);
     assert.match(REA_AI_SYSTEM_INSTRUCTION, /signerCertSha256/);
@@ -42,11 +42,11 @@ describe('Autonomous Rebuild Audit Remediation — Batch 1 (CI Migration Parity 
       /remind the user honestly that full APK recompilation\/re-signing requires an external isolated Android build host/i,
     );
 
-    assert.match(AGENT_REGISTRY.lead.systemInstruction, /compileResources.*blocked/i);
+    assert.match(AGENT_REGISTRY.lead.systemInstruction, /librea_aapt2\.so/i);
     assert.match(AGENT_REGISTRY.lead.systemInstruction, /artifactId/);
-    assert.match(AGENT_REGISTRY.developer.systemInstruction, /compileResources.*blocked/i);
-    assert.match(AGENT_REGISTRY.developer.systemInstruction, /health\.deployed === true/);
-    assert.match(AGENT_REGISTRY.developer.systemInstruction, /registerOutputArtifact:true/);
+    assert.match(AGENT_REGISTRY.developer.systemInstruction, /librea_aapt2\.so/i);
+    assert.match(AGENT_REGISTRY.developer.systemInstruction, /codespace_worker_health/);
+    assert.match(AGENT_REGISTRY.developer.systemInstruction, /codespace_download_artifact/);
     assert.match(AGENT_REGISTRY.testing.systemInstruction, /static checks, emulator checks, and physical Android 12–16 device checks strictly separate/i);
   });
 

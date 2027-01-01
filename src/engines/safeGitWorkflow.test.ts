@@ -4,7 +4,6 @@ import {
   GIT_WORKFLOW_LABELS,
   GIT_WORKFLOW_STATES,
   buildSafeTaskBranchName,
-  buildUnifiedDiff,
   canTransitionGitWorkflow,
   inspectPatchSafety,
   planSafeRollback,

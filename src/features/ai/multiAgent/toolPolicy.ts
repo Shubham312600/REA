@@ -65,6 +65,7 @@ const LEVEL_2_BLOCKED_TOOLS = new Set<string>([
   'codespace_upload_active_apk',
   'codespace_download_artifact',
   'start_apk_rebuild',
+  'native_generate_keystore_key',
   'native_sign_apk',
 ]);
 const LEVEL_4_AUTO_COMPILE_TOOLS = new Set<string>([
@@ -74,6 +75,7 @@ const LEVEL_4_AUTO_COMPILE_TOOLS = new Set<string>([
   'codespace_upload_active_apk',
   'codespace_download_artifact',
   'start_apk_rebuild',
+  'native_generate_keystore_key',
   'native_sign_apk',
 ]);
 const CROSS_PROJECT_ALLOWED_TOOLS = new Set<string>([

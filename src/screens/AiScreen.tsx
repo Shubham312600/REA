@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -464,7 +464,7 @@ export function AiScreen({
     }
   };
 
-  const finishRevealImmediately = (messageId?: string) => {
+  const finishRevealImmediately = useCallback((messageId?: string) => {
     clearRevealTimer();
     setRevealState((prev) => {
       if (!prev) return null;
@@ -472,13 +472,13 @@ export function AiScreen({
       revealedIdsRef.current.add(prev.messageId);
       return null;
     });
-  };
+  }, []);
 
-  const markMessagesRevealed = (msgs: AiChatMessage[]) => {
+  const markMessagesRevealed = useCallback((msgs: AiChatMessage[]) => {
     clearRevealTimer();
     revealedIdsRef.current = new Set(msgs.map((m) => m.id));
     setRevealState(null);
-  };
+  }, []);
 
   const triggerWordReveal = (messageId: string, fullText: string) => {
     const prefersReducedMotion =
@@ -549,14 +549,15 @@ export function AiScreen({
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, []);
+  }, [finishRevealImmediately]);
 
+  const revealCount = revealState?.revealedCount ?? 0;
   useEffect(() => {
-    if (!revealState) return;
+    if (revealCount === 0) return;
     if (shouldFollowRef.current) {
       scrollContainerToBottom('auto');
     }
-  }, [revealState?.revealedCount]);
+  }, [revealCount]);
 
   useEffect(() => {
     const el = composerRef.current;
@@ -750,7 +751,7 @@ export function AiScreen({
     if (target.projectId && projectsRef.current.some((p) => p.id === target.projectId)) {
       selectProject(target.projectId);
     }
-  }, [initialSessionId, selectProject]);
+  }, [initialSessionId, selectProject, markMessagesRevealed]);
 
   const refreshAiHealth = async () => {
     setCheckingHealth(true);
@@ -873,6 +874,7 @@ export function AiScreen({
     activeSessionTitle,
     activeSessionProject,
     thinkingLevel,
+    isRunning,
   ]);
 
   useEffect(() => {

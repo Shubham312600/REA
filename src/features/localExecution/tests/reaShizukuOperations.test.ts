@@ -219,7 +219,7 @@ describe('Local Execution Batch 9: Kotlin Shizuku Safe Operation Registry & Boun
       );
 
       const res = mod.injectAndroidPlugins(tempRoot);
-      assert.equal(res.copiedFiles.length, 9);
+      assert.equal(res.copiedFiles.length, 10);
       assert.equal(res.copiedServices.includes('ReaShizukuSupport.kt'), true);
       assert.equal(res.shizukuEnabled, true);
       assert.equal(existsSync(join(pkgDir, 'services', 'ReaShizukuSupport.kt')), true);

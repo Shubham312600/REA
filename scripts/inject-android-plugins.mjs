@@ -20,6 +20,8 @@ export const KOTLIN_VERSION = '2.1.20';
 export const DEFAULT_SHIZUKU_API_VERSION = '13.1.5';
 export const DEFAULT_APKSIG_VERSION = '8.7.3';
 export const DEFAULT_SMALI_VERSION = '3.0.10';
+export const DEFAULT_CREDENTIALS_VERSION = '1.3.0';
+export const DEFAULT_GOOGLEID_VERSION = '1.1.1';
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/;
 
 function resolveSemverOverride(override, fallback, label) {
@@ -51,6 +53,7 @@ export const REA_PLUGIN_CLASSES = [
   'ReaInstalledAppsPlugin',
   'ReaDiagnosticsPlugin',
   'ReaApkBuilderPlugin',
+  'ReaGoogleAuthPlugin',
 ];
 
 export const OPTIONAL_LOCAL_EXECUTION_PLUGINS = [
@@ -68,6 +71,7 @@ const GRADLE_MARKER = '// REA_KOTLIN_PLUGINS_CONFIG';
 const SHIZUKU_DEPS_MARKER = '// REA_SHIZUKU_DEPENDENCIES';
 const APK_BUILD_DEPS_MARKER = '// REA_APK_BUILD_DEPENDENCIES';
 const APK_BUILD_PACKAGING_MARKER = '// REA_APK_BUILD_PACKAGING_EXCLUDES';
+const GOOGLE_AUTH_DEPS_MARKER = '// REA_GOOGLE_AUTH_DEPENDENCIES';
 const REGISTER_MARKER = '// REA_NATIVE_PLUGIN_REGISTRATION';
 const MANIFEST_MARKER = '<!-- REA_LEAST_PRIVILEGE_DECLARATIONS -->';
 const RECEIVER_MARKER = '<!-- REA_INSTALL_STATUS_RECEIVER -->';
@@ -284,6 +288,34 @@ ${SHIZUKU_DEPS_MARKER}
 dependencies {
     implementation "dev.rikka.shizuku:api:${version}"
     implementation "dev.rikka.shizuku:provider:${version}"
+}
+`;
+  return `${content.trimEnd()}\n${depsBlock}`;
+}
+
+export function resolveCredentialsVersion(override = process.env.REA_CREDENTIALS_VERSION) {
+  return resolveSemverOverride(override, DEFAULT_CREDENTIALS_VERSION, 'AndroidX Credentials');
+}
+
+export function resolveGoogleIdVersion(override = process.env.REA_GOOGLEID_VERSION) {
+  return resolveSemverOverride(override, DEFAULT_GOOGLEID_VERSION, 'Google ID');
+}
+
+export function patchAppGoogleAuthDependencies(content, options = {}) {
+  const credentialsVersion = resolveCredentialsVersion(options.credentialsVersion);
+  const googleIdVersion = resolveGoogleIdVersion(options.googleIdVersion);
+  if (
+    content.includes(GOOGLE_AUTH_DEPS_MARKER) ||
+    content.includes('androidx.credentials:credentials')
+  ) {
+    return content;
+  }
+  const depsBlock = `
+${GOOGLE_AUTH_DEPS_MARKER}
+dependencies {
+    implementation "androidx.credentials:credentials:${credentialsVersion}"
+    implementation "androidx.credentials:credentials-play-services-auth:${credentialsVersion}"
+    implementation "com.google.android.libraries.identity.googleid:googleid:${googleIdVersion}"
 }
 `;
   return `${content.trimEnd()}\n${depsBlock}`;
@@ -931,6 +963,13 @@ export function injectAndroidPlugins(repoRoot = process.cwd(), options = {}) {
     patchedAppGradle = patchAppApkBuildDependencies(patchedAppGradle, {
       apksigVersion: resolvedApksigVersion,
       smaliVersion: resolvedSmaliVersion,
+    });
+  }
+  const hasGoogleAuthPlugin = availableClassNames.has('ReaGoogleAuthPlugin');
+  if (hasGoogleAuthPlugin) {
+    patchedAppGradle = patchAppGoogleAuthDependencies(patchedAppGradle, {
+      credentialsVersion: options.credentialsVersion,
+      googleIdVersion: options.googleIdVersion,
     });
   }
   if (agpMajor >= 9 && !hasExplicitNumericCompileSdk(patchedAppGradle)) {

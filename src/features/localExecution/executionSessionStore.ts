@@ -12,7 +12,6 @@
  */
 
 import {
-  EXECUTION_SESSION_STATES,
   isTerminalSessionState,
   isValidAndroidPackageName,
   type ExecutionEvidenceType,

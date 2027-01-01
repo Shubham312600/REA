@@ -1,11 +1,11 @@
-# Production Release Checklist — APK Inspector Studio / REA (`2.1.42`, `versionCode: 269`)
+# Production Release Checklist — APK Inspector Studio / REA (`2.1.47`, `versionCode: 274`)
 
 **Decision Rule:** Public production promotion decision remains **`NO-GO`** until every unchecked external/device gate below has verified evidence.
 
 ## Gate A — Repository Integrity
 - [ ] Release branch created from intended `main` commit *(BLOCKED in container: no `.git` repository present; commit/tag from owner workstation)*
 - [ ] Working tree and commit SHA recorded *(BLOCKED in container: no `.git` repository present)*
-- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`2.1.42` / `versionCode: 269`)
+- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`2.1.47` / `versionCode: 274`)
 - [x] Authoritative frozen lockfile enforced (`package-lock.json` via `npm ci` across `ci.yml`, `android-candidate.yml`, `android-apk.yml`, `render.yaml`, and `server/rebuild/Dockerfile`)
 - [x] No secrets, private keys, or test credentials in source (`src/`, `native/android/plugins/`, and `index.html` scanned)
 
@@ -53,4 +53,4 @@
 3. IndexedDB schemas remain backward-compatible so existing browser-local project data remains readable without destructive migration.
 
 ## Current Release Decision: **`NO-GO`** (Browser Workstation Complete & Verified; External CI / Device Gates Pending)
-All in-container deliverables through **Local Android Execution Batches 0–18 (including Batch 18 owner-directed Remote Emulator Retirement)**, **REA Spec Batches 1–10**, **Autonomous APK Build Pipeline Batches 1–15**, and **Mobile-First Hardening Batches 1–4 (npm `package-lock.json` standardization, `REA_FF_*` parity, method-preserving multidex host & on-device APK packagers, `aapt2 link` overlay, JDK 21 + `smali 3.0.10` pinned SHA-256 Dockerfile, dual `AndroidKeyStore`/PKCS12-JKS keystore management, chunked snapshot readback/listing, native `runBuildPlan()` bridge wiring, and paginated/chunked >2 MiB Smali hydration)** pass for **`2.1.42` (`versionCode: 269`)**. Public production promotion remains **`NO-GO`** until remaining hardening batches (Batches 5–9) and external gates (git commit/tag `v2.1.42`, remote CI Kotlin compilation & Shizuku `13.1.5` Maven resolution, AOSP AAPT2 NDK build, multi-browser matrix, optional host rebuild worker deployment, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device testing) are completed.
+All in-container deliverables through **Local Android Execution Batches 0–18 (including Batch 18 owner-directed Remote Emulator Retirement)**, **REA Spec Batches 1–10**, **Autonomous APK Build Pipeline Batches 1–15**, and **Mobile-First Hardening Batches 1–4 (npm `package-lock.json` standardization, `REA_FF_*` parity, method-preserving multidex host & on-device APK packagers, `aapt2 link` overlay, JDK 21 + `smali 3.0.10` pinned SHA-256 Dockerfile, dual `AndroidKeyStore`/PKCS12-JKS keystore management, chunked snapshot readback/listing, native `runBuildPlan()` bridge wiring, and paginated/chunked >2 MiB Smali hydration)** pass for **`2.1.47` (`versionCode: 274`)**. Public production promotion remains **`NO-GO`** until remaining hardening batches (Batches 5–9) and external gates (git commit/tag `v2.1.47`, remote CI Kotlin compilation & Shizuku `13.1.5` Maven resolution, AOSP AAPT2 NDK build, multi-browser matrix, optional host rebuild worker deployment, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device testing) are completed.

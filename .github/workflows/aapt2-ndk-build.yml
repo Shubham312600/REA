@@ -1,0 +1,98 @@
+name: AAPT2 NDK Build (librea_aapt2.so)
+
+on:
+  workflow_dispatch:
+    inputs:
+      aapt2_revision:
+        description: 'Pinned AOSP AAPT2 source revision / tag (required when linking real AOSP prebuilts)'
+        type: string
+        required: false
+        default: ''
+      stub_check_only:
+        description: 'Run JNI boundary compile check only (does NOT produce a functional AAPT2 backend)'
+        type: boolean
+        default: true
+      stage_android_jar_fixture:
+        description: 'Stage SDK android.jar framework fixture checksum alongside artifacts'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-aapt2-ndk:
+    name: Build & Verify librea_aapt2.so (arm64-v8a / armeabi-v7a / x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Check external AOSP prebuilts gate
+        id: gate
+        shell: bash
+        env:
+          AOSP_DIR: ${{ vars.REA_AAPT2_SOURCE_DIR || '' }}
+          STUB_CHECK: ${{ inputs.stub_check_only }}
+        run: |
+          if [[ -z "$AOSP_DIR" && "$STUB_CHECK" != "true" ]]; then
+            echo "ERROR: External AOSP gate blocked — REA_AAPT2_SOURCE_DIR is not configured and stub_check_only is false." >&2
+            exit 1
+          fi
+          if [[ -n "$AOSP_DIR" && -d "$AOSP_DIR" ]]; then
+            echo "mode=aosp" >> "$GITHUB_OUTPUT"
+            echo "AOSP prebuilts found at $AOSP_DIR."
+          else
+            echo "mode=stub-check" >> "$GITHUB_OUTPUT"
+            echo "AOSP prebuilts not supplied; running JNI boundary compile check only (external gate remains open)."
+          fi
+
+      - name: Ensure Android NDK r27c & CMake
+        shell: bash
+        run: |
+          test -n "$ANDROID_HOME"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$ANDROID_HOME" -type f -name sdkmanager | head -n 1 || true)"
+          fi
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" "ndk;27.2.12479018" "cmake;3.22.1" >/dev/null
+          NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"
+          test -f "$NDK_DIR/build/cmake/android.toolchain.cmake"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
+
+      - name: Build librea_aapt2.so across all supported ABIs
+        shell: bash
+        env:
+          REA_AAPT2_SOURCE_DIR: ${{ vars.REA_AAPT2_SOURCE_DIR || '' }}
+          REA_AAPT2_REVISION: ${{ inputs.aapt2_revision || vars.REA_AAPT2_REVISION || 'unset' }}
+          MODE: ${{ steps.gate.outputs.mode }}
+          STAGE_JAR: ${{ inputs.stage_android_jar_fixture }}
+        run: |
+          chmod +x scripts/build-aapt2-ndk.sh
+          EXTRA_ARGS=()
+          if [[ "$MODE" == "stub-check" ]]; then
+            EXTRA_ARGS+=(--stub-check)
+          fi
+          if [[ "$STAGE_JAR" == "true" ]]; then
+            ANDROID_JAR="$(find "$ANDROID_HOME/platforms" -maxdepth 2 -type f -name android.jar | sort -V | tail -n 1 || true)"
+            if [[ -n "$ANDROID_JAR" && -s "$ANDROID_JAR" ]]; then
+              EXTRA_ARGS+=(--android-jar "$ANDROID_JAR")
+            fi
+          fi
+          ./scripts/build-aapt2-ndk.sh --out-dir dist/aapt2-jniLibs "${EXTRA_ARGS[@]}"
+
+      - name: Upload AAPT2 NDK artifact (with truthful mode label)
+        uses: actions/upload-artifact@v4
+        with:
+          name: REA-aapt2-${{ steps.gate.outputs.mode }}-jniLibs
+          path: dist/aapt2-jniLibs/
+          if-no-files-found: error
+          retention-days: 14

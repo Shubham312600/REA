@@ -46,7 +46,6 @@ import {
   type PreflightPolicy,
 } from './executionPreflight';
 import {
-  OPERATION_REGISTRY,
   validateOperationRequest,
   type LocalExecutionProvider,
   type OperationAuditRecord,

@@ -542,7 +542,6 @@ export function parseElfStatic(
       const descsz = view.getUint32(off + 4, littleEndian);
       const ntype = view.getUint32(off + 8, littleEndian);
       const nameStart = off + 12;
-      const nameEnd = nameStart + namesz;
       const descStart = nameStart + align4(namesz);
       const descEnd = descStart + descsz;
       if (descEnd > end || namesz > 64 || descsz > 1024) break;

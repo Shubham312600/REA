@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -86,7 +86,10 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
     refreshPluginHealth,
   } = useAppState();
   const project = projects.find((p) => p.id === projectId) ?? null;
-  const previewCapabilities = derivePreviewCapabilities(nativeHandshake, pluginHealth);
+  const previewCapabilities = useMemo(
+    () => derivePreviewCapabilities(nativeHandshake, pluginHealth),
+    [nativeHandshake, pluginHealth],
+  );
   const isNative = previewCapabilities.hostRuntime === 'android-native';
   const installerHealth = pluginHealth?.plugins.ReaPackageInstaller ?? null;
   const workspaceHealth = pluginHealth?.plugins.ReaWorkspace ?? null;
@@ -389,6 +392,8 @@ export function ActualPreviewScreen({ projectId }: { projectId: string }) {
     projectId,
     nativeHandshake,
     pluginHealth,
+    isNative,
+    previewCapabilities,
   ]);
 
   useEffect(() => {

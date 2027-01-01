@@ -14,7 +14,6 @@ import type {
   UpdateTargetType,
   UpdateTransactionRecord,
   UpdateTransactionState,
-  UpdateVerification,
   WorkingCopyRevision,
 } from '../core/models';
 import {

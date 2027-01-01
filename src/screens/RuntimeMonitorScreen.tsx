@@ -1,31 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  AlertTriangle,
   CheckCircle2,
   Download,
   Filter,
   GitBranch,
-  Pause,
-  Play,
   ShieldAlert,
   ShieldCheck,
-  Square,
   Trash2,
   Upload,
   X,
-  Zap,
 } from 'lucide-react';
 import type {
   EvidenceOrigin,
   RuntimeEvent,
   RuntimeEventCategory,
   RuntimeProvenance,
-  RuntimeSessionState,
-  RuntimeSessionSummary,
 } from '../core/models';
 import { downloadTextFile, formatTimeMs } from '../core/format';
-import { sanitizeRuntimeDetail } from '../core/logger';
 import { localStore } from '../core/storage';
 import {
   computeTextSha256Hex,
@@ -49,17 +41,13 @@ import {
   SubScreenTopBar,
 } from '../components/WorkstationUI';
 
-const QUEUE_CAPACITY = 256;
 const MAX_LOG_IMPORT_BYTES = 5 * 1024 * 1024;
-const PROVIDER_ID = 'sandbox-self-test-demo';
-const PROVIDER_NAME = 'Sandbox Self-Test Demo (Not Target APK)';
-const PROVIDER_VERSION = '1.0.0-web';
 
 interface CapabilityMatrixRow {
   category: RuntimeEventCategory;
   label: string;
   externalApk: RuntimeProvenance;
-  selfTestOrigin: EvidenceOrigin;
+  logImportOrigin: EvidenceOrigin;
   note: string;
 }
 
@@ -68,50 +56,50 @@ const CAPABILITY_MATRIX: CapabilityMatrixRow[] = [
     category: 'SESSION_LIFECYCLE',
     label: 'Session Lifecycle',
     externalApk: 'UNAVAILABLE',
-    selfTestOrigin: 'REA_SELF_TEST',
-    note: 'REA tests its own browser session lifecycle, never your imported APK.',
+    logImportOrigin: 'IMPORTED_LOG',
+    note: 'Live lifecycle hooks require an authorized Android companion session; recorded logs import cleanly.',
   },
   {
     category: 'UI_CALLBACK',
     label: 'UI Callbacks & Timing',
     externalApk: 'UNAVAILABLE',
-    selfTestOrigin: 'REA_SELF_TEST',
-    note: 'Local self-test button callbacks only — not target APK UI events.',
+    logImportOrigin: 'IMPORTED_LOG',
+    note: 'Target APK UI callbacks cannot be hooked from a web sandbox; import logcat/JSONL traces to inspect.',
   },
   {
     category: 'METHOD_TRACE',
     label: 'Method Tracing',
     externalApk: 'UNAVAILABLE',
-    selfTestOrigin: 'REA_SELF_TEST',
-    note: 'Release APK method hooking is prohibited without root/authorized companion.',
+    logImportOrigin: 'IMPORTED_LOG',
+    note: 'Release APK method hooking is unsupported without an authorized companion bridge.',
   },
   {
     category: 'EXCEPTION',
     label: 'Caught Exceptions',
     externalApk: 'UNAVAILABLE',
-    selfTestOrigin: 'REA_SELF_TEST',
-    note: 'Controlled self-test exception in browser sandbox; imported logs use IMPORTED LOG.',
+    logImportOrigin: 'IMPORTED_LOG',
+    note: 'Crash stacks and exceptions are parsed from imported logcat/JSONL files and redacted locally.',
   },
   {
     category: 'NETWORK_METADATA',
     label: 'Network Metadata',
     externalApk: 'UNAVAILABLE',
-    selfTestOrigin: 'REA_SELF_TEST',
-    note: 'Redaction check with synthetic URL tokens — not live traffic interception.',
+    logImportOrigin: 'IMPORTED_LOG',
+    note: 'Sensitive URLs, tokens, and headers inside imported traces are redacted before local storage.',
   },
   {
     category: 'FILE_DATABASE_METADATA',
     label: 'Cache / Storage I/O',
     externalApk: 'UNAVAILABLE',
-    selfTestOrigin: 'REA_SELF_TEST',
-    note: 'Local sandbox demo event only — does not inspect target APK private storage.',
+    logImportOrigin: 'IMPORTED_LOG',
+    note: 'No direct access to another app’s private storage exists in browser mode.',
   },
   {
     category: 'CUSTOM_PROBE',
-    label: 'Custom Probe & Burst',
+    label: 'Custom Log Records',
     externalApk: 'UNAVAILABLE',
-    selfTestOrigin: 'REA_SELF_TEST',
-    note: 'Supports malformed-payload recovery and bounded 256-slot burst checks.',
+    logImportOrigin: 'IMPORTED_LOG',
+    note: 'Supports malformed-line recovery with SHA-256 source file digests.',
   },
 ];
 
@@ -130,8 +118,7 @@ const ORIGIN_FILTER_OPTIONS: Array<{ value: EvidenceOrigin | 'ALL'; label: strin
   { value: 'ALL', label: 'All Origins' },
   { value: 'DEVICE_COMPANION', label: 'Device Companion' },
   { value: 'IMPORTED_LOG', label: 'Imported Log' },
-  { value: 'REA_SELF_TEST', label: 'REA Self-Test' },
-  { value: 'SYNTHETIC_FIXTURE', label: 'Synthetic Fixture' },
+  { value: 'STATIC_ANALYSIS', label: 'Static Analysis' },
 ];
 
 function provenanceTone(p: RuntimeProvenance): 'ready' | 'caution' | 'error' {
@@ -160,22 +147,12 @@ function categoryTone(c: RuntimeEventCategory): 'primary' | 'secondary' | 'ready
 }
 
 export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
-  const { projects, goBack, navigate, showSnackbar, recordActivity, recordJob, appendLog } = useAppState();
+  const { projects, goBack, navigate, showSnackbar, recordActivity } = useAppState();
   const project = projects.find((p) => p.id === projectId) ?? null;
 
   const [events, setEvents] = useState<RuntimeEvent[]>([]);
-  const [sessions, setSessions] = useState<RuntimeSessionSummary[]>(() =>
-    localStore.getRuntimeSessions(projectId),
-  );
-  const [sessionState, setSessionState] = useState<RuntimeSessionState>('IDLE');
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [elapsedMs, setElapsedMs] = useState(0);
-  const [droppedCount, setDroppedCount] = useState(0);
   const [redactionCount, setRedactionCount] = useState(0);
-
-  const [consentOpen, setConsentOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
-  const [demoModeEnabled, setDemoModeEnabled] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<RuntimeEventCategory | 'ALL'>('ALL');
   const [selectedOrigin, setSelectedOrigin] = useState<EvidenceOrigin | 'ALL'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -186,360 +163,17 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
 
   const companionConnected = isLiveProviderConnected(null);
 
-  const seqRef = useRef(0);
-  const pendingDroppedRef = useRef(0);
-  const sessionStartRef = useRef<number | null>(null);
-  const eventsRef = useRef<RuntimeEvent[]>([]);
-  const lastWallClockRef = useRef<number>(0);
-
-  useEffect(() => {
-    eventsRef.current = events;
-  }, [events]);
-
   useEffect(() => {
     let active = true;
     localStore.getRuntimeEvents(projectId).then((stored) => {
       if (!active) return;
       setEvents(stored);
-      seqRef.current = stored.reduce((max, e) => Math.max(max, e.sequenceNumber), 0);
       setRedactionCount(stored.filter((e) => e.diagnosticFlags.includes('PRIVACY_REDACTED')).length);
     });
     return () => {
       active = false;
     };
   }, [projectId]);
-
-  useEffect(() => {
-    if (sessionState !== 'ACTIVE' || !sessionStartRef.current) return;
-    const timer = window.setInterval(() => {
-      if (sessionStartRef.current) {
-        setElapsedMs(Date.now() - sessionStartRef.current);
-      }
-    }, 250);
-    return () => window.clearInterval(timer);
-  }, [sessionState]);
-
-  const emitEvent = (
-    payload: {
-      category: RuntimeEventCategory;
-      classOrComponent: string;
-      methodOrAction: string;
-      rawDetail: string;
-      durationMicros?: number | null;
-      exceptionType?: string | null;
-      provenance?: RuntimeProvenance;
-      extraFlags?: RuntimeEvent['diagnosticFlags'];
-      parentEventId?: string | null;
-    },
-    overrideSessionId?: string,
-  ): string | null => {
-    const sid = overrideSessionId ?? activeSessionId;
-    if (!sid) return null;
-
-    const sanitized = sanitizeRuntimeDetail(payload.rawDetail);
-    const now = Date.now();
-    const flags: RuntimeEvent['diagnosticFlags'] = [...(payload.extraFlags ?? [])];
-    if (sanitized.redacted) flags.push('PRIVACY_REDACTED');
-    if (now === lastWallClockRef.current) flags.push('DUPLICATE_TIMESTAMP');
-    else if (now < lastWallClockRef.current) flags.push('OUT_OF_ORDER_TIMESTAMP');
-    if (pendingDroppedRef.current > 0) flags.push('DROPPED_OVERFLOW_SUMMARY');
-
-    lastWallClockRef.current = now;
-    seqRef.current += 1;
-
-    const ev: RuntimeEvent = {
-      schemaVersion: 1,
-      eventId: `rt_${sid}_${seqRef.current}`,
-      sessionId: sid,
-      projectId,
-      sequenceNumber: seqRef.current,
-      monotonicNanos: Math.round(performance.now() * 1_000_000),
-      wallClockEpochMs: now,
-      packageName: 'rea.self-test.local',
-      threadName: 'main',
-      category: payload.category,
-      classOrComponent: payload.classOrComponent,
-      methodOrAction: payload.methodOrAction,
-      durationMicros: payload.durationMicros ?? null,
-      exceptionType: payload.exceptionType ?? null,
-      sanitizedDetail: sanitized.text,
-      providerId: PROVIDER_ID,
-      providerVersion: PROVIDER_VERSION,
-      provenance: payload.provenance ?? 'SAMPLED',
-      evidenceOrigin: 'REA_SELF_TEST',
-      confidence: 'LOW',
-      droppedSincePrevious: pendingDroppedRef.current,
-      diagnosticFlags: flags,
-      parentEventId: payload.parentEventId ?? null,
-    };
-
-    pendingDroppedRef.current = 0;
-
-    setEvents((prev) => {
-      const next = [...prev, ev].slice(-1500);
-      localStore.saveRuntimeEvents(projectId, next);
-      return next;
-    });
-    if (sanitized.redacted) {
-      setRedactionCount((c) => c + 1);
-    }
-    return ev.eventId;
-  };
-
-  const startSession = () => {
-    setConsentOpen(false);
-    const sid = `sess_${Date.now().toString(36)}`;
-    const now = Date.now();
-    setActiveSessionId(sid);
-    setSessionState('ACTIVE');
-    sessionStartRef.current = now;
-    setElapsedMs(0);
-
-    const summary: RuntimeSessionSummary = {
-      sessionId: sid,
-      projectId,
-      providerId: PROVIDER_ID,
-      providerName: PROVIDER_NAME,
-      state: 'ACTIVE',
-      startedAtEpochMs: now,
-      endedAtEpochMs: null,
-      totalObservedEvents: 0,
-      totalDroppedEvents: 0,
-      redactionCount: 0,
-    };
-    const nextSessions = [summary, ...sessions].slice(0, 20);
-    setSessions(nextSessions);
-    localStore.saveRuntimeSessions(projectId, nextSessions);
-
-    emitEvent(
-      {
-        category: 'SESSION_LIFECYCLE',
-        classOrComponent: 'RuntimeInstrumentationCoordinator',
-        methodOrAction: 'onSessionStarted',
-        rawDetail: `Authorized controlled self-test probe armed (queue capacity=${QUEUE_CAPACITY}).`,
-      },
-      sid,
-    );
-
-    recordJob({
-      jobId: sid,
-      projectId,
-      projectName: project?.name ?? null,
-      sessionType: 'RUNTIME_SESSION',
-      jobType: 'Self-Test Runtime Probe',
-      stateKind: 'RUNNING',
-      stageLabel: 'Collecting authorized probe events',
-      createdAtEpochMs: now,
-      updatedAtEpochMs: now,
-    });
-    recordActivity('Runtime Probe Started', `Started authorized self-test session for "${project?.name ?? projectId}".`);
-    appendLog('INFO', 'RuntimeMonitor', `Started self-test session ${sid} for ${projectId}`);
-    showSnackbar('Authorized self-test session started.');
-  };
-
-  const togglePause = () => {
-    if (sessionState === 'ACTIVE') {
-      setSessionState('PAUSED');
-      emitEvent({
-        category: 'SESSION_LIFECYCLE',
-        classOrComponent: 'RuntimeInstrumentationCoordinator',
-        methodOrAction: 'onSessionPaused',
-        rawDetail: 'Collection paused by operator.',
-      });
-    } else if (sessionState === 'PAUSED') {
-      setSessionState('ACTIVE');
-      emitEvent({
-        category: 'SESSION_LIFECYCLE',
-        classOrComponent: 'RuntimeInstrumentationCoordinator',
-        methodOrAction: 'onSessionResumed',
-        rawDetail: 'Collection resumed by operator.',
-      });
-    }
-  };
-
-  const stopSession = () => {
-    if (!activeSessionId) return;
-    emitEvent({
-      category: 'SESSION_LIFECYCLE',
-      classOrComponent: 'RuntimeInstrumentationCoordinator',
-      methodOrAction: 'onSessionStopped',
-      rawDetail: `Session closed cleanly. Observed=${eventsRef.current.length + 1}, Dropped=${droppedCount}.`,
-    });
-
-    const now = Date.now();
-    const updatedSessions = sessions.map((s) =>
-      s.sessionId === activeSessionId
-        ? {
-            ...s,
-            state: 'STOPPED' as const,
-            endedAtEpochMs: now,
-            totalObservedEvents: eventsRef.current.length + 1,
-            totalDroppedEvents: droppedCount,
-            redactionCount,
-          }
-        : s,
-    );
-    setSessions(updatedSessions);
-    localStore.saveRuntimeSessions(projectId, updatedSessions);
-
-    recordJob({
-      jobId: activeSessionId,
-      projectId,
-      projectName: project?.name ?? null,
-      sessionType: 'RUNTIME_SESSION',
-      jobType: 'Self-Test Runtime Probe',
-      stateKind: 'SUCCEEDED',
-      stageLabel: `Stopped (${droppedCount} dropped)`,
-      completedAtEpochMs: now,
-      createdAtEpochMs: sessionStartRef.current ?? now,
-      updatedAtEpochMs: now,
-    });
-    setSessionState('STOPPED');
-    showSnackbar('Runtime probe session stopped.');
-  };
-
-  const ensureArmed = () => sessionState === 'ACTIVE' && activeSessionId !== null;
-
-  const triggerUiCallback = () => {
-    if (!ensureArmed()) return;
-    const t0 = performance.now();
-    // Perform real measurable work inside inspector sandbox
-    const checksum = Array.from({ length: 1000 }).reduce<number>((acc, _, idx) => acc + (idx % 7), 0);
-    const durationMicros = Math.max(1, Math.round((performance.now() - t0) * 1000));
-    emitEvent({
-      category: 'UI_CALLBACK',
-      classOrComponent: 'SandboxSelfTestTarget',
-      methodOrAction: 'onProbeButtonClick',
-      durationMicros,
-      provenance: 'SAMPLED',
-      rawDetail: `Demo UI callback inside inspector sandbox; workChecksum=${checksum}.`,
-    });
-  };
-
-  const triggerCaughtException = () => {
-    if (!ensureArmed()) return;
-    try {
-      throw new TypeError('Controlled self-test validation fault');
-    } catch (err) {
-      const e = err as Error;
-      emitEvent({
-        category: 'EXCEPTION',
-        classOrComponent: 'SandboxSelfTestTarget',
-        methodOrAction: 'validateInputBoundary',
-        exceptionType: e.name,
-        provenance: 'SAMPLED',
-        rawDetail: `Demo caught non-fatal ${e.name}: ${e.message}`,
-      });
-    }
-  };
-
-  const triggerRedactedNetwork = () => {
-    if (!ensureArmed()) return;
-    emitEvent({
-      category: 'NETWORK_METADATA',
-      classOrComponent: 'HttpMetadataObserver',
-      methodOrAction: 'onRequestMetadata',
-      durationMicros: 18400,
-      rawDetail:
-        'GET https://api.example.invalid/v1/profile?session=abc123&token=xyz Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.TJVA95OrM7E2cBab30RMHrHDcEfxjoYZgeFONFh7HgQ email=analyst@example.com',
-    });
-  };
-
-  const triggerCacheIo = () => {
-    if (!ensureArmed()) return;
-    emitEvent({
-      category: 'FILE_DATABASE_METADATA',
-      classOrComponent: 'SandboxCacheProbe',
-      methodOrAction: 'putMetadataEntry',
-      durationMicros: 620,
-      provenance: 'SAMPLED',
-      rawDetail: 'Simulated sandbox cache write (412 bytes) /users/local/cache/meta.json',
-    });
-  };
-
-  const triggerCorrelatedFlow = () => {
-    if (!ensureArmed()) return;
-    const t0 = performance.now();
-    const parentId = emitEvent({
-      category: 'METHOD_TRACE',
-      classOrComponent: 'SandboxSelfTestTarget',
-      methodOrAction: 'onActionFlowStart',
-      durationMicros: 120,
-      provenance: 'SAMPLED',
-      rawDetail: 'Root correlated self-test demo span initiated.',
-    });
-    if (!parentId) return;
-    const childWork = Math.max(1, Math.round((performance.now() - t0) * 1000)) + 85;
-    emitEvent({
-      category: 'METHOD_TRACE',
-      classOrComponent: 'SandboxSelfTestHelper',
-      methodOrAction: 'persistValidatedState',
-      durationMicros: childWork,
-      parentEventId: parentId,
-      provenance: 'SAMPLED',
-      rawDetail: `Child demo span correlated to ${parentId}.`,
-    });
-  };
-
-  const triggerMalformedRecovery = () => {
-    if (!ensureArmed()) return;
-    emitEvent({
-      category: 'CUSTOM_PROBE',
-      classOrComponent: 'TelemetryPayloadNormalizer',
-      methodOrAction: 'recoverMalformedPayload',
-      extraFlags: ['MALFORMED_PAYLOAD_RECOVERED'],
-      rawDetail: 'Recovered truncated JSON frame \x00\x07{"probe":"partial" (control characters stripped).',
-    });
-  };
-
-  const triggerBurstOverload = () => {
-    if (!ensureArmed() || !activeSessionId) return;
-    const totalBurst = 300;
-    const accepted = Math.min(totalBurst, QUEUE_CAPACITY);
-    const dropped = Math.max(0, totalBurst - QUEUE_CAPACITY);
-    const now = Date.now();
-    const sid = activeSessionId;
-
-    const batch: RuntimeEvent[] = [];
-    for (let i = 0; i < accepted; i++) {
-      seqRef.current += 1;
-      const isLast = i === accepted - 1;
-      batch.push({
-        schemaVersion: 1,
-        eventId: `rt_${sid}_${seqRef.current}`,
-        sessionId: sid,
-        projectId,
-        sequenceNumber: seqRef.current,
-        monotonicNanos: Math.round(performance.now() * 1_000_000) + i * 500,
-        wallClockEpochMs: now,
-        packageName: 'rea.self-test.local',
-        threadName: 'probe-worker',
-        category: 'CUSTOM_PROBE',
-        classOrComponent: 'BurstLoadGenerator',
-        methodOrAction: `emitBurstItem#${i + 1}`,
-        durationMicros: 12,
-        exceptionType: null,
-        sanitizedDetail: isLast && dropped > 0
-          ? `Burst complete: accepted ${accepted} of ${totalBurst} items; ${dropped} overflow events dropped by bounded queue (${QUEUE_CAPACITY}).`
-          : `Bounded queue item ${i + 1}/${accepted}`,
-        providerId: PROVIDER_ID,
-        providerVersion: PROVIDER_VERSION,
-        provenance: 'SAMPLED',
-        evidenceOrigin: 'REA_SELF_TEST',
-        confidence: 'LOW',
-        droppedSincePrevious: isLast ? dropped : 0,
-        diagnosticFlags: isLast && dropped > 0 ? ['DROPPED_OVERFLOW_SUMMARY'] : [],
-      });
-    }
-
-    setDroppedCount((d) => d + dropped);
-    setEvents((prev) => {
-      const next = [...prev, ...batch].slice(-1500);
-      localStore.saveRuntimeEvents(projectId, next);
-      return next;
-    });
-    showSnackbar(`Burst test finished: ${accepted} kept, ${dropped} dropped (cap ${QUEUE_CAPACITY}).`);
-  };
 
   const handleExportJsonl = () => {
     const lines = events.map((e) => JSON.stringify(e)).join('\n');
@@ -552,9 +186,8 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
     setClearOpen(false);
     setEvents([]);
     setSelectedEvent(null);
-    setDroppedCount(0);
     setRedactionCount(0);
-    seqRef.current = 0;
+    setLastImportSummary(null);
     await localStore.saveRuntimeEvents(projectId, []);
     showSnackbar('Cleared stored runtime traces for this project.');
   };
@@ -621,12 +254,6 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
       );
   }, [events, selectedCategory, selectedOrigin, searchQuery]);
 
-  const formatElapsed = (ms: number) => {
-    const s = Math.floor(ms / 1000);
-    const m = Math.floor(s / 60);
-    return `${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-  };
-
   if (!project) {
     return (
       <div className="min-h-full bg-canvas">
@@ -679,7 +306,8 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
               <div className="text-xs text-ink-secondary leading-relaxed flex-1">
                 <span className="font-semibold text-ink-primary">{NO_LIVE_PROVIDER_MESSAGE}</span> —{' '}
                 No authorized Android device companion session or heartbeat is active. External APKs cannot be
-                hooked in a browser sandbox. Use log import for recorded traces or explicitly enable local self-test.
+                hooked in a browser sandbox. Import recorded <code className="font-mono-code">.log</code>,{' '}
+                <code className="font-mono-code">.txt</code>, or <code className="font-mono-code">.jsonl</code> traces below.
               </div>
             </div>
             <div className="self-start sm:self-auto shrink-0 pl-7 sm:pl-0">
@@ -706,117 +334,29 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
               Hashed with SHA-256, redacted, and tagged <code className="font-mono-code">IMPORTED LOG</code> (max 5 MiB).
             </span>
           </div>
-          <label className="flex items-center justify-between gap-3 pt-2 border-t border-outline-variant/60 cursor-pointer">
-            <span className="text-xs text-ink-primary font-medium">
-              Enable Sandbox Demo Mode (simulated self-test probes — not target APK data)
-            </span>
-            <input
-              type="checkbox"
-              checked={demoModeEnabled}
-              onChange={(e) => {
-                setDemoModeEnabled(e.target.checked);
-                if (!e.target.checked && sessionState === 'ACTIVE') {
-                  stopSession();
-                }
-              }}
-              aria-label="Enable Sandbox Demo Mode"
-              className="h-4 w-4 accent-primary shrink-0"
-            />
-          </label>
         </div>
 
-        {/* Persistent Demo Warning Banner when Demo Mode is active */}
-        {demoModeEnabled && (
-          <div
-            role="status"
-            className="rounded-xl border border-caution/60 bg-caution-container/40 px-3.5 py-2.5 flex items-center gap-2 text-xs text-caution"
-          >
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>
-              <strong>DEMO / SANDBOX DATA:</strong> Events emitted below come solely from REA’s local browser
-              self-test sandbox, never from the imported APK.
-            </span>
-          </div>
-        )}
-
-        {/* Session Control Bar */}
+        {/* Trace Summary Bar */}
         <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex flex-col gap-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-display text-sm font-semibold text-ink-primary">
-                {demoModeEnabled ? PROVIDER_NAME : NO_LIVE_PROVIDER_MESSAGE}
+                {NO_LIVE_PROVIDER_MESSAGE}
               </span>
-              <StatusChip
-                label={
-                  !demoModeEnabled
-                    ? 'NO PROVIDER'
-                    : sessionState === 'ACTIVE'
-                      ? 'SELF-TEST (DEMO)'
-                      : sessionState
-                }
-                tone={
-                  !demoModeEnabled
-                    ? 'error'
-                    : sessionState === 'ACTIVE' || sessionState === 'PAUSED'
-                      ? 'caution'
-                      : 'secondary'
-                }
-              />
-              {demoModeEnabled && (
-                <span className="text-xs font-mono-code text-ink-secondary tabular-nums">{formatElapsed(elapsedMs)}</span>
-              )}
+              <StatusChip label="NO PROVIDER" tone="error" />
             </div>
             <div className="flex items-center gap-3 text-[11px] font-mono-code text-ink-secondary flex-wrap tabular-nums">
               <span>Companion: {originCounts.DEVICE_COMPANION}</span>
               <span>Imported Log: {originCounts.IMPORTED_LOG}</span>
-              <span>REA Self-Test: {originCounts.REA_SELF_TEST}</span>
-              <span>Synthetic: {originCounts.SYNTHETIC_FIXTURE}</span>
-              <span>Dropped: {droppedCount}</span>
+              <span>Static Analysis: {originCounts.STATIC_ANALYSIS}</span>
               <span>Redacted: {redactionCount}</span>
-              <span>Queue Cap: {QUEUE_CAPACITY}</span>
             </div>
             <p className="text-[11px] text-ink-secondary">
-              Evidence boundary: Reconstructed Preview <code className="font-mono-code">SIMULATED</code> interactions
-              stay inside Preview Lab and are never recorded as Runtime Monitor or device-observed events.
+              Evidence boundary: only imported log files or verified companion sessions appear here — synthetic demo probes are disabled.
             </p>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap shrink-0">
-            {sessionState === 'IDLE' || sessionState === 'STOPPED' || sessionState === 'INTERRUPTED' ? (
-              <button
-                type="button"
-                disabled={!demoModeEnabled}
-                onClick={() => setConsentOpen(true)}
-                className="rea-btn rea-btn-primary h-9 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-95 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
-              >
-                <Play className="h-3.5 w-3.5" /> Start Self-Test Demo
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={togglePause}
-                  className="h-9 px-3 rounded-lg border border-outline-variant bg-surface text-xs font-medium text-ink-primary hover:bg-surface-container flex items-center gap-1.5"
-                >
-                  {sessionState === 'ACTIVE' ? (
-                    <>
-                      <Pause className="h-3.5 w-3.5" /> Pause
-                    </>
-                  ) : (
-                    <>
-                      <Play className="h-3.5 w-3.5" /> Resume
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={stopSession}
-                  className="h-9 px-3 rounded-lg bg-error text-on-error text-xs font-semibold hover:opacity-90 flex items-center gap-1.5"
-                >
-                  <Square className="h-3.5 w-3.5" /> Stop
-                </button>
-              </>
-            )}
             <button
               type="button"
               disabled={events.length === 0}
@@ -827,72 +367,6 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
             </button>
           </div>
         </div>
-
-        {/* Armed Self-Test Controls */}
-        {sessionState === 'ACTIVE' && (
-          <div className="rounded-xl border border-primary/35 bg-surface-container p-3.5 flex flex-col gap-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
-                <Zap className="h-4 w-4 text-primary" />
-                <span>Self-Test Probe Triggers</span>
-              </div>
-              <span className="text-[11px] font-mono-code text-ink-secondary">
-                Live probes emit directly into the bounded queue
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={triggerUiCallback}
-                className="px-3 py-1.5 rounded-lg bg-surface border border-outline-variant text-xs font-medium text-ink-primary hover:border-primary/50"
-              >
-                UI Callback
-              </button>
-              <button
-                type="button"
-                onClick={triggerCaughtException}
-                className="px-3 py-1.5 rounded-lg bg-surface border border-outline-variant text-xs font-medium text-error hover:border-error/50"
-              >
-                Caught Exception
-              </button>
-              <button
-                type="button"
-                onClick={triggerRedactedNetwork}
-                className="px-3 py-1.5 rounded-lg bg-surface border border-outline-variant text-xs font-medium text-caution hover:border-caution/50"
-              >
-                Redacted HTTP Metadata
-              </button>
-              <button
-                type="button"
-                onClick={triggerCacheIo}
-                className="px-3 py-1.5 rounded-lg bg-surface border border-outline-variant text-xs font-medium text-ink-primary hover:border-primary/50"
-              >
-                Cache I/O Event
-              </button>
-              <button
-                type="button"
-                onClick={triggerCorrelatedFlow}
-                className="px-3 py-1.5 rounded-lg bg-ready-container text-ready text-xs font-semibold hover:opacity-90"
-              >
-                Correlated Call Pair
-              </button>
-              <button
-                type="button"
-                onClick={triggerMalformedRecovery}
-                className="px-3 py-1.5 rounded-lg bg-surface border border-outline-variant text-xs font-medium text-info hover:border-info/50"
-              >
-                Malformed Payload Recovery
-              </button>
-              <button
-                type="button"
-                onClick={triggerBurstOverload}
-                className="px-3 py-1.5 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:opacity-90"
-              >
-                300-Event Burst Test
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* Imported Log Integrity Summary */}
         {lastImportSummary && (
@@ -931,16 +405,6 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
           </div>
         )}
 
-        {/* Dropped Warning Banner */}
-        {droppedCount > 0 && (
-          <div className="rounded-xl border border-caution/50 bg-caution-container/40 px-3.5 py-2.5 flex items-center gap-2 text-xs text-caution">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>
-              Bounded queue overflow accounted for <strong>{droppedCount}</strong> dropped event(s) to preserve UI responsiveness.
-            </span>
-          </div>
-        )}
-
         {/* Capability Matrix */}
         <SectionHeader
           title="Instrumentation Capability Matrix"
@@ -952,7 +416,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
               <tr className="border-b border-outline-variant text-ink-secondary font-mono-code text-[11px]">
                 <th className="py-2.5 px-3 font-medium">Category</th>
                 <th className="py-2.5 px-3 font-medium">External Release APK</th>
-                <th className="py-2.5 px-3 font-medium">Self-Test Target</th>
+                <th className="py-2.5 px-3 font-medium">Log Import</th>
                 <th className="py-2.5 px-3 font-medium hidden sm:table-cell">Detail</th>
               </tr>
             </thead>
@@ -965,8 +429,8 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
                   </td>
                   <td className="py-2 px-3">
                     <StatusChip
-                      label={EVIDENCE_ORIGIN_META[row.selfTestOrigin].shortLabel}
-                      tone={EVIDENCE_ORIGIN_META[row.selfTestOrigin].tone}
+                      label={EVIDENCE_ORIGIN_META[row.logImportOrigin].shortLabel}
+                      tone={EVIDENCE_ORIGIN_META[row.logImportOrigin].tone}
                     />
                   </td>
                   <td className="py-2 px-3 text-ink-secondary hidden sm:table-cell">{row.note}</td>
@@ -1017,11 +481,7 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
               <EmptyState
                 icon={<Activity className="h-6 w-6" />}
                 title="No runtime events recorded"
-                body={
-                  sessionState === 'ACTIVE'
-                    ? 'Trigger a probe above to inspect live sanitized telemetry.'
-                    : 'Start an Authorized Self-Test session to capture live probe events.'
-                }
+                body="No live companion device is connected. Import a recorded .log, .txt, or .jsonl trace file above to inspect sanitized runtime events."
               />
             ) : (
               filteredEvents.map((ev) => (
@@ -1163,22 +623,9 @@ export function RuntimeMonitorScreen({ projectId }: { projectId: string }) {
       </div>
 
       <ConfirmDialog
-        open={consentOpen}
-        title="Authorize Controlled Self-Test Probe?"
-        body={
-          'This session runs strictly inside APK Inspector Studio’s own web sandbox.\n\n' +
-          'No external APK is executed or hooked. Tokens, JWTs, query strings, emails, and local paths are automatically redacted before persistence.'
-        }
-        confirmLabel="Authorize & Start"
-        isDestructive={false}
-        onConfirm={startSession}
-        onCancel={() => setConsentOpen(false)}
-      />
-
-      <ConfirmDialog
         open={clearOpen}
         title="Clear Runtime Traces?"
-        body="This permanently removes all recorded self-test events for this project from local browser storage."
+        body="This permanently removes all stored runtime trace events for this project from local browser storage."
         confirmLabel="Clear Traces"
         onConfirm={handleClearTraces}
         onCancel={() => setClearOpen(false)}

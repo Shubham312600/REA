@@ -1,4 +1,54 @@
-# REA v2.1.42 (`versionCode: 269`, tag `v2.1.42`)
+# REA v2.1.47 (`versionCode: 274`, tag `v2.1.47`)
+
+- **Version:** `2.1.47` (`versionCode: 274`, tag `v2.1.47`)
+- **Mobile-First Hardening Batch 9 — Zero-Warning Hardening, Hygiene & Release Readiness Gate (`v2.1.47`):**
+  - Resolved all remaining ESLint warnings (hook dependencies, unused variables/imports, and unused disable directive) to achieve **0 errors, 0 warnings**.
+  - Added `import 'dotenv/config'` at startup in `server.ts` so local `.env` configuration loads cleanly without overriding container environment variables.
+  - Verified fail-closed production durability (`isDurableStoreRequired()`), npm lockfile hygiene (`package-lock.json` only, no `bun.lock`), and zero runtime production vulnerabilities (`npm audit --omit=dev --audit-level=low`).
+  - Updated `docs/implementation/RELEASE_READINESS_REPORT.md` to `v2.1.47` (`versionCode: 274`) with honest external gate tracking.
+  - Release decision remains **`NO-GO`** pending external gates: GitHub Actions Kotlin/Android APK build, AOSP prebuilt static libs for `librea_aapt2.so`, Firebase Console Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests.
+
+## Previous Release — REA v2.1.46 (`versionCode: 273`, tag `v2.1.46`)
+
+- **Version:** `2.1.46` (`versionCode: 273`, tag `v2.1.46`)
+- **Mobile-First Hardening Batch 8 — Real-Only Cleanup (`v2.1.46`):**
+  - Removed sandbox demo toggle, synthetic probe triggers, self-test session controls, and fake JWT/URL fixtures from `RuntimeMonitorScreen.tsx`; kept real log import, SHA-256 verification, redaction, search/filter, origin breakdown, and JSONL export.
+  - Removed hardcoded fake JWT and `sk-test` API-key string + `handleSelfCheck` button from `DiagnosticsScreen.tsx` (redaction tests remain strictly in unit tests).
+  - Removed static placeholder spinner options, placeholder tab labels, fake input hints, and nonzero fallback progress/seek defaults from `ReconstructedPreviewScreen.tsx`.
+  - Removed fabricated `assets/inspector_notes.json` and sample fallback artifacts from `CodeEditorScreen.tsx`.
+  - Added `stripInternalAssetsPlugin` in `vite.config.ts` so `dist/assets/aistudio` is stripped from production web builds.
+  - Added `src/engines/apkBuildBatch8RealOnlyCleanup.test.ts` and updated `src/engines/evidenceProvenance.test.ts`.
+  - Release decision remains **`NO-GO`** pending Batch 9 and external CI APK build, AOSP AAPT2 prebuilts, Firebase Console Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests.
+
+## Previous Release — REA v2.1.45 (`versionCode: 272`, tag `v2.1.45`)
+
+- **Version:** `2.1.45` (`versionCode: 272`, tag `v2.1.45`)
+- **Mobile-First Hardening Batch 7 — Native Android Google Sign-In & Mobile Firestore Sync (`v2.1.45`):**
+  - Added `native/android/plugins/ReaGoogleAuthPlugin.kt` backed by AndroidX Credential Manager + Google ID Token Credential (registered in `scripts/inject-android-plugins.mjs` with pinned `androidx.credentials:credentials:1.3.0` and `googleid:1.1.1` dependencies).
+  - Added `src/lib/nativeGoogleAuth.ts` with strict OAuth client ID and JWT-shape validation plus honest cancel, no-credential (SHA-1/SHA-256), provider-unavailable, and missing-plugin error mapping.
+  - Updated `src/lib/firebase.ts` to exchange native Google ID tokens via `GoogleAuthProvider.credential(idToken)` + `signInWithCredential` on Capacitor Android origins while keeping web `signInWithPopup` separate and zero web-storage writes.
+  - Exported `toSafeUserError` in `src/features/ai/historyCloudSync.ts`, verified `firestore.rules` with ESLint (0 errors), and added `src/engines/apkBuildBatch7NativeAuthAndSync.test.ts`.
+  - Release decision remains **`NO-GO`** pending Batches 8–9 and external CI APK build, AOSP AAPT2 prebuilts, Firebase Console Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests.
+
+## Previous Release — REA v2.1.44 (`versionCode: 271`, tag `v2.1.44`)
+
+- **Version:** `2.1.44` (`versionCode: 271`, tag `v2.1.44`)
+- **Mobile-First Hardening Batch 6 — Complete AI Tool Recall & Multi-Agent Mobile Routing (`v2.1.44`):**
+  - Added 6 missing native Android builder AI tools (`native_stage_snapshot`, `native_package_apk`, `native_list_keystore_aliases`, `native_generate_keystore_key`, `native_compile_resources`, `native_link_resources`) bringing total tools from 58 to **64** (47 client/on-device + 17 server).
+  - Enforced strict relative path traversal rejection, plaintext secret blocking (`NO_PLAINTEXT_SECRETS`), error secret redaction, serialized client execution, Level 2 block / Level 3 approval / Level 4 auto-allow on `native_generate_keystore_key`, and mobile-first routing in Lead/Developer AI prompts.
+  - Added `src/engines/apkBuildBatch6NativeAiTools.test.ts` and updated tool-count/parity tests.
+  - Release decision remains **`NO-GO`** pending Batches 7–9 and external CI, AOSP AAPT2, Firebase mobile OAuth, and physical Android 12–16 device verification.
+
+## Previous Release — REA v2.1.43 (`versionCode: 270`, tag `v2.1.43`)
+
+- **Version:** `2.1.43` (`versionCode: 270`, tag `v2.1.43`)
+- **Mobile-First Hardening Batch 5 — AAPT2 NDK CI Recipe & Honest Fail-Closed Fallback (`v2.1.43`):**
+  - Added reproducible Android NDK r27c script (`scripts/build-aapt2-ndk.sh`) and workflow (`.github/workflows/aapt2-ndk-build.yml`) for ABI-matched `librea_aapt2.so` (`arm64-v8a`, `armeabi-v7a`, `x86_64`) with 16 KiB PT_LOAD ELF alignment checks, optional `android.jar` framework fixture staging, and fail-closed refusal when AOSP prebuilts are absent.
+  - Updated `buildExecutionBridge.ts` and `reaToolExecutor.ts` to report exact live AAPT2 self-test probe state and `librea_aapt2.so` naming (removing legacy `libaapt2.so` wording) plus explicit authenticated remote host worker fallback guidance (`OPTIONAL_HOST_WORKER`).
+  - Added `src/engines/apkBuildBatch5Aapt2NdkAndFallback.test.ts`.
+  - Release decision remains **`NO-GO`** pending Batches 6–9, external AOSP AAPT2 prebuilts, CI Kotlin compilation, and physical Android 12–16 device acceptance tests.
+
+## Previous Release — REA v2.1.42 (`versionCode: 269`, tag `v2.1.42`)
 
 - **Version:** `2.1.42` (`versionCode: 269`, tag `v2.1.42`)
 - **Mobile-First Hardening Batch 4 — Native Build Bridge Wiring & Paginated/Chunked Smali Hydration (`v2.1.42`):**

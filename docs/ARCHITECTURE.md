@@ -1,6 +1,6 @@
 # Architecture — REA / APK Inspector Studio
 
-> **Truthfulness Notice:** This document reflects the live repository architecture (**`2.1.42`**, **`versionCode: 269`**). Browser-side static analysis, Decompiler, Explorer, Call Graph, Code Editor, Reconstructed Preview, Testing Lab, Build Studio, and Local Execution TypeScript domain/UI/tests run and pass in-container. **All 9 Kotlin Capacitor plugins, 3 native services, Shizuku Maven dependency resolution (`13.1.5`), and physical Android 12–16 device acceptance tests remain pending CI compilation and real-hardware execution.** Legacy remote emulator hosting (`server/emulator/`, Redroid/QEMU/Docker) was **retired in Batch 18**.
+> **Truthfulness Notice:** This document reflects the live repository architecture (**`2.1.47`**, **`versionCode: 274`**). Browser-side static analysis, Decompiler, Explorer, Call Graph, Code Editor, Reconstructed Preview, Testing Lab, Build Studio, and Local Execution TypeScript domain/UI/tests run and pass in-container. **All 10 Kotlin Capacitor plugins, 3 native services, Shizuku Maven dependency resolution (`13.1.5`), and physical Android 12–16 device acceptance tests remain pending CI compilation and real-hardware execution.** Legacy remote emulator hosting (`server/emulator/`, Redroid/QEMU/Docker) was **retired in Batch 18**.
 
 ## 1. Current Architecture Summary
 
@@ -38,9 +38,10 @@ REA React / Capacitor WebView (appId: com.aistudio.apkinspector.vkmqtr)
 │   └── 4 IndexedDB stores + localStorage (original APK archives immutable)
 │
 ├── Reproducible Native Android Sources (injected via scripts/inject-android-plugins.mjs)
-│   ├── native/android/plugins/ (9 Kotlin plugins)
+│   ├── native/android/plugins/ (10 Kotlin plugins)
 │   │   ├── ReaCapabilitiesPlugin.kt, ReaDocumentPickerPlugin.kt, ReaWorkspacePlugin.kt
 │   │   ├── ReaPackageInstallerPlugin.kt, ReaInstalledAppsPlugin.kt, ReaDiagnosticsPlugin.kt
+│   │   ├── ReaApkBuilderPlugin.kt, ReaGoogleAuthPlugin.kt
 │   │   └── ReaShizukuPlugin.kt, ReaScreenCapturePlugin.kt
 │   ├── native/android/services/ (ReaShizukuSupport.kt, ReaAccessibilityService.kt, ReaScreenCaptureService.kt)
 │   ├── native/android/receivers/ReaPackageInstallerReceiver.kt (non-exported)
@@ -63,13 +64,13 @@ REA React / Capacitor WebView (appId: com.aistudio.apkinspector.vkmqtr)
 | Reconstructed UI preview & Preview Lab | Browser / WebView (static XML/resource IR renderer) | Active (`STATIC_ANALYSIS`, simulated) |
 | Local Execution TS domain, safe registry, redaction & UI | Browser / WebView (fail-closed outside native Android) | Active & unit-tested |
 | APK rebuild, alignment, signing | Optional external host (`docs/HOST_REBUILD_SERVICE_SPEC.md`) | Unavailable in browser |
-| Native `PackageInstaller`, SAF, installed apps, diagnostics, zipalign builder | 9 Kotlin plugins (`native/android/plugins/`) | **CI compile & device test pending** |
+| Native `PackageInstaller`, SAF, installed apps, diagnostics, zipalign builder, Google Auth | 10 Kotlin plugins (`native/android/plugins/`) | **CI compile & device test pending** |
 | Shizuku ADB/Root (`dev.rikka.shizuku` `13.1.5`) | `ReaShizukuPlugin.kt` + `ReaShizukuSupport.kt` | **CI compile, Maven resolve & device test pending** |
 | User-enabled Accessibility UI automation | `ReaAccessibilityService.kt` + XML config | **CI compile & device test pending** |
 | `MediaProjection` local screen capture | `ReaScreenCapturePlugin.kt` + `ReaScreenCaptureService.kt` | **CI compile & device test pending** |
 | Remote Redroid/QEMU Docker emulator | Removed in Batch 18 (`docs/FREE_CLOUD_EMULATOR_SETUP.md` migration note) | **Retired** |
 
-## 3. Native Android Plugins & Services (8 Plugins + 3 Services + 1 Receiver)
+## 3. Native Android Plugins & Services (10 Plugins + 3 Services + 1 Receiver)
 
 All native files are reproducibly injected after `npx cap add android && npx cap sync android` by `scripts/inject-android-plugins.mjs` (idempotent; unit-tested via temp-dir runs):
 

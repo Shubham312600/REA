@@ -253,7 +253,7 @@ describe('Autonomous Rebuild Audit Remediation — Batch 7 (Shared Durable Rebui
     if (dl.ok) assert.equal(dl.data.artifact.artifactId, 'art_verified_001');
   });
 
-  it('enforces 5-agent separation of duties, tool policy gates, 58-tool parity, and server.ts routes', () => {
+  it('enforces 5-agent separation of duties, tool policy gates, 64-tool parity, and server.ts routes', () => {
     assert.equal(isRebuildActionAllowedForAgent('developer', 'start'), true);
     assert.equal(isRebuildActionAllowedForAgent('developer', 'download'), true);
     assert.equal(isRebuildActionAllowedForAgent('lead', 'start'), false);
@@ -304,8 +304,8 @@ describe('Autonomous Rebuild Audit Remediation — Batch 7 (Shared Durable Rebui
     });
     assert.equal(level4.verdict, 'ALLOW');
 
-    assert.equal(REA_AGENT_TOOL_DECLARATIONS.length, 58);
-    assert.equal(REA_TOOL_CATALOG.length, 58);
+    assert.equal(REA_AGENT_TOOL_DECLARATIONS.length, 64);
+    assert.equal(REA_TOOL_CATALOG.length, 64);
     assert.match(REA_AI_SYSTEM_INSTRUCTION, /start_apk_rebuild/);
     assert.match(REA_AI_SYSTEM_INSTRUCTION, /get_apk_rebuild_status/);
     assert.match(AGENT_REGISTRY.lead.systemInstruction, /start_apk_rebuild/);

@@ -179,7 +179,7 @@ describe('Batch 2 — On-Device ReaApkBuilderPlugin AI Tools', () => {
       assert.ok(entry, `missing catalog entry ${name}`);
       assert.equal(entry?.executionTarget, 'client_indexeddb');
     }
-    assert.equal(REA_AGENT_TOOL_DECLARATIONS.length, 58);
+    assert.equal(REA_AGENT_TOOL_DECLARATIONS.length, 64);
   });
 
   it('executes all 6 native_* tools cleanly via injectable NativeApkBuildBridge', async () => {

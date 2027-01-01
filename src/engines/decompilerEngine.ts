@@ -12,7 +12,7 @@ import type {
   SecurityLimits,
   StaticCallSiteMetadata,
 } from '../core/models';
-import { sha256Hex, sha256HexString } from '../core/security';
+import { sha256HexString } from '../core/security';
 import { localStore } from '../core/storage';
 import {
   classifyApkEntry,

@@ -167,7 +167,7 @@ export const TeamLeadReportChat: React.FC<TeamLeadReportChatProps> = ({
   const [copied, setCopied] = useState(false);
 
   const [messages, setMessages] = useState<LeadChatMessage[]>([]);
-  const [priorSteps, setPriorSteps] = useState<unknown[]>([]);
+  const [_priorSteps, setPriorSteps] = useState<unknown[]>([]);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [activeStatusText, setActiveStatusText] = useState('');

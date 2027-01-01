@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -59,9 +59,12 @@ export function SharedRebuildJobsBar({
   const [error, setError] = useState<string | null>(null);
   const [busyBuildId, setBusyBuildId] = useState<string | null>(null);
 
-  const clientOpts = {
-    getAuthToken: getFirebaseIdTokenOrNull,
-  };
+  const clientOpts = useMemo(
+    () => ({
+      getAuthToken: getFirebaseIdTokenOrNull,
+    }),
+    [],
+  );
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -81,7 +84,7 @@ export function SharedRebuildJobsBar({
     } finally {
       setLoading(false);
     }
-  }, [projectId, compact]);
+  }, [projectId, compact, clientOpts]);
 
   useEffect(() => {
     void refresh();

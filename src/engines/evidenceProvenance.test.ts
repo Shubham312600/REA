@@ -117,14 +117,16 @@ describe('Phase 4 (P0-05): Runtime Evidence Truth & Provenance', () => {
     assert.ok(res.events.every((e) => typeof e.sourceLineNumber === 'number'));
   });
 
-  it('enforces honest labels and no fake target package stamping in RuntimeMonitorScreen', () => {
+  it('enforces real-only state with zero demo toggles or synthetic probes in RuntimeMonitorScreen', () => {
     const src = readFileSync('src/screens/RuntimeMonitorScreen.tsx', 'utf8');
     assert.ok(src.includes('NO_LIVE_PROVIDER_MESSAGE'));
     assert.equal(NO_LIVE_PROVIDER_MESSAGE, 'No live runtime provider connected');
     assert.equal(/selfTest:\s*['"](OBSERVED|SAMPLED)['"]/.test(src), false);
     assert.equal(src.includes("packageName: project?.packageNameHint ?? 'self-test.local'"), false);
-    assert.match(src, /evidenceOrigin:\s*'REA_SELF_TEST'/);
-    assert.match(src, /packageName:\s*'rea\.self-test\.local'/);
-    assert.match(src, /useState\(false\).*demoMode|const \[demoModeEnabled, setDemoModeEnabled\] = useState\(false\)/);
+    assert.equal(src.includes('demoModeEnabled'), false);
+    assert.equal(src.includes('sandbox-self-test-demo'), false);
+    assert.equal(src.includes('Enable Sandbox Demo Mode'), false);
+    assert.equal(src.includes('triggerBurstOverload'), false);
+    assert.match(src, /evidenceOrigin:\s*'IMPORTED_LOG'/);
   });
 });

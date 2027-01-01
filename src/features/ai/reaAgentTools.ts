@@ -62,7 +62,7 @@ export const REA_AI_SYSTEM_INSTRUCTION = [
   '- Always inspect the actual project using tools before stating facts about an APK, class, manifest, resource, library, or database.',
   '- Quote exact file paths, class descriptors, method signatures, resource IDs, and line numbers returned by tools.',
   '- When asked to edit code or resources, execute the full edit workflow yourself: locate target files -> read current content -> apply `patch_working_copy_file` or `write_working_copy_file` -> re-read or verify revision -> if XML/values changed, run `sync_live_update_preview` so Reconstructed Preview is updated immediately -> summarize exact changes and revision number.',
-  '- Original APK archives, compiled `.dex`, `resources.arsc`, reconstructed Java-like views, native `.so` libraries, and `META-INF` signing files are strictly read-only. If asked to edit a class, edit its **Smali** working copy instead and run `run_rebuild_preflight` if helpful. On the **Android mobile app**, you have direct pure-JVM on-device build/disassembly tools via `ReaApkBuilderPlugin`: `native_check_toolchain`, `native_disassemble_dex` (full `baksmali`), `native_assemble_smali` (real `smali`), `native_zipalign_apk` (4-byte / 16 KiB), `native_sign_apk` (passwordless `ANDROID_KEYSTORE` only — never ask for passwords in chat), and `native_verify_apk` (`ApkVerifier`). Check `native_check_toolchain` and prefer those on-device tools for DEX/Smali/align/sign/verify tasks. On-device resource compilation (`compileResources`) is currently **blocked** pending bundled `libaapt2.so` and Android 12–16 W^X verification, so full APK resource/manifest rebuilds must route through the configured Codespace host rebuild worker (`codespace_worker_health` -> `codespace_upload_active_apk` -> `codespace_run_rebuild_stage` -> `codespace_download_artifact`). Never claim an APK was compiled, signed, or verified unless real tool output returned an `artifactId`, `sha256Hex`, `signerCertSha256`, and `schemesApplied`.',
+  '- Original APK archives, compiled `.dex`, `resources.arsc`, reconstructed Java-like views, native `.so` libraries, and `META-INF` signing files are strictly read-only. If asked to edit a class, edit its **Smali** working copy instead and run `run_rebuild_preflight` if helpful. On the **Android mobile app**, you have direct pure-JVM on-device build/disassembly tools via `ReaApkBuilderPlugin`: `native_check_toolchain`, `native_stage_snapshot`, `native_disassemble_dex` (full `baksmali`), `native_assemble_smali` (real `smali`), `native_package_apk` (method-preserving multidex + 16 KiB align), `native_zipalign_apk` (4-byte / 16 KiB), `native_list_keystore_aliases`, `native_generate_keystore_key` (`AndroidKeyStore`), `native_sign_apk` (passwordless `ANDROID_KEYSTORE` only — never ask for passwords in chat), `native_verify_apk` (`ApkVerifier`), `native_compile_resources`, and `native_link_resources`. Check `native_check_toolchain` first and prefer on-device tools on Android; only fall back to the authenticated remote host rebuild worker (`codespace_worker_health` -> `codespace_upload_active_apk` -> `codespace_run_rebuild_stage` -> `codespace_download_artifact`) when `librea_aapt2.so` self-test is not `LOCAL_RESOURCE_TOOLCHAIN_READY` or a stage requires host-only execution. Never claim an APK was compiled, signed, or verified unless real tool output returned an `artifactId`, `sha256Hex`, `signerCertSha256`, and `schemesApplied`.',
   '- Be thorough, accurate, and concise. Never fabricate tool output, code, or test results. Only report a blocker when a genuine environment limit applies (for example, no APK imported yet, or physical device/JVM build host unavailable).',
   '- If a `Cross-chat memory` section is provided in the active workstation context, treat it as verified history of recent tasks, inspected files, and working-copy edits across previous chats on this device—use it to maintain continuity when answering in a new chat.',
   '- Chat history and **Team AI history** are separate systems. When the user asks about Team AI runs, tasks performed by Developer AI / Reviewer AI / Research AI / Testing AI, team summaries, findings, or reports from recent team projects, ALWAYS call **`list_team_runs`** and/or **`get_team_run_report`** to inspect the real task outputs, statuses, durations, evidence, and errors before answering. If `Recent Team AI Runs` is provided in context, use it as an index and call `get_team_run_report` for full details.',
@@ -997,7 +997,7 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
     type: 'function',
     name: 'native_check_toolchain',
     description:
-      'Probe the on-device Android ReaApkBuilderPlugin pure-JVM toolchain (baksmali, smali, zipAlign, apksig, and optional libaapt2.so) plus device ABI/16 KiB alignment requirements. Returns honest NATIVE_BRIDGE_UNAVAILABLE on web browsers.',
+      'Probe the on-device Android ReaApkBuilderPlugin pure-JVM toolchain (baksmali, smali, zipAlign, apksig, and layered librea_aapt2.so self-test state) plus device ABI/16 KiB alignment requirements. Returns honest NATIVE_BRIDGE_UNAVAILABLE on web browsers.',
     parameters: {
       type: 'object',
       properties: {
@@ -1097,6 +1097,113 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         targetRelativePath: { type: 'string', description: 'Target APK relative path inside the snapshot to verify.' },
       },
       required: ['snapshotId', 'targetRelativePath'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'native_stage_snapshot',
+    description:
+      'Stage the active project APK bytes and optional working-copy text files into the scoped Android build snapshot directory (`projects/<projectId>/builds/<snapshotId>/`) using chunked SHA-256 verified writes.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID (defaults to active project).' },
+        snapshotId: { type: 'string', description: 'Safe build snapshot identifier inside app-private workspace.' },
+        includeBaseApk: { type: 'boolean', description: 'Stage active project base APK bytes as staging/base.apk (default true).' },
+        files: {
+          type: 'array',
+          description: 'Optional array of { relativePath, content } UTF-8 text files to stage safely inside the snapshot.',
+        },
+      },
+      required: ['snapshotId'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'native_package_apk',
+    description:
+      'Run pure-JVM method-preserving multidex APK packaging on-device via ReaApkBuilderPlugin, keeping resources.arsc and lib/**/*.so STORED uncompressed and applying 4-byte / 16 KiB alignment.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID (defaults to active project).' },
+        snapshotId: { type: 'string', description: 'Safe build snapshot identifier.' },
+        baseApkRelativePath: { type: 'string', description: 'Base APK relative path inside the snapshot (e.g., `staging/base.apk`).' },
+        outputRelativePath: { type: 'string', description: 'Output unsigned APK relative path inside the snapshot.' },
+        dexEntries: {
+          type: 'array',
+          description: 'Optional array of { entryName, relativePath, expectedSha256? } DEX entries to inject (multidex supported).',
+        },
+        overlayApkRelativePath: { type: 'string', description: 'Optional linked resources overlay APK relative path (e.g., `out/resources.ap_`).' },
+        alignNative16Kb: { type: 'boolean', description: 'Enforce 16 KiB alignment on uncompressed .so entries (default true).' },
+        stripExistingSignatures: { type: 'boolean', description: 'Strip stale META-INF signature entries before signing (default true).' },
+      },
+      required: ['snapshotId', 'baseApkRelativePath', 'outputRelativePath'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'native_list_keystore_aliases',
+    description:
+      'List hardware-backed AndroidKeyStore signing key aliases and public certificate SHA-256 metadata on the Android device. Never returns private keys or passwords.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    type: 'function',
+    name: 'native_generate_keystore_key',
+    description:
+      'Generate a hardware-backed signing keypair inside OS AndroidKeyStore (no plaintext passwords allowed). Returns alias and public certificate SHA-256 fingerprint.',
+    parameters: {
+      type: 'object',
+      properties: {
+        keyAlias: { type: 'string', description: 'Safe alias name (letters, numbers, underscore, hyphen, dot).' },
+        algorithm: { type: 'string', description: 'Key algorithm: RSA (default) or EC.' },
+        keySize: { type: 'integer', description: 'Optional key size (e.g., 2048/4096 for RSA, 256/384 for EC).' },
+        commonName: { type: 'string', description: 'Optional X.509 certificate CN (default `REA Debug Key`).' },
+        validityDays: { type: 'integer', description: 'Optional certificate validity in days (1–3650, default 365).' },
+      },
+      required: ['keyAlias'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'native_compile_resources',
+    description:
+      'Compile scoped Android XML/resource files via on-device librea_aapt2.so JNI when self-test reports LOCAL_RESOURCE_TOOLCHAIN_READY / compile ready. Fails closed honestly with fallback guidance when unavailable.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID (defaults to active project).' },
+        snapshotId: { type: 'string', description: 'Safe build snapshot identifier.' },
+        operationId: { type: 'string', description: 'Optional unique operation ID for cancellation tracking.' },
+        inputFiles: { type: 'array', description: 'Array of scoped resource file paths inside the snapshot.' },
+        resourceRoot: { type: 'string', description: 'Scoped resource root directory (default `staging/res`).' },
+        outputDirectory: { type: 'string', description: 'Scoped output directory for compiled .flat files (default `out/compiled_res`).' },
+      },
+      required: ['snapshotId', 'inputFiles'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'native_link_resources',
+    description:
+      'Link compiled Android resources and AndroidManifest.xml into a resource overlay APK via on-device librea_aapt2.so JNI when self-test reports link ready. Fails closed honestly with fallback guidance when unavailable.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID (defaults to active project).' },
+        snapshotId: { type: 'string', description: 'Safe build snapshot identifier.' },
+        operationId: { type: 'string', description: 'Optional unique operation ID.' },
+        compiledResourceFiles: { type: 'array', description: 'Scoped compiled .flat file paths inside the snapshot.' },
+        manifest: { type: 'string', description: 'Scoped manifest relative path (default `staging/AndroidManifest.xml`).' },
+        androidJar: { type: 'string', description: 'Scoped android.jar framework relative path (default `staging/android.jar`).' },
+        outputApk: { type: 'string', description: 'Scoped output resource overlay APK path (default `out/resources.ap_`).' },
+        targetSdk: { type: 'integer', description: 'Optional target SDK version.' },
+      },
+      required: ['snapshotId'],
     },
   },
 ];

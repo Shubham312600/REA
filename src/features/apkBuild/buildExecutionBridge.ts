@@ -55,7 +55,6 @@ import {
   planBuildCrashRecovery,
   type BuildRecoveryPlan,
   type BuildScheduleDecision,
-  type BuildStageCheckpoint,
 } from './buildRecoveryScheduler';
 import type { ImmutableBuildSnapshot } from './buildSnapshotManager';
 import {
@@ -366,15 +365,21 @@ export function createBuildExecutionBridge(options: {
 
       let recommendedTarget: ExecutionTarget = 'IN_PROCESS_JS';
       let summary = 'No full APK compiler backend is ready; only inspection and fail-closed validation are available.';
+      const aapt2Status = nativeToolchain?.aapt2;
+      const aapt2ProbeText = aapt2Status
+        ? `[${aapt2Status.state}] ${aapt2Status.message}`
+        : 'librea_aapt2.so self-test not reported';
       if (fullLocalBuildReady) {
         recommendedTarget = 'NATIVE_ANDROID_NDK';
-        summary = 'On-device native APK toolchain reports full local build readiness.';
+        summary = `On-device native APK toolchain reports full local build readiness (${aapt2ProbeText}).`;
       } else if (hostWorkerReady) {
         recommendedTarget = 'OPTIONAL_HOST_WORKER';
-        summary = `Isolated host rebuild worker is reachable (version ${hostHealth?.toolchainVersion ?? 'unknown'}).`;
+        summary = dexAndSignReady
+          ? `On-device DEX/smali/align/sign libraries are ready; resource compilation/linking uses authenticated remote host worker (version ${hostHealth?.toolchainVersion ?? 'unknown'}) because on-device AAPT2 is unavailable (${aapt2ProbeText}).`
+          : `Isolated host rebuild worker is reachable (version ${hostHealth?.toolchainVersion ?? 'unknown'}).`;
       } else if (dexAndSignReady) {
         recommendedTarget = 'NATIVE_ANDROID_JVM';
-        summary = 'On-device DEX/smali/align/sign libraries are ready; resource linking requires libaapt2.so or an isolated host worker.';
+        summary = `On-device DEX/smali/align/sign libraries are ready; resource linking is unavailable locally (${aapt2ProbeText}) — attach an authenticated remote host worker or package ABI-matched librea_aapt2.so.`;
       }
 
       return {
@@ -1188,12 +1193,16 @@ export function createBuildExecutionBridge(options: {
                 outputVerified: true,
               };
             } else if (!caps.nativeToolchain?.aapt2Ready) {
+              const liveAapt2 = caps.nativeToolchain?.aapt2;
+              const liveCode = liveAapt2?.failureCode ?? 'AAPT2_NOT_PACKAGED';
+              const fallbackNote = caps.hostWorkerReady
+                ? ' Authenticated remote host worker is reachable as fallback (OPTIONAL_HOST_WORKER).'
+                : ' Configure an authenticated remote host worker or stage ABI-matched librea_aapt2.so.';
               outcome = {
                 ok: false,
-                errorCode: 'AAPT2_NOT_PACKAGED',
+                errorCode: liveCode,
                 errorMessage:
-                  caps.nativeToolchain?.aapt2?.message ??
-                  'On-device AAPT2 is not ready for resource/manifest edits; enable the isolated host worker or stage ABI-matched librea_aapt2.so.',
+                  `${liveAapt2 ? `[${liveAapt2.state}] ${liveAapt2.message}` : 'On-device AAPT2 is not ready for resource/manifest edits.'}${fallbackNote}`,
               };
             } else if (
               typeof nativeBridge.linkResources !== 'function'

@@ -190,7 +190,7 @@ describe('Local Execution Batch 13: Kotlin ReaScreenCapturePlugin & MediaProject
       );
 
       const first = mod.injectAndroidPlugins(tempRoot);
-      assert.equal(first.copiedFiles.length, 9);
+      assert.equal(first.copiedFiles.length, 10);
       assert.equal(first.screenCaptureEnabled, true);
       assert.ok(first.registeredClasses.includes('ReaScreenCapturePlugin'));
       assert.ok(first.copiedServices.includes('ReaScreenCaptureService.kt'));

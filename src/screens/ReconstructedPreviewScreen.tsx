@@ -817,7 +817,7 @@ export function ReconstructedPreviewScreen({
           type="text"
           value={val}
           disabled={ctx.isDisabled}
-          placeholder={ctx.node.resolvedProps.hint ?? 'Simulated input'}
+          placeholder={ctx.node.resolvedProps.hint ?? ''}
           aria-label={ctx.node.displayLabel}
           onClick={(e) => {
             e.stopPropagation();
@@ -869,7 +869,7 @@ export function ReconstructedPreviewScreen({
     },
     slider: (ctx) => {
       const max = ctx.node.resolvedProps.maxProgress ?? 100;
-      const val = simState.seekByNode[ctx.node.id] ?? ctx.node.resolvedProps.progress ?? 40;
+      const val = simState.seekByNode[ctx.node.id] ?? ctx.node.resolvedProps.progress ?? 0;
       return (
         <div
           key={ctx.node.id}
@@ -902,9 +902,21 @@ export function ReconstructedPreviewScreen({
       );
     },
     spinner: (ctx) => {
-      const options = ctx.node.resolvedProps.entries && ctx.node.resolvedProps.entries.length > 0
-        ? ctx.node.resolvedProps.entries
-        : ['Option 1 (static placeholder)', 'Option 2 (static placeholder)'];
+      const options = ctx.node.resolvedProps.entries ?? [];
+      if (options.length === 0) {
+        return (
+          <div
+            key={ctx.node.id}
+            onClick={(e) => {
+              e.stopPropagation();
+              setSelectedNodeId(ctx.node.id);
+            }}
+            className={`w-full px-2 py-1.5 rounded border border-dashed border-outline-variant bg-surface-low text-[11px] text-ink-secondary ${ctx.ringStyle}`}
+          >
+            Spinner entries not declared statically in layout XML.
+          </div>
+        );
+      }
       const selectedIdx = simState.selectedIndexByNode[ctx.node.id] ?? 0;
       return (
         <select
@@ -937,7 +949,7 @@ export function ReconstructedPreviewScreen({
     },
     progress: (ctx) => {
       const max = Math.max(1, ctx.node.resolvedProps.maxProgress ?? 100);
-      const val = Math.min(max, Math.max(0, ctx.node.resolvedProps.progress ?? 50));
+      const val = Math.min(max, Math.max(0, ctx.node.resolvedProps.progress ?? 0));
       return (
         <div
           key={ctx.node.id}
@@ -955,7 +967,21 @@ export function ReconstructedPreviewScreen({
     },
     tabs: (ctx) => {
       const activeIdx = simState.activeTabByNode[ctx.node.id] ?? 0;
-      const tabs = ctx.node.resolvedProps.entries?.length ? ctx.node.resolvedProps.entries : ['Tab 1', 'Tab 2', 'Tab 3'];
+      const tabs = ctx.node.resolvedProps.entries ?? [];
+      if (tabs.length === 0) {
+        return (
+          <div
+            key={ctx.node.id}
+            onClick={(e) => {
+              e.stopPropagation();
+              setSelectedNodeId(ctx.node.id);
+            }}
+            className={`w-full px-2.5 py-1.5 rounded border border-dashed border-outline-variant bg-surface-low text-[11px] text-ink-secondary ${ctx.ringStyle}`}
+          >
+            Tab labels are populated dynamically at runtime and are not declared in static layout XML.
+          </div>
+        );
+      }
       return (
         <div
           key={ctx.node.id}

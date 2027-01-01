@@ -114,11 +114,11 @@ describe('Dual Preview Batch 6 — Evidence Boundaries, Error Catalog & Audit Fi
     assert.ok(!diag.redactedTechnicalDetail?.includes('/data/app/base.apk'));
   });
 
-  it('keeps RuntimeMonitorScreen evidence boundary honest and self-test starting at 0 observed events', () => {
+  it('keeps RuntimeMonitorScreen evidence boundary honest and real-only (no synthetic demo probes)', () => {
     const src = fs.readFileSync(path.resolve('src/screens/RuntimeMonitorScreen.tsx'), 'utf8');
-    assert.match(src, /totalObservedEvents:\s*0/);
-    assert.match(src, /evidenceOrigin:\s*'REA_SELF_TEST'/);
-    assert.match(src, /Evidence boundary:\s*Reconstructed Preview[\s\S]*?SIMULATED[\s\S]*?stay inside Preview Lab/);
+    assert.equal(src.includes('demoModeEnabled'), false);
+    assert.equal(src.includes('REA_SELF_TEST'), false);
+    assert.match(src, /Evidence boundary:\s*only imported log files or verified companion sessions appear here/);
   });
 
   it('wires createActualExecutionDiagnostic and non-truncating chip label in ActualPreviewScreen', () => {

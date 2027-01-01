@@ -293,30 +293,6 @@ export function CodeEditorScreen({
             }
           }
 
-          // Provide an explicit working-copy JSON config note if archive contains no plain text assets
-          if (!built.some((a) => a.group === 'TEXT')) {
-            await pushArtifact(
-              'txt:assets/inspector_notes.json',
-              'assets/inspector_notes.json',
-              'assets/inspector_notes.json',
-              'TEXT',
-              'TEXT_RESOURCE',
-              JSON.stringify(
-                {
-                  project: project?.fileMetadata.displayName ?? projectId,
-                  packageName: extraction.manifestOverview?.packageName ?? project?.packageNameHint ?? 'unknown',
-                  note: 'Working-copy text configuration asset.',
-                  flags: {
-                    strictValidation: true,
-                    rebuildDeferredToPart14: true,
-                  },
-                },
-                null,
-                2,
-              ),
-            );
-          }
-
           // Read-only binary / native / signing entries
           const roEntries = extraction.artifacts
             .filter(
@@ -360,42 +336,6 @@ export function CodeEditorScreen({
               cls.javaLikeCode,
             );
           }
-        }
-
-        // Ensure readable fallback XML & read-only Java-like sample when project has no decompiled data yet
-        if (built.length === 0) {
-          await pushArtifact(
-            'xml:AndroidManifest.xml',
-            'AndroidManifest.xml',
-            'AndroidManifest.xml',
-            'XML',
-            'DECODED_XML',
-            `<?xml version="1.0" encoding="utf-8"?>\n<manifest package="${extraction?.manifestOverview?.packageName ?? project?.packageNameHint ?? 'com.example.app'}">\n  <application android:label="@string/app_name" />\n</manifest>`,
-          );
-          await pushArtifact(
-            'txt:assets/inspector_notes.json',
-            'assets/inspector_notes.json',
-            'assets/inspector_notes.json',
-            'TEXT',
-            'TEXT_RESOURCE',
-            JSON.stringify(
-              {
-                project: project?.fileMetadata.displayName ?? projectId,
-                packageName: extraction?.manifestOverview?.packageName ?? project?.packageNameHint ?? 'unknown',
-                note: 'Working-copy text resource.',
-              },
-              null,
-              2,
-            ),
-          );
-          await pushArtifact(
-            'ro:classes.dex',
-            'classes.dex',
-            'classes.dex',
-            'READ_ONLY',
-            'COMPILED_DEX',
-            '// READ-ONLY ARTIFACT: classes.dex\n// Compiled DEX bytecode cannot be edited directly as text.\n// Run Decompilation from Project Detail to inspect or edit reconstructed Smali.',
-          );
         }
 
         if (cancelled) return;
@@ -443,7 +383,13 @@ export function CodeEditorScreen({
     return () => {
       cancelled = true;
     };
-  }, [projectId, initialArtifactId, project?.fileMetadata.displayName, project?.packageNameHint]);
+  }, [
+    projectId,
+    initialArtifactId,
+    project?.containerType,
+    project?.fileMetadata.displayName,
+    project?.packageNameHint,
+  ]);
 
   const activeArtifact = useMemo(
     () => artifacts.find((a) => a.artifactId === selectedId),

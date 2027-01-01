@@ -371,7 +371,7 @@ export function MultiAgentControlRoom({
     return () => {
       cancelled = true;
     };
-  }, [authUser, backendConfigVersion, healthRetryNonce]);
+  }, [authUser, backendConfigVersion, healthRetryNonce, requestedRunId?.id]);
 
   // Poll the active run and drain nonce-verified local IndexedDB tool requests
   useEffect(() => {

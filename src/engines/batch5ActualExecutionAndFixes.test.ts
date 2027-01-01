@@ -301,10 +301,10 @@ describe('Dual Preview Batch 5: Actual Android Execution Fixes (C/D/E) & Safe La
     if (!res.ok) assert.equal(res.error.code, 'BRIDGE_UNAVAILABLE');
   });
 
-  it('verifies ReaPackageInstallerPlugin.kt safety invariants and plugin count stays strictly 9', () => {
+  it('verifies ReaPackageInstallerPlugin.kt safety invariants and plugin count stays strictly 10', () => {
     const pluginsDir = join(process.cwd(), 'native', 'android', 'plugins');
     const ktFiles = readdirSync(pluginsDir).filter((f) => f.endsWith('.kt'));
-    assert.equal(ktFiles.length, 9);
+    assert.equal(ktFiles.length, 10);
 
     const src = readFileSync(join(pluginsDir, 'ReaPackageInstallerPlugin.kt'), 'utf8');
     assert.match(src, /@PluginMethod\s+fun launchInstalledPackage\(/);

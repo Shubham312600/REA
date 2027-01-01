@@ -192,7 +192,6 @@ export interface ReviewerGateAssessment {
 export function evaluateIndependentReviewerGate(
   input: ReviewerGateInput,
 ): ReviewerGateAssessment {
-  const reasons: string[] = [];
   const conditions: string[] = [];
 
   if (input.reviewerAgent !== 'reviewer') {

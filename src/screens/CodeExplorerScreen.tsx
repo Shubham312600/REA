@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bookmark,
@@ -92,6 +92,11 @@ export function CodeExplorerScreen({
   const [indexRev, setIndexRev] = useState(0);
   const [indexReport, setIndexReport] = useState<SearchIndexConsistencyReport | null>(null);
 
+  const lastDocumentIdRef = useRef(prefs.lastDocumentId);
+  useEffect(() => {
+    lastDocumentIdRef.current = prefs.lastDocumentId;
+  }, [prefs.lastDocumentId]);
+
   useEffect(() => {
     setLoading(true);
     localStore
@@ -101,7 +106,7 @@ export function CodeExplorerScreen({
         if (dec) {
           const initial =
             initialDocumentId ||
-            prefs.lastDocumentId ||
+            lastDocumentIdRef.current ||
             (dec.classes[0] ? `class:${dec.classes[0].classId}` : dec.xmlDocuments[0] ? `xml:${dec.xmlDocuments[0].path}` : null);
           setActiveDocId(initial);
         }

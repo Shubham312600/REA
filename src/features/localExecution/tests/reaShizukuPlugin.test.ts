@@ -123,7 +123,7 @@ describe('Local Execution Batch 8: Kotlin ReaShizukuPlugin (Lifecycle & UID Iden
       );
 
       const first = mod.injectAndroidPlugins(tempRoot);
-      assert.equal(first.copiedFiles.length, 9);
+      assert.equal(first.copiedFiles.length, 10);
       assert.equal(first.registeredClasses.includes('ReaShizukuPlugin'), true);
       assert.equal(first.shizukuEnabled, true);
 

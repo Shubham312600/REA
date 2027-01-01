@@ -17,7 +17,7 @@ import { inspectCapabilities } from '../../core/capabilities';
 import { editorStorage } from '../../core/editorStorage';
 import { liveUpdateStorage } from '../../core/liveUpdateStorage';
 import { localStore } from '../../core/storage';
-import { createSecurityLimitsFromPreset, validateSafeArchivePath } from '../../core/security';
+import { createSecurityLimitsFromPreset } from '../../core/security';
 import { analyzeManifestAndPermissions, parseSqliteStatic, runReadOnlySqliteInspectQuery } from '../../engines/advancedInspectionEngine';
 import { compareApkPackages } from '../../engines/apkCompareEngine';
 import {
@@ -118,6 +118,8 @@ export interface ReaToolExecutionContext {
   upsertProject?: (project: InspectorProject) => void;
   recordJob?: (job: AnalysisJobRecord) => void;
   nativeBuildBridge?: NativeApkBuildBridge;
+  /** Optional override for reading source APK archive bytes (defaults to localStore.getProjectArchive). */
+  loadProjectApkBytes?: (project: InspectorProject) => Promise<Uint8Array | null | undefined>;
   recordActivity: (title: string, detail: string) => void;
   appendLog: (level: LogLevel, tag: string, message: string, diagnosticId?: string) => LogEntry | null;
   showSnackbar: (message: string) => void;
@@ -2904,9 +2906,11 @@ export async function executeReaTool(
             toolchain: statusRes.data,
             deviceProbe: probeRes && probeRes.ok ? probeRes.data : null,
             deviceProbeError: probeRes && !probeRes.ok ? { code: probeRes.code, message: probeRes.message } : null,
-            note: statusRes.data.aapt2Ready
-              ? 'Native libaapt2.so detected, but compileResources remains gated pending Android 12–16 W^X verification.'
-              : 'On-device DEX/Smali/align/sign ready; resource/manifest compilation routes to the Codespace worker.',
+            note: statusRes.data.aapt2
+              ? `[${statusRes.data.aapt2.state}] ${statusRes.data.aapt2.message}`
+              : statusRes.data.aapt2Ready
+                ? 'On-device librea_aapt2.so self-test passed for local compile/link.'
+                : 'On-device librea_aapt2.so is unavailable; resource/manifest compilation routes to the authenticated remote host worker.',
           },
         };
       }
@@ -3111,6 +3115,396 @@ export async function executeReaTool(
           summary: res.data.verified
             ? `Verified "${targetRelativePath}" on-device (schemes: ${res.data.schemesApplied.join(', ') || 'none'}, cert: ${res.data.signerCertSha256?.slice(0, 12) ?? 'unknown'}…).`
             : `Signature verification FAILED for "${targetRelativePath}" (${res.data.errorCount} error(s)).`,
+          data: res.data,
+        };
+      }
+
+      case 'native_stage_snapshot': {
+        const isSafeRel = (p: string): boolean => {
+          const clean = p.trim().replaceAll('\\', '/');
+          return (
+            clean.length > 0 &&
+            !clean.startsWith('/') &&
+            !clean.includes('\0') &&
+            !clean.split('/').some((seg) => seg === '..' || seg === '.')
+          );
+        };
+        const project = resolveProject(ctx, args.projectId);
+        const projectId = asString(args.projectId).trim() || project?.id || '';
+        const snapshotId = asString(args.snapshotId).trim();
+        if (!projectId || !snapshotId || !/^[A-Za-z0-9._-]+$/.test(snapshotId)) {
+          return {
+            ok: false,
+            summary: 'Missing or invalid projectId / snapshotId.',
+            data: { code: 'INVALID_SNAPSHOT_ID', error: 'Provide a valid snapshotId (alphanumeric, dot, underscore, hyphen).' },
+          };
+        }
+        const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+        if (!bridge.isAvailable) {
+          return {
+            ok: false,
+            summary: 'On-device Android workspace unavailable (NATIVE_BRIDGE_UNAVAILABLE).',
+            data: { code: 'NATIVE_BRIDGE_UNAVAILABLE', error: 'Native Android workspace is unavailable in this browser runtime.' },
+          };
+        }
+        const staged: Array<{ relativePath: string; sha256Hex: string; totalBytes: number }> = [];
+        if (args.includeBaseApk !== false && project) {
+          const apkBytes = ctx.loadProjectApkBytes
+            ? await ctx.loadProjectApkBytes(project)
+            : await localStore.getProjectArchive(project.id);
+          if (apkBytes && apkBytes.byteLength > 0) {
+            ctx.onToolProgress?.('Staging active APK bytes to native snapshot…');
+            const baseRes = await bridge.writeSnapshotFileChunked({
+              projectId,
+              snapshotId,
+              relativePath: 'staging/base.apk',
+              bytes: apkBytes,
+            });
+            if (!baseRes.ok) {
+              return {
+                ok: false,
+                summary: `Failed staging base APK (${baseRes.code}).`,
+                data: { code: baseRes.code, error: redactPotentialSecrets(baseRes.message) },
+              };
+            }
+            staged.push({
+              relativePath: baseRes.data.relativePath,
+              sha256Hex: baseRes.data.sha256Hex,
+              totalBytes: baseRes.data.totalBytes,
+            });
+          }
+        }
+        const rawFiles = Array.isArray(args.files) ? args.files : [];
+        const encoder = new TextEncoder();
+        for (const entry of rawFiles.slice(0, 64)) {
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as Record<string, unknown>;
+          const relPath = asString(rec.relativePath).trim().replaceAll('\\', '/');
+          const content = typeof rec.content === 'string' ? rec.content : null;
+          if (!isSafeRel(relPath) || content === null) {
+            return {
+              ok: false,
+              summary: 'Unsafe or invalid file entry in native_stage_snapshot.',
+              data: { code: 'UNSAFE_PATH', error: `Invalid relativePath "${relPath}".` },
+            };
+          }
+          const fRes = await bridge.writeSnapshotFileChunked({
+            projectId,
+            snapshotId,
+            relativePath: relPath,
+            bytes: encoder.encode(content),
+          });
+          if (!fRes.ok) {
+            return {
+              ok: false,
+              summary: `Failed staging "${relPath}" (${fRes.code}).`,
+              data: { code: fRes.code, error: redactPotentialSecrets(fRes.message) },
+            };
+          }
+          staged.push({
+            relativePath: fRes.data.relativePath,
+            sha256Hex: fRes.data.sha256Hex,
+            totalBytes: fRes.data.totalBytes,
+          });
+        }
+        if (staged.length === 0) {
+          return {
+            ok: false,
+            summary: 'No base APK or files were provided to stage.',
+            data: { code: 'EMPTY_STAGE', error: 'Select a project with APK bytes or pass files[] entries.' },
+          };
+        }
+        ctx.recordActivity('AI Staged Native Build Snapshot', `${snapshotId} (${staged.length} file(s))`);
+        return {
+          ok: true,
+          summary: `Staged ${staged.length} file(s) into native snapshot "${snapshotId}".`,
+          data: { projectId, snapshotId, stagedFiles: staged },
+        };
+      }
+
+      case 'native_package_apk': {
+        const isSafeRel = (p: string): boolean => {
+          const clean = p.trim().replaceAll('\\', '/');
+          return (
+            clean.length > 0 &&
+            !clean.startsWith('/') &&
+            !clean.includes('\0') &&
+            !clean.split('/').some((seg) => seg === '..' || seg === '.')
+          );
+        };
+        const project = resolveProject(ctx, args.projectId);
+        const projectId = asString(args.projectId).trim() || project?.id || '';
+        const snapshotId = asString(args.snapshotId).trim();
+        const baseApkRelativePath = asString(args.baseApkRelativePath).trim();
+        const outputRelativePath = asString(args.outputRelativePath).trim();
+        const overlayApkRelativePath = asString(args.overlayApkRelativePath).trim() || undefined;
+        if (!projectId || !snapshotId || !isSafeRel(baseApkRelativePath) || !isSafeRel(outputRelativePath)) {
+          return {
+            ok: false,
+            summary: 'Invalid or missing snapshot/APK relative path.',
+            data: { code: 'UNSAFE_PATH', error: 'Provide safe relative paths for baseApkRelativePath and outputRelativePath.' },
+          };
+        }
+        if (overlayApkRelativePath && !isSafeRel(overlayApkRelativePath)) {
+          return {
+            ok: false,
+            summary: 'Unsafe overlayApkRelativePath.',
+            data: { code: 'UNSAFE_PATH', error: 'overlayApkRelativePath must be a safe relative path.' },
+          };
+        }
+        const dexEntries = Array.isArray(args.dexEntries)
+          ? args.dexEntries
+              .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+              .map((e) => ({
+                entryName: asString(e.entryName).trim(),
+                relativePath: asString(e.relativePath).trim(),
+                ...(typeof e.expectedSha256 === 'string' && e.expectedSha256.trim()
+                  ? { expectedSha256: e.expectedSha256.trim() }
+                  : {}),
+              }))
+              .filter((e) => e.entryName && isSafeRel(e.relativePath))
+          : [];
+        const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+        if (typeof bridge.packageApk !== 'function') {
+          return {
+            ok: false,
+            summary: 'Native bridge does not implement packageApk.',
+            data: { code: 'NATIVE_BRIDGE_UNAVAILABLE', error: 'packageApk is unavailable in this runtime.' },
+          };
+        }
+        ctx.onToolProgress?.(`Packaging APK on-device → ${outputRelativePath}…`);
+        const res = await bridge.packageApk({
+          projectId,
+          snapshotId,
+          baseApkRelativePath,
+          outputRelativePath,
+          dexEntries,
+          overlayApkRelativePath,
+          alignNative16Kb: args.alignNative16Kb !== false,
+          stripStaleSignatures: args.stripStaleSignatures !== false && args.stripExistingSignatures !== false,
+        });
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `On-device APK packaging failed (${res.code}).`,
+            data: { code: res.code, error: redactPotentialSecrets(res.message) },
+          };
+        }
+        ctx.recordActivity('AI Packaged APK On-Device', `${res.data.outputRelativePath} (${res.data.byteSize} bytes)`);
+        return {
+          ok: true,
+          summary: `Packaged "${res.data.outputRelativePath}" on-device (${res.data.byteSize} bytes, SHA-256 ${res.data.sha256Hex.slice(0, 12)}…).`,
+          data: res.data,
+        };
+      }
+
+      case 'native_list_keystore_aliases': {
+        const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+        if (typeof bridge.listKeystoreAliases !== 'function') {
+          return {
+            ok: false,
+            summary: 'Native AndroidKeyStore listing unavailable.',
+            data: { code: 'NATIVE_BRIDGE_UNAVAILABLE', error: 'listKeystoreAliases is unavailable in this runtime.' },
+          };
+        }
+        const res = await bridge.listKeystoreAliases({ custodyMode: 'ANDROID_KEYSTORE' });
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `Failed listing AndroidKeyStore aliases (${res.code}).`,
+            data: { code: res.code, error: redactPotentialSecrets(res.message) },
+          };
+        }
+        return {
+          ok: true,
+          summary: `Found ${res.data.aliases.length} signing key alias(es) in AndroidKeyStore.`,
+          data: res.data,
+        };
+      }
+
+      case 'native_generate_keystore_key': {
+        if ('storePassword' in args || 'keyPassword' in args || 'privateKey' in args || 'keystoreBase64' in args) {
+          return {
+            ok: false,
+            summary: 'Plaintext passwords and private keys are forbidden in native_generate_keystore_key.',
+            data: { code: 'NO_PLAINTEXT_SECRETS', error: 'AndroidKeyStore keys are hardware-backed and passwordless.' },
+          };
+        }
+        const keyAlias = asString(args.keyAlias).trim();
+        if (!/^[A-Za-z0-9._-]{1,64}$/.test(keyAlias)) {
+          return {
+            ok: false,
+            summary: 'Invalid keyAlias.',
+            data: { code: 'INVALID_KEY_ALIAS', error: 'keyAlias must match /^[A-Za-z0-9._-]{1,64}$/.' },
+          };
+        }
+        const algorithm = asString(args.algorithm).trim().toUpperCase() === 'EC' ? 'EC' : 'RSA';
+        const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+        if (typeof bridge.generateKeystoreKey !== 'function') {
+          return {
+            ok: false,
+            summary: 'Native AndroidKeyStore key generation unavailable.',
+            data: { code: 'NATIVE_BRIDGE_UNAVAILABLE', error: 'generateKeystoreKey is unavailable in this runtime.' },
+          };
+        }
+        let validatedKeySize: 256 | 2048 | 3072 | 4096 | undefined;
+        if (typeof args.keySize === 'number') {
+          const rounded = Math.floor(args.keySize);
+          if (rounded === 256 || rounded === 2048 || rounded === 3072 || rounded === 4096) {
+            validatedKeySize = rounded;
+          } else {
+            return {
+              ok: false,
+              summary: 'Invalid keySize.',
+              data: { code: 'INVALID_KEY_SIZE', error: 'keySize must be one of 256, 2048, 3072, or 4096.' },
+            };
+          }
+        }
+        ctx.onToolProgress?.(`Generating ${algorithm} key "${keyAlias}" in AndroidKeyStore…`);
+        const res = await bridge.generateKeystoreKey({
+          keyAlias,
+          algorithm,
+          ...(validatedKeySize !== undefined ? { keySize: validatedKeySize } : {}),
+          ...(typeof args.commonName === 'string' && args.commonName.trim() ? { commonName: args.commonName.trim() } : {}),
+          ...(typeof args.validityDays === 'number' ? { validityDays: Math.min(3650, Math.max(1, Math.floor(args.validityDays))) } : {}),
+        });
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `Key generation failed (${res.code}).`,
+            data: { code: res.code, error: redactPotentialSecrets(res.message) },
+          };
+        }
+        ctx.recordActivity('AI Generated AndroidKeyStore Key', `${keyAlias} (${algorithm})`);
+        return {
+          ok: true,
+          summary: `Generated ${algorithm} key "${keyAlias}" in AndroidKeyStore (cert ${res.data.certSha256?.slice(0, 12) ?? 'unknown'}…).`,
+          data: res.data,
+        };
+      }
+
+      case 'native_compile_resources': {
+        const isSafeRel = (p: string): boolean => {
+          const clean = p.trim().replaceAll('\\', '/');
+          return (
+            clean.length > 0 &&
+            !clean.startsWith('/') &&
+            !clean.includes('\0') &&
+            !clean.split('/').some((seg) => seg === '..' || seg === '.')
+          );
+        };
+        const project = resolveProject(ctx, args.projectId);
+        const projectId = asString(args.projectId).trim() || project?.id || '';
+        const snapshotId = asString(args.snapshotId).trim();
+        const inputFiles = Array.isArray(args.inputFiles)
+          ? args.inputFiles.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+          : [];
+        const resourceRoot = asString(args.resourceRoot).trim() || 'staging/res';
+        const outputDirectory = asString(args.outputDirectory).trim() || 'out/compiled_res';
+        if (!projectId || !snapshotId || inputFiles.length === 0 || !inputFiles.every(isSafeRel) || !isSafeRel(resourceRoot) || !isSafeRel(outputDirectory)) {
+          return {
+            ok: false,
+            summary: 'Invalid or unsafe paths passed to native_compile_resources.',
+            data: { code: 'UNSAFE_PATH', error: 'Provide safe relative paths for inputFiles, resourceRoot, and outputDirectory.' },
+          };
+        }
+        const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+        if (typeof bridge.compileResources !== 'function') {
+          return {
+            ok: false,
+            summary: 'On-device AAPT2 compile unavailable; route resource compilation to the authenticated remote host worker.',
+            data: { code: 'AAPT2_NOT_PACKAGED', error: 'compileResources is unavailable on this runtime.' },
+          };
+        }
+        ctx.onToolProgress?.('Compiling resources via on-device librea_aapt2.so…');
+        const res = await bridge.compileResources({
+          projectId,
+          snapshotId,
+          operationId: asString(args.operationId).trim() || `ai_compile_${Date.now()}`,
+          inputFiles,
+          resourceRoot,
+          outputDirectory,
+        });
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `On-device AAPT2 compile failed (${res.code}); fall back to remote host worker if configured.`,
+            data: { code: res.code, error: redactPotentialSecrets(res.message) },
+          };
+        }
+        return {
+          ok: res.data.success,
+          summary: res.data.success
+            ? `Compiled ${res.data.compiledFiles.length} resource file(s) on-device.`
+            : `On-device AAPT2 compile returned errors.`,
+          data: res.data,
+        };
+      }
+
+      case 'native_link_resources': {
+        const isSafeRel = (p: string): boolean => {
+          const clean = p.trim().replaceAll('\\', '/');
+          return (
+            clean.length > 0 &&
+            !clean.startsWith('/') &&
+            !clean.includes('\0') &&
+            !clean.split('/').some((seg) => seg === '..' || seg === '.')
+          );
+        };
+        const project = resolveProject(ctx, args.projectId);
+        const projectId = asString(args.projectId).trim() || project?.id || '';
+        const snapshotId = asString(args.snapshotId).trim();
+        const compiledResourceFiles = Array.isArray(args.compiledResourceFiles)
+          ? args.compiledResourceFiles.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+          : [];
+        const manifest = asString(args.manifest).trim() || 'staging/AndroidManifest.xml';
+        const androidJar = asString(args.androidJar).trim() || 'staging/android.jar';
+        const outputApk = asString(args.outputApk).trim() || 'out/resources.ap_';
+        if (
+          !projectId ||
+          !snapshotId ||
+          !compiledResourceFiles.every(isSafeRel) ||
+          !isSafeRel(manifest) ||
+          !isSafeRel(androidJar) ||
+          !isSafeRel(outputApk)
+        ) {
+          return {
+            ok: false,
+            summary: 'Invalid or unsafe paths passed to native_link_resources.',
+            data: { code: 'UNSAFE_PATH', error: 'Provide safe relative paths for compiledResourceFiles, manifest, androidJar, and outputApk.' },
+          };
+        }
+        const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
+        if (typeof bridge.linkResources !== 'function') {
+          return {
+            ok: false,
+            summary: 'On-device AAPT2 link unavailable; route resource linking to the authenticated remote host worker.',
+            data: { code: 'AAPT2_NOT_PACKAGED', error: 'linkResources is unavailable on this runtime.' },
+          };
+        }
+        ctx.onToolProgress?.('Linking resources via on-device librea_aapt2.so…');
+        const res = await bridge.linkResources({
+          projectId,
+          snapshotId,
+          operationId: asString(args.operationId).trim() || `ai_link_${Date.now()}`,
+          compiledResourceFiles,
+          manifest,
+          androidJar,
+          outputApk,
+          ...(typeof args.targetSdk === 'number' ? { targetSdk: Math.floor(args.targetSdk) } : {}),
+        });
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: `On-device AAPT2 link failed (${res.code}); fall back to remote host worker if configured.`,
+            data: { code: res.code, error: redactPotentialSecrets(res.message) },
+          };
+        }
+        return {
+          ok: res.data.success,
+          summary: res.data.success
+            ? `Linked resources on-device into "${res.data.outputApk}" (${res.data.byteSize} bytes).`
+            : 'On-device AAPT2 link returned errors.',
           data: res.data,
         };
       }

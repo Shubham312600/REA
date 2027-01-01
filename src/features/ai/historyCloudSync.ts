@@ -97,7 +97,7 @@ function saveHistoryCloudSyncMeta(meta: HistoryCloudSyncMeta): void {
   }
 }
 
-function toSafeUserError(err: unknown): string {
+export function toSafeUserError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   if (/permission-denied|Missing or insufficient permissions/i.test(raw)) {
     return 'Cloud sync blocked by Firestore security rules. Verify your email and try again.';

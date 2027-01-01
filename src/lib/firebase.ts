@@ -5,12 +5,18 @@ import {
   getAuth,
   getRedirectResult,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   type User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  clearNativeGoogleAuthSession,
+  requestNativeGoogleIdToken,
+  type NativeGoogleAuthPluginContract,
+} from './nativeGoogleAuth';
 
 const app = getApps().length > 0 ? getApps()[0]! : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -102,8 +108,13 @@ export function isCapacitorAndroidOrigin(originOverride?: string, isDevOverride?
   );
 }
 
-const ANDROID_SIGN_IN_UNAVAILABLE_MESSAGE =
-  'Google Sign-In popup is web-only and cannot complete inside the standalone Android APK WebView. All 5 AI agents work directly here using your server session.';
+export interface GoogleSignInDependencies {
+  isAndroidOrigin?: boolean;
+  serverClientId?: string;
+  nativePlugin?: NativeGoogleAuthPluginContract | null;
+  exchangeCredential?: (idToken: string) => Promise<User>;
+  webPopupSignIn?: () => Promise<User>;
+}
 
 export function formatFirebaseAuthError(err: unknown, hostnameOverride?: string): string {
   const code =
@@ -152,11 +163,32 @@ export async function completePendingRedirectSignIn(): Promise<User | null> {
   }
 }
 
-export async function signInWithGoogle(): Promise<User> {
-  if (isCapacitorAndroidOrigin()) {
-    throw new Error(ANDROID_SIGN_IN_UNAVAILABLE_MESSAGE);
+export async function signInWithGoogleWithDeps(deps: GoogleSignInDependencies = {}): Promise<User> {
+  const isAndroid = deps.isAndroidOrigin ?? isCapacitorAndroidOrigin();
+  if (isAndroid) {
+    const serverClientId = deps.serverClientId ?? firebaseConfig.oAuthClientId ?? '';
+    const nativeRes = await requestNativeGoogleIdToken({
+      serverClientId,
+      pluginOverride: deps.nativePlugin,
+    });
+    if (!nativeRes.ok) {
+      throw new Error(nativeRes.message);
+    }
+    try {
+      if (deps.exchangeCredential) {
+        return await deps.exchangeCredential(nativeRes.idToken);
+      }
+      const credential = GoogleAuthProvider.credential(nativeRes.idToken);
+      const userCredential = await signInWithCredential(auth, credential);
+      return userCredential.user;
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err));
+    }
   }
   try {
+    if (deps.webPopupSignIn) {
+      return await deps.webPopupSignIn();
+    }
     const result = await signInWithPopup(auth, googleAuthProvider, browserPopupRedirectResolver);
     return result.user;
   } catch (err) {
@@ -164,7 +196,14 @@ export async function signInWithGoogle(): Promise<User> {
   }
 }
 
+export async function signInWithGoogle(): Promise<User> {
+  return signInWithGoogleWithDeps();
+}
+
 export async function logOut(): Promise<void> {
+  if (isCapacitorAndroidOrigin()) {
+    await clearNativeGoogleAuthSession();
+  }
   await signOut(auth);
 }
 
