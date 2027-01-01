@@ -633,7 +633,7 @@ export function CallGraphScreen({
                 body={
                   runtimeResult?.ok === false
                     ? runtimeResult.message
-                    : 'Run an authorized self-test session in Runtime Monitor to inspect observed runtime activity.'
+                    : 'Import a real logcat/JSONL trace or attach a verified companion session in Runtime Monitor to inspect observed runtime activity.'
                 }
                 action={
                   <button

@@ -1301,6 +1301,7 @@ export async function runDecompilation(
   );
   const allClasses: DecompiledClassRecord[] = [];
   const dexVersions: DecompilerProjectData['dexVersions'] = [];
+  const nativeBaksmaliPages: NonNullable<DecompilerProjectData['nativeBaksmaliPages']> = [];
   const warnings: string[] = [...resResult.warnings];
   const decodeFailures: EntryDecodeFailureInput[] = [];
   const decodedPaths = new Set<string>();
@@ -1368,6 +1369,18 @@ export async function runDecompilation(
         dexWarnings.push(
           `NATIVE_BAKSMALI_ESCALATED: ${esc.note}${hydratedCount > 0 ? ` Hydrated ${hydratedCount} class(es) with full Smali.` : ''}`,
         );
+        if (esc.outputDirRelativePath && esc.totalDiscoveredSmaliFiles !== undefined) {
+          const pageHydrated = esc.hydratedCount ?? hydratedCount;
+          nativeBaksmaliPages.push({
+            dexFileName: cleanPath,
+            snapshotId: esc.snapshotId ?? 'baksmali_auto',
+            outputDirRelativePath: esc.outputDirRelativePath,
+            hydratedCount: pageHydrated,
+            totalDiscovered: esc.totalDiscoveredSmaliFiles,
+            hasMore: Boolean(esc.truncatedHydration && esc.totalDiscoveredSmaliFiles > pageHydrated),
+            nextOffset: pageHydrated,
+          });
+        }
       } else {
         dexWarnings.push(
           esc.escalated
@@ -1533,6 +1546,7 @@ export async function runDecompilation(
     xmlDocuments,
     dexVersions,
     completenessLedger,
+    ...(nativeBaksmaliPages.length > 0 ? { nativeBaksmaliPages } : {}),
   };
 
   await localStore.saveDecompilerData(project.id, result);

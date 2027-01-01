@@ -1,4 +1,24 @@
-# REA v2.1.47 (`versionCode: 274`, tag `v2.1.47`)
+# REA v2.1.49 (`versionCode: 276`, tag `v2.1.49`)
+
+- **Version:** `2.1.49` (`versionCode: 276`, tag `v2.1.49`)
+- **Audit Closure Batch 2 — Real-Only Copy, Hygiene & Final Docs Gate (`v2.1.49`):**
+  - Cleaned stale self-test wording from `CallGraphScreen.tsx`, `RuntimeTimelineView.tsx`, and `HistoryScreen.tsx` to accurately describe imported logcat/JSONL traces and verified companion sessions.
+  - Updated stale `Tab 1 / Tab 2 / Tab 3` fallback metadata in `src/features/preview/rendererRegistry.ts` and replaced two `Row 1 / Row 2` lines in `ReconstructedPreviewScreen.tsx` with a single honest empty-adapter notice.
+  - Updated `docs/RELEASE_CHECKLIST.md` (`997/997` tests across `242` suites, **0 ESLint errors/warnings**, Batch 8 demo removal, and Batches 1–9 + Audit Closure Batches 1–2 completed) and `docs/implementation/RELEASE_READINESS_REPORT.md` to `v2.1.49` (`versionCode: 276`).
+  - Confirmed `npm audit --omit=dev --audit-level=low` reports **0 runtime vulnerabilities** (dev-only upstream transitive advisories in `@capacitor/cli` `tar` and `drizzle-kit` `esbuild` require upstream bumps and are tracked separately).
+  - Release decision remains **`NO-GO`** pending external gates: GitHub Actions Kotlin/Android APK build, AOSP prebuilt static libs for `librea_aapt2.so`, Firebase Console Android SHA-1/SHA-256 registration, physical Android 12–16 device acceptance tests, and git commit/tag `v2.1.49`.
+
+## Previous Release — REA v2.1.48 (`versionCode: 275`, tag `v2.1.48`)
+
+- **Version:** `2.1.48` (`versionCode: 275`, tag `v2.1.48`)
+- **Audit Closure Batch 1 — Owner-Scoped Firestore Notes Sync & Decompiler Pagination (`v2.1.48`):**
+  - Added `src/features/notes/userNotesCloudSync.ts` implementing owner-scoped Firestore `users/{userId}/notes/{noteId}` create/update/delete/sync matching `firestore.rules` verbatim (strict schema validation, bounded queries, `handleFirestoreError`, and offline `localStorage` fallback).
+  - Reused `ensureUserProfileDoc` from `src/features/ai/historyCloudSync.ts` before cloud note creation and mounted `src/components/ProjectNotesPanel.tsx` on `ProjectDetailScreen.tsx`.
+  - Added `hydrateMoreBaksmaliClasses()` in `src/features/apkBuild/mobileDecompileRouter.ts`, persisted `nativeBaksmaliPages` metadata from `src/engines/decompilerEngine.ts`, and wired a **Load more** pagination banner/button in `src/screens/DecompilerScreen.tsx` for projects with >200 escalated `.smali` files.
+  - Added `src/engines/batch1NotesSyncAndDecompilerPagination.test.ts`.
+  - Release decision remains **`NO-GO`** pending Audit Closure Batch 2 and external gates (CI Kotlin APK build, AOSP prebuilt static libs for `librea_aapt2.so`, Firebase Console Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests).
+
+## Previous Release — REA v2.1.47 (`versionCode: 274`, tag `v2.1.47`)
 
 - **Version:** `2.1.47` (`versionCode: 274`, tag `v2.1.47`)
 - **Mobile-First Hardening Batch 9 — Zero-Warning Hardening, Hygiene & Release Readiness Gate (`v2.1.47`):**

@@ -110,7 +110,7 @@ export function RuntimeTimelineView({
       <EmptyState
         icon={<Clock className="h-6 w-6" />}
         title="No matching runtime events"
-        body="Record an authorized self-test session in Runtime Monitor or widen your active timeline filters."
+        body="Import a real logcat/JSONL trace in Runtime Monitor or widen your active timeline filters."
       />
     );
   }

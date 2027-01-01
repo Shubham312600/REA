@@ -111,7 +111,7 @@ export function toSafeUserError(err: unknown): string {
   return 'Cloud sync failed. Your local history was kept unchanged.';
 }
 
-async function ensureUserProfileDoc(user: User): Promise<boolean> {
+export async function ensureUserProfileDoc(user: User): Promise<boolean> {
   if (!canSyncWithCloud(user) || !user.email) return false;
   const userRef = doc(db, 'users', user.uid);
   const path = `users/${user.uid}`;

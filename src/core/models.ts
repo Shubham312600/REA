@@ -517,6 +517,16 @@ export interface DecompilationJobSummary {
   warnings: string[];
 }
 
+export interface NativeBaksmaliHydrationPage {
+  dexFileName: string;
+  snapshotId: string;
+  outputDirRelativePath: string;
+  hydratedCount: number;
+  totalDiscovered: number;
+  hasMore: boolean;
+  nextOffset: number;
+}
+
 export interface DecompilerProjectData {
   job: DecompilationJobSummary;
   classes: DecompiledClassRecord[];
@@ -524,6 +534,7 @@ export interface DecompilerProjectData {
   xmlDocuments: { path: string; content: string; type: string }[];
   dexVersions: { dexFileName: string; version: string; classCount: number; methodCount: number; stringCount: number; warnings: string[] }[];
   completenessLedger?: import('../features/apkBuild/decompilationCompletenessLedger').DecompilationCompletenessLedger;
+  nativeBaksmaliPages?: NativeBaksmaliHydrationPage[];
 }
 
 // Explorer & Search Models

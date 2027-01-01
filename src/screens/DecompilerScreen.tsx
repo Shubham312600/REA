@@ -22,6 +22,7 @@ import { parseProguardMapping } from '../engines/decompilerEngine';
 import { normalizeLegacySmaliDescriptors } from '../engines/editorEngine';
 import { runDecompilationWithWorker } from '../engines/decompilerWorkerClient';
 import { createNativeApkBuildBridge } from '../features/apkBuild/nativeApkBuildBridge';
+import { hydrateMoreBaksmaliClasses } from '../features/apkBuild/mobileDecompileRouter';
 import { tokenizeCodeLine } from '../engines/explorerEngine';
 import { useAppState } from '../state/AppStateContext';
 import {
@@ -54,6 +55,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
   const [visibleClassCount, setVisibleClassCount] = useState(150);
   const [inClassFind, setInClassFind] = useState('');
   const [resSearch, setResSearch] = useState('');
+  const [loadingMoreDex, setLoadingMoreDex] = useState<string | null>(null);
   const mappingInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -151,6 +153,67 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
     const next = mappings.filter((m) => m.id !== id);
     setMappings(next);
     localStore.saveMappings(projectId, next);
+  };
+
+  const pendingBaksmaliPages = useMemo(
+    () => (data?.nativeBaksmaliPages ?? []).filter((p) => p.hasMore),
+    [data],
+  );
+
+  const handleLoadMoreBaksmali = async (
+    page: NonNullable<DecompilerProjectData['nativeBaksmaliPages']>[number],
+  ) => {
+    if (!data || loadingMoreDex) return;
+    setLoadingMoreDex(page.dexFileName);
+    try {
+      const res = await hydrateMoreBaksmaliClasses({
+        projectId,
+        snapshotId: page.snapshotId,
+        outputDirRelativePath: page.outputDirRelativePath,
+        offset: page.nextOffset,
+        nativeBridge: createNativeApkBuildBridge(),
+      });
+      if (!res.ok) {
+        showSnackbar(res.error ?? `Failed to load more baksmali (${res.code ?? 'UNKNOWN'}).`);
+        return;
+      }
+      const nextClasses = data.classes.map((cls) => {
+        const fullSmali = res.smaliByDescriptor[cls.descriptor];
+        if (!fullSmali) return cls;
+        const cleanedWarnings = cls.warnings.filter(
+          (w) => !/UNSUPPORTED_OPCODE|truncated/i.test(w),
+        );
+        if (!cleanedWarnings.some((w) => w.startsWith('NATIVE_BAKSMALI_HYDRATED:'))) {
+          cleanedWarnings.push('NATIVE_BAKSMALI_HYDRATED: Full Smali loaded from on-device Google baksmali.');
+        }
+        return {
+          ...cls,
+          smaliCode: fullSmali,
+          warnings: cleanedWarnings,
+        };
+      });
+      const nextPages = (data.nativeBaksmaliPages ?? []).map((p) =>
+        p.dexFileName === page.dexFileName && p.outputDirRelativePath === page.outputDirRelativePath
+          ? {
+              ...p,
+              hydratedCount: Math.min(res.totalDiscovered, p.hydratedCount + res.loadedCount),
+              totalDiscovered: res.totalDiscovered,
+              nextOffset: res.nextOffset,
+              hasMore: res.hasMore,
+            }
+          : p,
+      );
+      const nextData: DecompilerProjectData = {
+        ...data,
+        classes: nextClasses,
+        nativeBaksmaliPages: nextPages,
+      };
+      setData(nextData);
+      await localStore.saveDecompilerData(projectId, nextData);
+      showSnackbar(`Loaded ${res.loadedCount} more baksmali class(es) from device.`);
+    } finally {
+      setLoadingMoreDex(null);
+    }
   };
 
   const filteredClasses = useMemo(() => {
@@ -371,7 +434,31 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
               body="Run the decompiler from the Status tab to inspect reconstructed Java-like source and Smali."
             />
           ) : (
-            <div className="rea-enter grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-3">
+            <div className="rea-enter flex flex-col gap-3">
+              {pendingBaksmaliPages.length > 0 && (
+                <div className="rea-surface-card rounded-xl border border-primary/35 bg-primary-container/20 p-3 flex items-center justify-between gap-2 flex-wrap">
+                  {pendingBaksmaliPages.map((page) => {
+                    const remaining = Math.max(0, page.totalDiscovered - page.nextOffset);
+                    const isBusy = loadingMoreDex === page.dexFileName;
+                    return (
+                      <div key={`${page.dexFileName}:${page.outputDirRelativePath}`} className="w-full flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-xs text-ink-primary font-mono-code tabular-nums">
+                          {page.dexFileName}: {page.hydratedCount} of {page.totalDiscovered} baksmali files hydrated
+                        </span>
+                        <button
+                          type="button"
+                          disabled={Boolean(loadingMoreDex)}
+                          onClick={() => handleLoadMoreBaksmali(page)}
+                          className="rea-press h-8 px-3 rounded-lg bg-primary text-on-primary text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                        >
+                          {isBusy ? 'Loading…' : `Load more (${remaining} remaining)`}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-3">
               <div className="rea-surface-card rounded-2xl border border-outline-variant bg-surface-low p-2.5 flex flex-col gap-2 max-h-[680px]">
                 <SearchBar value={classSearch} onChange={setClassSearch} placeholder="Filter classes…" />
                 <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-1 pr-1">
@@ -467,6 +554,7 @@ export function DecompilerScreen({ projectId }: { projectId: string }) {
                     );
                   })}
                 </div>
+              </div>
               </div>
             </div>
           )

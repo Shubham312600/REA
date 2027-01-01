@@ -1123,12 +1123,8 @@ export function ReconstructedPreviewScreen({
             </div>
           )}
           {ctx.node.children.length === 0 ? (
-            <div className="grid grid-cols-1 gap-1 pt-0.5">
-              {[1, 2].map((idx) => (
-                <div key={idx} className="h-6 rounded border border-outline-variant/60 bg-surface-low/80 px-2 flex items-center text-[9px] font-mono-code text-ink-secondary">
-                  Row {idx} — adapter data loads on Android runtime
-                </div>
-              ))}
+            <div className="rounded border border-outline-variant/60 bg-surface-low/80 px-2 py-1.5 text-[9px] font-mono-code text-ink-secondary">
+              Adapter items are populated at runtime on Android (no static rows parsed).
             </div>
           ) : (
             ctx.renderChildren()

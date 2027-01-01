@@ -41,6 +41,7 @@ import {
   SubScreenTopBar,
 } from '../components/WorkstationUI';
 import { ProjectGitHubSyncCard } from '../components/github/ProjectGitHubSyncCard';
+import { ProjectNotesPanel } from '../components/ProjectNotesPanel';
 
 const ALL_CATEGORIES: ('ALL' | ExtractedArtifactCategory)[] = [
   'ALL',
@@ -535,6 +536,10 @@ export function ProjectDetailScreen({ projectId }: { projectId: string }) {
 
         {/* GitHub Repository Sync */}
         <ProjectGitHubSyncCard project={project} onMessage={showSnackbar} />
+        <ProjectNotesPanel
+          projectKeySource={project.packageNameHint || project.id}
+          onMessage={showSnackbar}
+        />
 
         {/* Category Breakdown */}
         {report && (

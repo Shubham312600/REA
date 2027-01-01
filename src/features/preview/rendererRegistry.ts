@@ -266,7 +266,7 @@ export const WIDGET_RENDERER_REGISTRY: readonly WidgetRendererCapability[] = [
     approximationLimits: [
       'Tabs populated programmatically via TabLayoutMediator / ViewPager2 are not known statically.',
     ],
-    fallbackStrategy: 'Displays Tab 1 / Tab 2 / Tab 3 interactive simulation stubs.',
+    fallbackStrategy: 'Displays only statically parsed tab labels, or an honest empty notice when populated at runtime.',
     sourceLinkHint: 'RAW_XML',
     isUnsupported: false,
   },

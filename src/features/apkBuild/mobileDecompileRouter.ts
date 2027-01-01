@@ -43,12 +43,15 @@ export interface MobileBaksmaliEscalationResult {
   provider: 'native_baksmali' | 'js_disassembler';
   reason: string;
   outputDirRelativePath?: string;
+  snapshotId?: string;
   smaliFileCount?: number;
   apiLevel?: number;
   evidenceType?: string;
   classesRequested?: string[];
   /** Real Smali source text read back from on-device baksmali output files, keyed by class descriptor. */
   smaliByDescriptor?: Record<string, string>;
+  /** Count of classes hydrated in this pass. */
+  hydratedCount?: number;
   /** Total real `.smali` files discovered via paginated snapshot listing (when available). */
   totalDiscoveredSmaliFiles?: number;
   /** True when more `.smali` files existed than `maxHydratedFiles` allowed to hydrate. */
@@ -435,14 +438,141 @@ export async function tryRouteDecompileToNativeBaksmali(params: {
     escalated: true,
     provider: 'native_baksmali',
     reason: 'AUTO_ESCALATED_JS_LIMIT',
+    snapshotId,
     outputDirRelativePath: dis.data.outputDirRelativePath,
     smaliFileCount: dis.data.smaliFileCount,
     apiLevel: dis.data.apiLevel,
     evidenceType: dis.data.evidenceType,
     ...(cleanClasses && cleanClasses.length > 0 ? { classesRequested: cleanClasses } : {}),
     ...(hydratedCount > 0 ? { smaliByDescriptor } : {}),
+    hydratedCount,
     ...(totalDiscoveredSmaliFiles !== undefined ? { totalDiscoveredSmaliFiles } : {}),
     ...(truncatedHydration ? { truncatedHydration: true } : {}),
     note: `Auto-routed ${cleanClasses?.length ? `${cleanClasses.length} class(es)` : dexFileName} to on-device Google baksmali (${dis.data.smaliFileCount} Smali file(s) written to ${dis.data.outputDirRelativePath}${hydrationNote}).`,
+  };
+}
+
+export interface HydrateMoreBaksmaliResult {
+  ok: boolean;
+  smaliByDescriptor: Record<string, string>;
+  loadedCount: number;
+  totalDiscovered: number;
+  nextOffset: number;
+  hasMore: boolean;
+  code?: string;
+  error?: string;
+}
+
+/**
+ * Loads the next page of real on-device `baksmali` `.smali` files from an already
+ * disassembled snapshot workspace using paginated listing and chunked reads.
+ */
+export async function hydrateMoreBaksmaliClasses(params: {
+  projectId: string;
+  snapshotId: string;
+  outputDirRelativePath: string;
+  offset: number;
+  pageSize?: number;
+  maxFileBytes?: number;
+  nativeBridge: NativeApkBuildBridge;
+}): Promise<HydrateMoreBaksmaliResult> {
+  const projectId = params.projectId.trim();
+  const snapshotId = params.snapshotId.trim();
+  const outputDir = params.outputDirRelativePath.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const offset = Math.max(0, Math.floor(params.offset));
+  const pageSize =
+    typeof params.pageSize === 'number' && Number.isFinite(params.pageSize)
+      ? Math.min(MAX_HYDRATED_SMALI_FILES_LIMIT, Math.max(1, Math.floor(params.pageSize)))
+      : DEFAULT_MAX_HYDRATED_SMALI_FILES;
+  const maxFileBytes =
+    typeof params.maxFileBytes === 'number' && Number.isFinite(params.maxFileBytes)
+      ? Math.max(1024, Math.floor(params.maxFileBytes))
+      : DEFAULT_MAX_SMALI_FILE_BYTES;
+
+  if (!SAFE_PROJECT_ID_RE.test(projectId) || !SAFE_SNAPSHOT_ID_RE.test(snapshotId)) {
+    return {
+      ok: false,
+      smaliByDescriptor: {},
+      loadedCount: 0,
+      totalDiscovered: 0,
+      nextOffset: offset,
+      hasMore: false,
+      code: 'INVALID_ID',
+      error: 'Invalid projectId or snapshotId for baksmali pagination.',
+    };
+  }
+  if (
+    !outputDir ||
+    outputDir.startsWith('/') ||
+    outputDir.includes('\0') ||
+    outputDir.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+  ) {
+    return {
+      ok: false,
+      smaliByDescriptor: {},
+      loadedCount: 0,
+      totalDiscovered: 0,
+      nextOffset: offset,
+      hasMore: false,
+      code: 'UNSAFE_PATH',
+      error: 'Invalid outputDirRelativePath for baksmali pagination.',
+    };
+  }
+  if (!params.nativeBridge.isAvailable) {
+    return {
+      ok: false,
+      smaliByDescriptor: {},
+      loadedCount: 0,
+      totalDiscovered: 0,
+      nextOffset: offset,
+      hasMore: false,
+      code: 'NATIVE_BRIDGE_UNAVAILABLE',
+      error: 'On-device Android workspace bridge is unavailable in this browser runtime.',
+    };
+  }
+
+  const discovered = await discoverBaksmaliFiles({
+    nativeBridge: params.nativeBridge,
+    projectId,
+    snapshotId,
+    outputDir,
+  });
+  if (!discovered.ok) {
+    return {
+      ok: false,
+      smaliByDescriptor: {},
+      loadedCount: 0,
+      totalDiscovered: 0,
+      nextOffset: offset,
+      hasMore: false,
+      code: 'LIST_FAILED',
+      error: 'Could not list additional baksmali files from the on-device snapshot.',
+    };
+  }
+
+  const totalDiscovered = discovered.entries.length;
+  const slice = discovered.entries.slice(offset, offset + pageSize);
+  const smaliByDescriptor: Record<string, string> = {};
+  for (const entry of slice) {
+    const content = await readSmaliTextFromNative({
+      nativeBridge: params.nativeBridge,
+      projectId,
+      snapshotId,
+      relativePath: entry.relativePath,
+      maxFileBytes,
+    });
+    if (content) {
+      smaliByDescriptor[entry.descriptor] = content;
+    }
+  }
+  const loadedCount = Object.keys(smaliByDescriptor).length;
+  const nextOffset = Math.min(totalDiscovered, offset + slice.length);
+  return {
+    ok: true,
+    smaliByDescriptor,
+    loadedCount,
+    totalDiscovered,
+    nextOffset,
+    hasMore: nextOffset < totalDiscovered,
   };
 }

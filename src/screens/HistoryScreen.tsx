@@ -283,7 +283,7 @@ export function HistoryScreen() {
       {typeFilter === 'RUNTIME_SESSION' && (
         <FeatureUnavailableNotice
           title="Runtime Collection Boundaries"
-          description="Runtime sessions appear only after explicit user-authorized self-test probe sessions. No simulated external-APK events are recorded."
+          description="Runtime sessions appear only from imported log files or verified companion sessions. Synthetic demo probes are disabled."
           icon={<Terminal className="h-4 w-4" />}
           badgeLabel="Capability-Gated"
         />
@@ -326,7 +326,7 @@ export function HistoryScreen() {
           <EmptyState
             icon={<History className="h-7 w-7" />}
             title="No Recorded Sessions"
-            body="AI chats, Team AI runs, imports, extractions, decompilations, and self-test runtime sessions are recorded automatically. No fake history entries are generated."
+            body="AI chats, Team AI runs, imports, extractions, decompilations, and imported runtime log sessions are recorded automatically. No fake history entries are generated."
           />
         )
       ) : (
