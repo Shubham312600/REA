@@ -557,13 +557,23 @@ export class MultiAgentOrchestrator {
     const allowDeveloperEdits = run.autonomyLevel >= 2;
     const isParallelTeam = selectedAgents.length >= 3;
 
+    const clipObjective = (prefix: string, body: string, maxLen = 2000): string => {
+      const combined = `${prefix}${body}`;
+      if (combined.length <= maxLen) return combined;
+      const budget = Math.max(16, maxLen - prefix.length - 3);
+      return `${prefix}${body.slice(0, budget)}...`;
+    };
+
     if (selectedAgents.includes('developer')) {
       if (isParallelTeam && selectedAgents.includes('lead')) {
         tasks.push({
           taskId: 'task_lead_overview',
           agent: 'lead',
           title: 'Coordinate Overview & Plan',
-          objective: `Gather active project overview (call list_projects/get_active_project_overview when available) and outline a clear execution checklist for: ${run.userRequest}`,
+          objective: clipObjective(
+            'Gather active project overview (call list_projects/get_active_project_overview when available) and outline a clear execution checklist for: ',
+            run.userRequest,
+          ),
           dependsOn: [],
           priority: 'high',
           readOnly: true,
@@ -573,7 +583,7 @@ export class MultiAgentOrchestrator {
         taskId: 'task_dev_inspect',
         agent: 'developer',
         title: allowDeveloperEdits ? 'Inspect & Apply Requested Edits' : 'Inspect Project & Findings',
-        objective: run.userRequest,
+        objective: clipObjective('', run.userRequest),
         dependsOn: [],
         priority: 'high',
         readOnly: !allowDeveloperEdits,
@@ -584,7 +594,7 @@ export class MultiAgentOrchestrator {
         taskId: 'task_lead_answer',
         agent: 'lead',
         title: 'Analyze & Respond',
-        objective: run.userRequest,
+        objective: clipObjective('', run.userRequest),
         dependsOn: [],
         priority: 'high',
         readOnly: true,
@@ -731,6 +741,15 @@ export class MultiAgentOrchestrator {
         budget: run.budget,
       });
       if (!validatedPlan.ok) {
+        await this.store.appendEvent({
+          id: this.nextId('evt'),
+          runId: run.id,
+          taskId: null,
+          agentId: 'lead',
+          eventType: 'PLAN_VALIDATION_FAILED',
+          safePayload: { errors: validatedPlan.errors.slice(0, 12) },
+          createdAt: startNow,
+        });
         await this.setRunStatus(run, 'FAILED', startNow);
         const snap = await this.getRunSnapshot({ ownerId: input.ownerId, runId: run.id });
         return snap ? { ok: true, snapshot: snap } : { ok: false, error: validatedPlan.errors.join('; ') };
