@@ -40,6 +40,7 @@ import java.util.concurrent.Executors
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.Inflater
+import java.util.zip.ZipFile
 import javax.security.auth.x500.X500Principal
 
 /**
@@ -872,13 +873,19 @@ class ReaApkBuilderPlugin : Plugin() {
         }
 
         val inputFiles = mutableListOf<String>()
+        var discoveredSmaliCount = 0
         if (!smaliDirName.isNullOrBlank()) {
             val dir = resolveScopedBuildFile(projectId, snapshotId, smaliDirName) ?: run {
                 call.reject("Invalid scoped smaliDirRelativePath.", "INVALID_INPUT")
                 return
             }
             if (!dir.exists() || !dir.isDirectory) {
-                call.reject("Smali directory does not exist inside build snapshot.", "INVALID_INPUT")
+                call.reject("Smali directory \"$smaliDirName\" does not exist inside build snapshot.", "INVALID_INPUT")
+                return
+            }
+            dir.walkTopDown().forEach { if (it.isFile && it.name.endsWith(".smali", ignoreCase = true)) discoveredSmaliCount += 1 }
+            if (discoveredSmaliCount == 0) {
+                call.reject("Smali directory \"$smaliDirName\" contains zero .smali files.", "INVALID_INPUT")
                 return
             }
             inputFiles.add(dir.absolutePath)
@@ -898,10 +905,11 @@ class ReaApkBuilderPlugin : Plugin() {
                     return
                 }
                 if (!resolved.exists() || !resolved.isFile) {
-                    call.reject("Smali file missing inside build snapshot at index $i.", "INVALID_INPUT")
+                    call.reject("Smali file \"$rel\" missing inside build snapshot at index $i.", "INVALID_INPUT")
                     return
                 }
                 inputFiles.add(resolved.absolutePath)
+                discoveredSmaliCount += 1
             }
         } else {
             call.reject("Provide smaliDirRelativePath or smaliRelativePaths.", "INVALID_INPUT")
@@ -920,9 +928,15 @@ class ReaApkBuilderPlugin : Plugin() {
                 options.jobs = maxOf(1, minOf(Runtime.getRuntime().availableProcessors(), 4))
 
                 val ok = Smali.assemble(options, inputFiles)
-                if (!ok || !hasValidDexHeader(tmpDex)) {
+                val tmpExists = tmpDex.exists()
+                val tmpLen = if (tmpExists) tmpDex.length() else 0L
+                val magicOk = tmpExists && hasValidDexHeader(tmpDex)
+                if (!ok || !magicOk) {
                     tmpDex.delete()
-                    call.reject("Smali assembly failed or produced an invalid DEX header.", "SMALI_ASSEMBLY_FAILED")
+                    call.reject(
+                        "Smali assembly failed (ok=$ok, smaliCount=$discoveredSmaliCount, apiLevel=$apiLevel, tmpExists=$tmpExists, tmpBytes=$tmpLen, dexMagicValid=$magicOk).",
+                        "SMALI_ASSEMBLY_FAILED"
+                    )
                     return@execute
                 }
 
@@ -961,6 +975,13 @@ class ReaApkBuilderPlugin : Plugin() {
         val apiLevel = (call.getInt("apiLevel") ?: 26).coerceIn(14, 36)
         val classesArr = call.getArray("classes")
 
+        if (inputDexName.endsWith(".apk", ignoreCase = true)) {
+            call.reject(
+                "Received APK path \"$inputDexName\" instead of a DEX entry. Pass \"staging/classes.dex\" (or \"classes2.dex\", etc.).",
+                "INVALID_DEX"
+            )
+            return
+        }
         val inputDex = resolveScopedBuildFile(projectId, snapshotId, inputDexName) ?: run {
             call.reject("Invalid scoped inputDexRelativePath.", "INVALID_INPUT")
             return
@@ -969,8 +990,63 @@ class ReaApkBuilderPlugin : Plugin() {
             call.reject("Invalid scoped outputDirRelativePath.", "INVALID_INPUT")
             return
         }
+        if (!inputDex.exists()) {
+            // If a plain DEX entry (e.g., classes.dex or staging/classes2.dex) wasn't extracted yet,
+            // extract that single entry safely from staging/base.apk before running baksmali.
+            val dexEntryName = inputDexName.removePrefix("staging/")
+            val isSafeDexEntry = Regex("^classes[0-9]*\\.dex$").matches(dexEntryName)
+            val baseApk = resolveScopedBuildFile(projectId, snapshotId, "staging/base.apk")
+            if (isSafeDexEntry && baseApk != null && baseApk.exists() && baseApk.isFile) {
+                try {
+                    val maxDexBytes = 128L * 1024L * 1024L
+                    ZipFile(baseApk).use { zip ->
+                        val entry = zip.getEntry(dexEntryName)
+                        if (entry != null && !entry.isDirectory) {
+                            inputDex.parentFile?.mkdirs()
+                            val tmp = File(inputDex.parentFile, ".${inputDex.name}.tmp")
+                            var totalCopied = 0L
+                            zip.getInputStream(entry).use { stream ->
+                                FileOutputStream(tmp).use { out ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        val read = stream.read(buf)
+                                        if (read <= 0) break
+                                        totalCopied += read
+                                        if (totalCopied > maxDexBytes) {
+                                            throw IllegalStateException("DEX entry exceeds 128 MiB extraction limit.")
+                                        }
+                                        out.write(buf, 0, read)
+                                    }
+                                    out.fd.sync()
+                                }
+                            }
+                            if (!tmp.renameTo(inputDex)) {
+                                tmp.copyTo(inputDex, overwrite = true)
+                                tmp.delete()
+                            }
+                        }
+                    }
+                } catch (extractErr: Exception) {
+                    call.reject(
+                        "Failed extracting \"$dexEntryName\" from staging/base.apk: ${extractErr.message?.take(180) ?: extractErr.javaClass.simpleName}",
+                        "INVALID_DEX"
+                    )
+                    return
+                }
+            }
+        }
+        if (!inputDex.exists() || !inputDex.isFile) {
+            call.reject(
+                "DEX file \"$inputDexName\" does not exist in snapshot (stage or extract it from staging/base.apk first).",
+                "INVALID_DEX"
+            )
+            return
+        }
         if (!hasValidDexHeader(inputDex)) {
-            call.reject("Input file is missing or not a valid DEX binary.", "INVALID_DEX")
+            call.reject(
+                "Input file \"$inputDexName\" (${inputDex.length()} bytes) does not have a valid DEX header.",
+                "INVALID_DEX"
+            )
             return
         }
 

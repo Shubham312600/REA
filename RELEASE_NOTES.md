@@ -1,4 +1,12 @@
-# REA v2.2.3 (`versionCode: 280`, tag `v2.2.3`)
+# REA v2.2.4 (`versionCode: 281`, tag `v2.2.4`)
+
+- **Version:** `2.2.4` (`versionCode: 281`, tag `v2.2.4`)
+- **Release `v2.2.4` — On-Device DEX Auto-Extraction & Smali Failure Diagnostics Fix:**
+  - **Safe DEX Extraction (`native/android/plugins/ReaApkBuilderPlugin.kt`):** `disassembleDex` now safely extracts a missing single `classes*.dex` entry directly from `staging/base.apk` via pure-JVM `ZipFile` (with a 128 MiB cap and atomic rename) before running `baksmali`, rejects raw `.apk` paths immediately, and distinguishes missing files from invalid DEX headers.
+  - **Detailed Smali Failure Diagnostics (`ReaApkBuilderPlugin.kt` & `src/features/ai/reaToolExecutor.ts`):** `assembleSmali` now rejects empty Smali directories upfront and reports `ok`, `smaliCount`, `apiLevel`, `tmpExists`, `tmpBytes`, and `dexMagicValid` on failure. All six native build/verify tool handlers now include redacted native error messages directly inside their `summary` strings so exact failure causes are never hidden behind error codes alone.
+  - Release decision remains **`NO-GO`** pending external gates (GitHub Actions Kotlin compilation & signed APK build for `v2.2.4`, AOSP prebuilt static libs for real `librea_aapt2.so`, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests).
+
+## Previous Release — REA v2.2.3 (`versionCode: 280`, tag `v2.2.3`)
 
 - **Version:** `2.2.3` (`versionCode: 280`, tag `v2.2.3`)
 - **Release `v2.2.3` — Post-Staging Pure-JVM Pipeline Continuation, Path Normalization & Tool Schema Fix:**

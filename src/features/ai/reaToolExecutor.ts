@@ -2965,6 +2965,13 @@ export async function executeReaTool(
             data: { error: 'Provide snapshotId and safe inputDexRelativePath (and select/pass projectId).' },
           };
         }
+        if (inputDexRelativePath.toLowerCase().endsWith('.apk')) {
+          return {
+            ok: false,
+            summary: `On-device baksmali disassembly failed (INVALID_DEX): received APK archive "${inputDexRelativePath}" instead of a DEX entry (pass "staging/classes.dex").`,
+            data: { code: 'INVALID_DEX', error: `Pass a DEX entry path such as "staging/classes.dex" instead of "${inputDexRelativePath}".` },
+          };
+        }
         const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
         ctx.onToolProgress?.(`Disassembling ${inputDexRelativePath} on-device with baksmali…`);
         const res = await bridge.disassembleDex({
@@ -2978,10 +2985,11 @@ export async function executeReaTool(
             : {}),
         });
         if (!res.ok) {
+          const safeMsg = redactPotentialSecrets(res.message);
           return {
             ok: false,
-            summary: `On-device baksmali disassembly failed (${res.code}).`,
-            data: { code: res.code, error: res.message },
+            summary: `On-device baksmali disassembly failed (${res.code}): ${safeMsg}`,
+            data: { code: res.code, error: safeMsg },
           };
         }
         ctx.recordActivity('AI Disassembled DEX On-Device', `${inputDexRelativePath} → ${res.data.smaliFileCount} Smali files`);
@@ -3047,10 +3055,11 @@ export async function executeReaTool(
           ...(typeof args.apiLevel === 'number' ? { apiLevel: Math.floor(args.apiLevel) } : {}),
         });
         if (!res.ok) {
+          const safeMsg = redactPotentialSecrets(res.message);
           return {
             ok: false,
-            summary: `On-device Smali assembly failed (${res.code}).`,
-            data: { code: res.code, error: res.message },
+            summary: `On-device Smali assembly failed (${res.code}): ${safeMsg}`,
+            data: { code: res.code, error: safeMsg },
           };
         }
         ctx.recordActivity('AI Assembled Smali On-Device', `${res.data.outputDexRelativePath} (${res.data.byteSize} bytes)`);
@@ -3089,10 +3098,11 @@ export async function executeReaTool(
           alignNative16Kb: args.alignNative16Kb !== false,
         });
         if (!res.ok) {
+          const safeMsg = redactPotentialSecrets(res.message);
           return {
             ok: false,
-            summary: `On-device zipalign failed (${res.code}).`,
-            data: { code: res.code, error: res.message },
+            summary: `On-device zipalign failed (${res.code}): ${safeMsg}`,
+            data: { code: res.code, error: safeMsg },
           };
         }
         ctx.recordActivity('AI Zipaligned APK On-Device', `${res.data.outputRelativePath} (16KB=${res.data.alignNative16Kb})`);
@@ -3147,10 +3157,11 @@ export async function executeReaTool(
           v3SigningEnabled: args.v3SigningEnabled !== false,
         });
         if (!res.ok) {
+          const safeMsg = redactPotentialSecrets(res.message);
           return {
             ok: false,
-            summary: `On-device APK signing failed (${res.code}).`,
-            data: { code: res.code, error: res.message },
+            summary: `On-device APK signing failed (${res.code}): ${safeMsg}`,
+            data: { code: res.code, error: safeMsg },
           };
         }
         ctx.recordActivity('AI Signed APK On-Device', `${res.data.outputRelativePath} (${res.data.schemesApplied.join(', ')})`);
@@ -3185,10 +3196,11 @@ export async function executeReaTool(
           targetRelativePath,
         });
         if (!res.ok) {
+          const safeMsg = redactPotentialSecrets(res.message);
           return {
             ok: false,
-            summary: `On-device APK verification failed (${res.code}).`,
-            data: { code: res.code, error: res.message },
+            summary: `On-device APK verification failed (${res.code}): ${safeMsg}`,
+            data: { code: res.code, error: safeMsg },
           };
         }
         return {
@@ -3416,10 +3428,11 @@ export async function executeReaTool(
           stripStaleSignatures: args.stripStaleSignatures !== false && args.stripExistingSignatures !== false,
         });
         if (!res.ok) {
+          const safeMsg = redactPotentialSecrets(res.message);
           return {
             ok: false,
-            summary: `On-device APK packaging failed (${res.code}).`,
-            data: { code: res.code, error: redactPotentialSecrets(res.message) },
+            summary: `On-device APK packaging failed (${res.code}): ${safeMsg}`,
+            data: { code: res.code, error: safeMsg },
           };
         }
         ctx.recordActivity('AI Packaged APK On-Device', `${res.data.outputRelativePath} (${res.data.byteSize} bytes)`);

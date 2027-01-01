@@ -1,6 +1,6 @@
 # REA APK Reconstruction — Complete Repository Audit
 
-> **Version Baseline:** `v2.2.3` (`versionCode: 280`) — *Updated through Post-Audit Batch 6 (`apkBuild/` path sync & final in-repo release gate).*  
+> **Version Baseline:** `v2.2.4` (`versionCode: 281`) — *Updated through Post-Audit Batch 6 (`apkBuild/` path sync & final in-repo release gate).*  
 > **Overall Autonomous Compiler Status:** **`PARTIALLY IMPLEMENTED — END-TO-END REBUILD NOT YET ACCEPTANCE-VERIFIED`**  
 > **Public Release Decision:** **`NO-GO`** *(pending full host/bridge integration Batches 2–8, deployed Codespaces/Docker host worker health + target-APK acceptance run, external security/dependency audits, and physical Android 12–16 device tests including `libaapt2.so` W^X verification).*
 
