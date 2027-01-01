@@ -1,4 +1,12 @@
-# REA v2.2.0 (`versionCode: 277`, tag `v2.2.0`)
+# REA v2.2.1 (`versionCode: 278`, tag `v2.2.1`)
+
+- **Version:** `2.2.1` (`versionCode: 278`, tag `v2.2.1`)
+- **Release `v2.2.1` — Team AI Native Pure-JVM Compile Routing & Fallback Hardening:**
+  - **Level 4 Compile Pipeline Routing:** Routed explicit on-device pure-JVM rebuild requests (`native_check_toolchain`, `native_assemble_smali`, `native_package_apk`, `native_sign_apk`, etc.) directly to the verified Android `native_*` pipeline in `server/multiAgent/orchestrator.ts`, keeping `native_sign_apk` approval-gated.
+  - **Strict On-Device Completion Evidence & Fallback Guidance:** Extended `src/features/ai/multiAgent/completionEvidence.ts` to strictly validate either remote Codespaces evidence or the complete on-device pure-JVM chain (`dexAndSignReady`, snapshot SHA-256, `dexMagicValid`, uncompressed `resources.arsc`, alignment, independent `ApkVerifier` check with `errorCount: 0`, and matching signing/verification SHA-256), allowing fallback after `WORKER_UNREACHABLE` and adding actionable remediation guidance for `REA_REBUILD_WORKER_URL` / `REA_REBUILD_BEARER_TOKEN`.
+  - Release decision remains **`NO-GO`** pending external gates (AOSP prebuilt static libs for real `librea_aapt2.so`, signed release APK verification, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests).
+
+## Previous Release — REA v2.2.0 (`versionCode: 277`, tag `v2.2.0`)
 
 - **Version:** `2.2.0` (`versionCode: 277`, tag `v2.2.0`)
 - **Release `v2.2.0` — CI/CD, Streaming Backend, Decompiler & Orchestrator Hardening:**
