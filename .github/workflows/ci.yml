@@ -269,16 +269,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p /tmp/rea-apk-normalized
+          mkdir -p "$GITHUB_WORKSPACE/.ci-artifacts"
           APK_SOURCE="$(find /tmp/rea-apk -type f -name '*.apk' -print -quit)"
           if [[ -z "$APK_SOURCE" ]]; then
             echo "ERROR: No APK found in downloaded REA-debug-apk artifact."
             find /tmp/rea-apk -maxdepth 5 -type f -printf '%p (%s bytes)\\n' || true
             exit 1
           fi
-          cp "$APK_SOURCE" /tmp/rea-apk-normalized/app-debug.apk
-          test -s /tmp/rea-apk-normalized/app-debug.apk
-          echo "Verified APK: /tmp/rea-apk-normalized/app-debug.apk ($(stat -c%s /tmp/rea-apk-normalized/app-debug.apk) bytes)"
+          cp "$APK_SOURCE" "$GITHUB_WORKSPACE/.ci-artifacts/app-debug.apk"
+          test -s "$GITHUB_WORKSPACE/.ci-artifacts/app-debug.apk"
+          echo "Verified APK: $GITHUB_WORKSPACE/.ci-artifacts/app-debug.apk ($(stat -c%s "$GITHUB_WORKSPACE/.ci-artifacts/app-debug.apk") bytes)"
 
       - name: Enable KVM group permissions
         run: |
@@ -295,7 +295,9 @@ jobs:
           disable-animations: true
           script: |
             set -euo pipefail
-            APK_PATH="/tmp/rea-apk-normalized/app-debug.apk"
+            echo "Emulator script working directory: $PWD"
+            APK_PATH=".ci-artifacts/app-debug.apk"
+            ls -la .ci-artifacts || true
             test -s "$APK_PATH"
             adb wait-for-device
             adb logcat -c
