@@ -1,6 +1,6 @@
 # REA Complete Audit & Implementation Specification — Completion Matrix
 
-**Current App Version:** `2.2.2` (`versionCode: 279`)  
+**Current App Version:** `2.2.3` (`versionCode: 280`)  
 **Android Application ID:** `com.aistudio.apkinspector.vkmqtr`  
 **Authoritative Lockfile:** `package-lock.json`  
 **Release Decision:** **`NO-GO`** *(all in-container batches complete; external CI Kotlin compilation, dependency audit, owner git commit/tag, and physical Android 12–16 device acceptance tests remain pending)*
@@ -29,7 +29,7 @@
 - Build success is never represented as physical-device verification.
 
 ## Remaining External Gates (Why Decision Stays `NO-GO`)
-1. Owner workstation Git commit & signed tag `v2.2.2` (no `.git` directory inside this container).
+1. Owner workstation Git commit & signed tag `v2.2.3` (no `.git` directory inside this container).
 2. Remote GitHub Actions CI run compiling all 10 Kotlin Capacitor plugins & resolving Shizuku `13.1.5` Maven dependencies.
 3. Dependency vulnerability audit (`npm audit`) in CI.
 4. Multi-browser verification matrix (beyond headless Chromium).

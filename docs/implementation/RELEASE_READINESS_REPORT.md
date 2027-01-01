@@ -1,6 +1,6 @@
-# Release Readiness Report — APK Inspector Studio / REA (`2.2.2`)
+# Release Readiness Report — APK Inspector Studio / REA (`2.2.3`)
 
-**Version:** `2.2.2` (`versionCode: 279`, `applicationId: com.aistudio.apkinspector.vkmqtr`)  
+**Version:** `2.2.3` (`versionCode: 280`, `applicationId: com.aistudio.apkinspector.vkmqtr`)  
 **Release Decision:** **`NO-GO`** (pending external CI, AOSP prebuilt archives, Firebase Console SHA registration, and physical Android 12–16 device acceptance tests listed in Section 4)  
 **Package Manager:** `npm` (single authoritative `package-lock.json`; `bun.lock` absent)  
 **Execution Model:** Full-stack React 19 + Vite 6 SPA with Express 5 backend (`server.ts`), optional Firebase Auth/Firestore sync (profiles, notes, chat sessions, team runs), and 10 reproducible Capacitor Android Kotlin plugins under `native/android/plugins/`.
@@ -51,13 +51,13 @@
 | AOSP Prebuilt Static Libs (`librea_aapt2.so`) | **`NO-GO` (Pending External Artifact)** | Supply prebuilt AOSP AAPT2 static archives and `android.jar` fixture to `.github/workflows/aapt2-ndk-build.yml` for `arm64-v8a`, `armeabi-v7a`, and `x86_64`. On-device AAPT2 remains fail-closed until packaged. |
 | Firebase Console Android SHA-1 / SHA-256 | **`NO-GO` (Pending Console Config)** | Register release and debug Android SHA-1/SHA-256 fingerprints in Firebase Console for live native Google Sign-In on physical devices. |
 | Physical Android 12–16 Device Acceptance | **`NO-GO` (Pending Hardware)** | Execute `docs/device-tests/PHYSICAL_DEVICE_ACCEPTANCE_TEMPLATE.md` across Android 12–16 devices (PackageInstaller, Shizuku, MediaProjection, Credential Manager, and on-device build/sign). |
-| Git Repository / Release Tag | **`NO-GO` (No `.git` in Container)** | Commit, push, and tag `v2.2.2` from the repository owner's workstation. |
+| Git Repository / Release Tag | **`NO-GO` (No `.git` in Container)** | Commit, push, and tag `v2.2.3` from the repository owner's workstation. |
 
 ---
 
 ## 5. Key Parity Counts
 
-- **Version:** `2.2.2` (`versionCode: 279`)
+- **Version:** `2.2.3` (`versionCode: 280`)
 - **AI Tools:** `64` (`47` client / `17` server)
 - **Native Kotlin Plugins:** `10` (`native/android/plugins/`)
 - **Native Services / Receivers:** `3` services + `1` non-exported receiver

@@ -1023,6 +1023,7 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         apiLevel: { type: 'integer', description: 'Optional Android API level (14–36, default 26).' },
         classes: {
           type: 'array',
+          items: { type: 'string' },
           description: 'Optional Dalvik class descriptor filter (e.g., `["Lcom/example/MainActivity;"]`).',
         },
       },
@@ -1040,7 +1041,11 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         projectId: { type: 'string', description: 'Optional project ID (defaults to active project).' },
         snapshotId: { type: 'string', description: 'Safe build snapshot identifier inside app-private workspace.' },
         smaliDirRelativePath: { type: 'string', description: 'Relative path to a directory containing `.smali` files (e.g., `smali`).' },
-        smaliRelativePaths: { type: 'array', description: 'Optional explicit array of `.smali` relative paths (used if smaliDirRelativePath is omitted).' },
+        smaliRelativePaths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional explicit array of snapshot-relative `.smali` paths (e.g., `["staging/smali/Main.smali"]`, used if smaliDirRelativePath is omitted).',
+        },
         outputDexRelativePath: { type: 'string', description: 'Optional output DEX relative path (default `classes.dex`).' },
         apiLevel: { type: 'integer', description: 'Optional Android API level (14–36, default 26).' },
       },
@@ -1112,6 +1117,14 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         includeBaseApk: { type: 'boolean', description: 'Stage active project base APK bytes as staging/base.apk (default true).' },
         files: {
           type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              relativePath: { type: 'string', description: 'Snapshot-relative path under staging/ (e.g., `smali/Main.smali`).' },
+              content: { type: 'string', description: 'UTF-8 file content.' },
+            },
+            required: ['relativePath', 'content'],
+          },
           description: 'Optional array of { relativePath, content } UTF-8 text files to stage safely inside the snapshot.',
         },
       },
@@ -1132,6 +1145,15 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         outputRelativePath: { type: 'string', description: 'Output unsigned APK relative path inside the snapshot.' },
         dexEntries: {
           type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              entryName: { type: 'string', description: 'ZIP entry name inside the APK (e.g., `classes.dex` or `classes2.dex`).' },
+              relativePath: { type: 'string', description: 'Snapshot-relative DEX file path (e.g., `out/classes.dex`).' },
+              expectedSha256: { type: 'string', description: 'Optional 64-char hex SHA-256 checksum.' },
+            },
+            required: ['entryName', 'relativePath'],
+          },
           description: 'Optional array of { entryName, relativePath, expectedSha256? } DEX entries to inject (multidex supported).',
         },
         overlayApkRelativePath: { type: 'string', description: 'Optional linked resources overlay APK relative path (e.g., `out/resources.ap_`).' },
@@ -1179,7 +1201,11 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         projectId: { type: 'string', description: 'Optional project ID (defaults to active project).' },
         snapshotId: { type: 'string', description: 'Safe build snapshot identifier.' },
         operationId: { type: 'string', description: 'Optional unique operation ID for cancellation tracking.' },
-        inputFiles: { type: 'array', description: 'Array of scoped resource file paths inside the snapshot.' },
+        inputFiles: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Array of scoped resource file paths inside the snapshot.',
+        },
         resourceRoot: { type: 'string', description: 'Scoped resource root directory (default `staging/res`).' },
         outputDirectory: { type: 'string', description: 'Scoped output directory for compiled .flat files (default `out/compiled_res`).' },
       },
@@ -1197,7 +1223,11 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         projectId: { type: 'string', description: 'Optional project ID (defaults to active project).' },
         snapshotId: { type: 'string', description: 'Safe build snapshot identifier.' },
         operationId: { type: 'string', description: 'Optional unique operation ID.' },
-        compiledResourceFiles: { type: 'array', description: 'Scoped compiled .flat file paths inside the snapshot.' },
+        compiledResourceFiles: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Scoped compiled .flat file paths inside the snapshot.',
+        },
         manifest: { type: 'string', description: 'Scoped manifest relative path (default `staging/AndroidManifest.xml`).' },
         androidJar: { type: 'string', description: 'Scoped android.jar framework relative path (default `staging/android.jar`).' },
         outputApk: { type: 'string', description: 'Scoped output resource overlay APK path (default `out/resources.ap_`).' },

@@ -2934,15 +2934,35 @@ export async function executeReaTool(
       }
 
       case 'native_disassemble_dex': {
+        const isSafeRel = (p: string): boolean => {
+          const clean = p.trim().replaceAll('\\', '/');
+          return (
+            clean.length > 0 &&
+            !clean.startsWith('/') &&
+            !clean.includes('\0') &&
+            !clean.split('/').some((seg) => seg === '..' || seg === '.')
+          );
+        };
+        const normalizeSnapRel = (raw: string, pid: string, sid: string): string => {
+          const clean = raw.trim().replaceAll('\\', '/');
+          const prefix = `projects/${pid}/builds/${sid}/`;
+          return pid && sid && clean.startsWith(prefix) ? clean.slice(prefix.length) : clean;
+        };
         const project = resolveProject(ctx, args.projectId);
         const projectId = asString(args.projectId).trim() || project?.id || '';
         const snapshotId = asString(args.snapshotId).trim();
-        const inputDexRelativePath = asString(args.inputDexRelativePath).trim();
-        if (!projectId || !snapshotId || !inputDexRelativePath) {
+        const rawInputDex = asString(args.inputDexRelativePath).trim();
+        const inputDexRelativePath = normalizeSnapRel(rawInputDex, projectId, snapshotId);
+        const outputDirRelativePath = normalizeSnapRel(
+          asString(args.outputDirRelativePath).trim() || 'smali',
+          projectId,
+          snapshotId,
+        );
+        if (!projectId || !snapshotId || !isSafeRel(rawInputDex) || !isSafeRel(inputDexRelativePath) || !isSafeRel(outputDirRelativePath)) {
           return {
             ok: false,
             summary: 'Missing projectId, snapshotId, or inputDexRelativePath.',
-            data: { error: 'Provide snapshotId and inputDexRelativePath (and select/pass projectId).' },
+            data: { error: 'Provide snapshotId and safe inputDexRelativePath (and select/pass projectId).' },
           };
         }
         const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
@@ -2951,7 +2971,7 @@ export async function executeReaTool(
           projectId,
           snapshotId,
           inputDexRelativePath,
-          outputDirRelativePath: asString(args.outputDirRelativePath).trim() || 'smali',
+          outputDirRelativePath,
           ...(typeof args.apiLevel === 'number' ? { apiLevel: Math.floor(args.apiLevel) } : {}),
           ...(Array.isArray(args.classes)
             ? { classes: args.classes.filter((c): c is string => typeof c === 'string' && c.trim().length > 0) }
@@ -2973,18 +2993,47 @@ export async function executeReaTool(
       }
 
       case 'native_assemble_smali': {
+        const isSafeRel = (p: string): boolean => {
+          const clean = p.trim().replaceAll('\\', '/');
+          return (
+            clean.length > 0 &&
+            !clean.startsWith('/') &&
+            !clean.includes('\0') &&
+            !clean.split('/').some((seg) => seg === '..' || seg === '.')
+          );
+        };
+        const normalizeSnapRel = (raw: string, pid: string, sid: string): string => {
+          const clean = raw.trim().replaceAll('\\', '/');
+          const prefix = `projects/${pid}/builds/${sid}/`;
+          return pid && sid && clean.startsWith(prefix) ? clean.slice(prefix.length) : clean;
+        };
         const project = resolveProject(ctx, args.projectId);
         const projectId = asString(args.projectId).trim() || project?.id || '';
         const snapshotId = asString(args.snapshotId).trim();
-        const smaliDirRelativePath = asString(args.smaliDirRelativePath).trim() || undefined;
-        const smaliRelativePaths = Array.isArray(args.smaliRelativePaths)
+        const rawSmaliDir = asString(args.smaliDirRelativePath).trim();
+        const smaliDirRelativePath = rawSmaliDir ? normalizeSnapRel(rawSmaliDir, projectId, snapshotId) : undefined;
+        const rawSmaliPaths = Array.isArray(args.smaliRelativePaths)
           ? args.smaliRelativePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
           : undefined;
-        if (!projectId || !snapshotId || (!smaliDirRelativePath && (!smaliRelativePaths || smaliRelativePaths.length === 0))) {
+        const smaliRelativePaths = rawSmaliPaths?.map((p) => normalizeSnapRel(p, projectId, snapshotId));
+        const outputDexRelativePath = normalizeSnapRel(
+          asString(args.outputDexRelativePath).trim() || 'classes.dex',
+          projectId,
+          snapshotId,
+        );
+        if (
+          !projectId ||
+          !snapshotId ||
+          (!smaliDirRelativePath && (!smaliRelativePaths || smaliRelativePaths.length === 0)) ||
+          (rawSmaliDir && (!isSafeRel(rawSmaliDir) || !smaliDirRelativePath || !isSafeRel(smaliDirRelativePath))) ||
+          (rawSmaliPaths && !rawSmaliPaths.every(isSafeRel)) ||
+          (smaliRelativePaths && !smaliRelativePaths.every(isSafeRel)) ||
+          !isSafeRel(outputDexRelativePath)
+        ) {
           return {
             ok: false,
             summary: 'Missing projectId, snapshotId, or Smali input paths.',
-            data: { error: 'Provide snapshotId and either smaliDirRelativePath or smaliRelativePaths.' },
+            data: { error: 'Provide snapshotId and safe smaliDirRelativePath or smaliRelativePaths.' },
           };
         }
         const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
@@ -2994,7 +3043,7 @@ export async function executeReaTool(
           snapshotId,
           smaliDirRelativePath,
           smaliRelativePaths,
-          outputDexRelativePath: asString(args.outputDexRelativePath).trim() || 'classes.dex',
+          outputDexRelativePath,
           ...(typeof args.apiLevel === 'number' ? { apiLevel: Math.floor(args.apiLevel) } : {}),
         });
         if (!res.ok) {
@@ -3016,8 +3065,13 @@ export async function executeReaTool(
         const project = resolveProject(ctx, args.projectId);
         const projectId = asString(args.projectId).trim() || project?.id || '';
         const snapshotId = asString(args.snapshotId).trim();
-        const inputRelativePath = asString(args.inputRelativePath).trim();
-        const outputRelativePath = asString(args.outputRelativePath).trim();
+        const snapPrefix = `projects/${projectId}/builds/${snapshotId}/`;
+        const norm = (raw: string): string => {
+          const clean = raw.trim().replaceAll('\\', '/');
+          return projectId && snapshotId && clean.startsWith(snapPrefix) ? clean.slice(snapPrefix.length) : clean;
+        };
+        const inputRelativePath = norm(asString(args.inputRelativePath));
+        const outputRelativePath = norm(asString(args.outputRelativePath));
         if (!projectId || !snapshotId || !inputRelativePath || !outputRelativePath) {
           return {
             ok: false,
@@ -3064,8 +3118,13 @@ export async function executeReaTool(
         const project = resolveProject(ctx, args.projectId);
         const projectId = asString(args.projectId).trim() || project?.id || '';
         const snapshotId = asString(args.snapshotId).trim();
-        const inputRelativePath = asString(args.inputRelativePath).trim();
-        const outputRelativePath = asString(args.outputRelativePath).trim();
+        const snapPrefix = `projects/${projectId}/builds/${snapshotId}/`;
+        const norm = (raw: string): string => {
+          const clean = raw.trim().replaceAll('\\', '/');
+          return projectId && snapshotId && clean.startsWith(snapPrefix) ? clean.slice(snapPrefix.length) : clean;
+        };
+        const inputRelativePath = norm(asString(args.inputRelativePath));
+        const outputRelativePath = norm(asString(args.outputRelativePath));
         const keyAlias = asString(args.keyAlias).trim();
         if (!projectId || !snapshotId || !inputRelativePath || !outputRelativePath || !keyAlias) {
           return {
@@ -3106,7 +3165,11 @@ export async function executeReaTool(
         const project = resolveProject(ctx, args.projectId);
         const projectId = asString(args.projectId).trim() || project?.id || '';
         const snapshotId = asString(args.snapshotId).trim();
-        const targetRelativePath = asString(args.targetRelativePath).trim();
+        const snapPrefix = `projects/${projectId}/builds/${snapshotId}/`;
+        const rawTarget = asString(args.targetRelativePath).trim().replaceAll('\\', '/');
+        const targetRelativePath = projectId && snapshotId && rawTarget.startsWith(snapPrefix)
+          ? rawTarget.slice(snapPrefix.length)
+          : rawTarget;
         if (!projectId || !snapshotId || !targetRelativePath) {
           return {
             ok: false,
@@ -3165,7 +3228,14 @@ export async function executeReaTool(
             data: { code: 'NATIVE_BRIDGE_UNAVAILABLE', error: 'Native Android workspace is unavailable in this browser runtime.' },
           };
         }
-        const staged: Array<{ relativePath: string; sha256Hex: string; totalBytes: number }> = [];
+        const staged: Array<{
+          relativePath: string;
+          snapshotRelativePath: string;
+          sha256Hex: string;
+          totalBytes: number;
+        }> = [];
+        let baseApkRelativePath: string | undefined;
+        const stagedSmaliPaths: string[] = [];
         if (args.includeBaseApk !== false && project) {
           const apkBytes = ctx.loadProjectApkBytes
             ? await ctx.loadProjectApkBytes(project)
@@ -3185,8 +3255,10 @@ export async function executeReaTool(
                 data: { code: baseRes.code, error: redactPotentialSecrets(baseRes.message) },
               };
             }
+            baseApkRelativePath = 'staging/base.apk';
             staged.push({
               relativePath: baseRes.data.relativePath,
+              snapshotRelativePath: 'staging/base.apk',
               sha256Hex: baseRes.data.sha256Hex,
               totalBytes: baseRes.data.totalBytes,
             });
@@ -3227,8 +3299,13 @@ export async function executeReaTool(
               data: { code: fRes.code, error: redactPotentialSecrets(fRes.message) },
             };
           }
+          const snapshotRelativePath = `staging/${stagingRelPath}`;
+          if (stagingRelPath.endsWith('.smali')) {
+            stagedSmaliPaths.push(snapshotRelativePath);
+          }
           staged.push({
             relativePath: fRes.data.relativePath,
+            snapshotRelativePath,
             sha256Hex: fRes.data.sha256Hex,
             totalBytes: fRes.data.totalBytes,
           });
@@ -3241,10 +3318,19 @@ export async function executeReaTool(
           };
         }
         ctx.recordActivity('AI Staged Native Build Snapshot', `${snapshotId} (${staged.length} file(s))`);
+        const summaryParts = [`Staged ${staged.length} file(s) into native snapshot "${snapshotId}"`];
+        if (baseApkRelativePath) summaryParts.push(`base APK at "${baseApkRelativePath}"`);
+        if (stagedSmaliPaths.length > 0) summaryParts.push(`${stagedSmaliPaths.length} .smali file(s)`);
         return {
           ok: true,
-          summary: `Staged ${staged.length} file(s) into native snapshot "${snapshotId}".`,
-          data: { projectId, snapshotId, stagedFiles: staged },
+          summary: `${summaryParts.join(', ')}. Use snapshotRelativePath values with native_assemble_smali, native_package_apk, native_zipalign_apk, native_sign_apk, and native_verify_apk.`,
+          data: {
+            projectId,
+            snapshotId,
+            ...(baseApkRelativePath ? { baseApkRelativePath } : {}),
+            ...(stagedSmaliPaths.length > 0 ? { stagedSmaliPaths } : {}),
+            stagedFiles: staged,
+          },
         };
       }
 
@@ -3261,17 +3347,32 @@ export async function executeReaTool(
         const project = resolveProject(ctx, args.projectId);
         const projectId = asString(args.projectId).trim() || project?.id || '';
         const snapshotId = asString(args.snapshotId).trim();
-        const baseApkRelativePath = asString(args.baseApkRelativePath).trim();
-        const outputRelativePath = asString(args.outputRelativePath).trim();
-        const overlayApkRelativePath = asString(args.overlayApkRelativePath).trim() || undefined;
-        if (!projectId || !snapshotId || !isSafeRel(baseApkRelativePath) || !isSafeRel(outputRelativePath)) {
+        const snapPrefix = `projects/${projectId}/builds/${snapshotId}/`;
+        const norm = (raw: string): string => {
+          const clean = raw.trim().replaceAll('\\', '/');
+          return projectId && snapshotId && clean.startsWith(snapPrefix) ? clean.slice(snapPrefix.length) : clean;
+        };
+        const rawBaseApk = asString(args.baseApkRelativePath).trim();
+        const rawOutput = asString(args.outputRelativePath).trim();
+        const rawOverlay = asString(args.overlayApkRelativePath).trim();
+        const baseApkRelativePath = norm(rawBaseApk);
+        const outputRelativePath = norm(rawOutput);
+        const overlayApkRelativePath = rawOverlay ? norm(rawOverlay) : undefined;
+        if (
+          !projectId ||
+          !snapshotId ||
+          !isSafeRel(rawBaseApk) ||
+          !isSafeRel(baseApkRelativePath) ||
+          !isSafeRel(rawOutput) ||
+          !isSafeRel(outputRelativePath)
+        ) {
           return {
             ok: false,
             summary: 'Invalid or missing snapshot/APK relative path.',
             data: { code: 'UNSAFE_PATH', error: 'Provide safe relative paths for baseApkRelativePath and outputRelativePath.' },
           };
         }
-        if (overlayApkRelativePath && !isSafeRel(overlayApkRelativePath)) {
+        if (rawOverlay && (!isSafeRel(rawOverlay) || !overlayApkRelativePath || !isSafeRel(overlayApkRelativePath))) {
           return {
             ok: false,
             summary: 'Unsafe overlayApkRelativePath.',
@@ -3281,14 +3382,19 @@ export async function executeReaTool(
         const dexEntries = Array.isArray(args.dexEntries)
           ? args.dexEntries
               .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
-              .map((e) => ({
-                entryName: asString(e.entryName).trim(),
-                relativePath: asString(e.relativePath).trim(),
-                ...(typeof e.expectedSha256 === 'string' && e.expectedSha256.trim()
-                  ? { expectedSha256: e.expectedSha256.trim() }
-                  : {}),
-              }))
-              .filter((e) => e.entryName && isSafeRel(e.relativePath))
+              .map((e) => {
+                const rawEntryPath = asString(e.relativePath).trim();
+                return {
+                  entryName: asString(e.entryName).trim(),
+                  rawEntryPath,
+                  relativePath: norm(rawEntryPath),
+                  ...(typeof e.expectedSha256 === 'string' && e.expectedSha256.trim()
+                    ? { expectedSha256: e.expectedSha256.trim() }
+                    : {}),
+                };
+              })
+              .filter((e) => e.entryName && isSafeRel(e.rawEntryPath) && isSafeRel(e.relativePath))
+              .map(({ rawEntryPath: _raw, ...rest }) => rest)
           : [];
         const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
         if (typeof bridge.packageApk !== 'function') {

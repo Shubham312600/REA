@@ -635,7 +635,7 @@ export class MultiAgentOrchestrator {
               taskId: 'task_dev_compile',
               agent: 'developer',
               title: 'Compile, Align, Sign & Verify APK',
-              objective: `Run the on-device pure-JVM rebuild pipeline: probe native_check_toolchain first (confirm dexAndSignReady), stage the active APK via native_stage_snapshot and record its SHA-256, assemble Smali with native_assemble_smali, package via native_package_apk (keep resources.arsc uncompressed and strip stale META-INF signatures), align via native_zipalign_apk (4-byte + 16 KiB), inspect keystore aliases via native_list_keystore_aliases, sign via native_sign_apk (v2/v3; approval required), and verify via native_verify_apk. Report checksums, signer certificate SHA-256, and verified signing schemes. Request: ${reqText.slice(0, 300)}`,
+              objective: `Run the on-device pure-JVM rebuild pipeline to completion without stopping early: (1) probe native_check_toolchain and confirm dexAndSignReady, (2) stage the active APK (and any Smali working-copy files via files[]) with native_stage_snapshot and use the returned snapshotRelativePath values (e.g. "staging/base.apk"), (3) assemble Smali with native_assemble_smali, (4) package via native_package_apk (keep resources.arsc uncompressed and strip stale META-INF signatures), (5) align via native_zipalign_apk (4-byte + 16 KiB), (6) list keystore aliases via native_list_keystore_aliases (or create one via native_generate_keystore_key if none exists), (7) sign via native_sign_apk (v2/v3; approval required in non-Level-4 modes, already policy-authorized at Level 4 for passwordless ANDROID_KEYSTORE aliases), and (8) verify via native_verify_apk. Report checksums, signer certificate SHA-256, and verified signing schemes. Request: ${reqText.slice(0, 300)}`,
               dependsOn: [devId],
               priority: 'high',
               readOnly: false,
@@ -1254,6 +1254,8 @@ export class MultiAgentOrchestrator {
     const seenToolResults: Array<{ name: string; ok: boolean; summary: string }> = [];
     const observedToolExecutions: ObservedToolExecution[] = [];
     const clientToolTimeoutMs = Math.max(15_000, Math.min(120_000, run.budget.perCallTimeoutMs * 2));
+    let missingToolNudges = 0;
+    const maxMissingToolNudges = 2;
 
     for (let round = 0; round < maxRounds; round += 1) {
       const invocation = await this.agentInvoker({
@@ -1520,6 +1522,38 @@ export class MultiAgentOrchestrator {
       }
 
       if (functionCalls.length === 0) {
+        if (task.taskId === 'task_dev_compile' && round + 1 < maxRounds && missingToolNudges < maxMissingToolNudges) {
+          const interimCheck = evaluateTaskCompletionEvidence({
+            taskId: task.taskId,
+            requiredTools: task.requiredTools,
+            executions: observedToolExecutions,
+          });
+          if (
+            !interimCheck.ok &&
+            interimCheck.executionMode === 'native_jvm' &&
+            interimCheck.missingTools.length > 0
+          ) {
+            missingToolNudges += 1;
+            const nudgeText = `You stopped before executing all required on-device pure-JVM build tools. Missing required tools: ${interimCheck.missingTools.join(', ')}. Use snapshot-relative paths from native_stage_snapshot (snapshotRelativePath, e.g. "staging/base.apk" and "staging/smali/..."). At Autonomy Level 4, native_sign_apk with a passwordless ANDROID_KEYSTORE alias is already policy-authorized (if native_list_keystore_aliases returns no aliases, call native_generate_keystore_key). Continue now by calling the next required tool, or if genuinely blocked explain the exact tool error.`;
+            workingSteps.push({
+              type: 'user_input',
+              content: [{ type: 'text', text: nudgeText }],
+            });
+            await this.store.appendEvent({
+              id: this.nextId('evt'),
+              runId: run.id,
+              taskId: task.taskId,
+              agentId: task.assignedAgent,
+              eventType: 'AGENT_PROGRESS',
+              safePayload: {
+                message: `Continuing compile pipeline (${missingToolNudges}/${maxMissingToolNudges}) — missing: ${interimCheck.missingTools.join(', ')}`,
+                missingTools: interimCheck.missingTools,
+              },
+              createdAt: roundFinishIso,
+            });
+            continue;
+          }
+        }
         break;
       }
 
@@ -1695,12 +1729,23 @@ export class MultiAgentOrchestrator {
     });
 
     if (!completionCheck.ok) {
+      const failedHelperNotes = observedToolExecutions
+        .filter(
+          (e) =>
+            !e.ok &&
+            (e.toolName === 'native_disassemble_dex' ||
+              e.toolName === 'native_list_keystore_aliases' ||
+              e.toolName === 'native_generate_keystore_key'),
+        )
+        .slice(-3)
+        .map((e) => `Prerequisite tool "${e.toolName}" failed: ${e.error ?? e.summary}.`);
+      const helperHint = failedHelperNotes.length > 0 ? ` ${failedHelperNotes.join(' ')}` : '';
       const unreachableHint = completionCheck.reasons.some((r) =>
         /WORKER_UNREACHABLE/i.test(r),
       )
         ? ' Next step: start the remote Codespaces rebuild worker and verify REA_REBUILD_WORKER_URL / REA_REBUILD_BEARER_TOKEN, or retry on Android using the on-device pure-JVM pipeline (native_check_toolchain -> native_stage_snapshot -> native_assemble_smali -> native_package_apk -> native_zipalign_apk -> native_sign_apk -> native_verify_apk).'
         : '';
-      const errorMsg = `Task "${task.title}" blocked from completion — missing required verified execution evidence: ${completionCheck.reasons.join(' ')}${unreachableHint}`;
+      const errorMsg = `Task "${task.title}" blocked from completion — missing required verified execution evidence: ${completionCheck.reasons.join(' ')}${helperHint}${unreachableHint}`;
       await this.store.appendEvent({
         id: this.nextId('evt'),
         runId: run.id,

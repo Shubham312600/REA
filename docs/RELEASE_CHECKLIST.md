@@ -1,11 +1,11 @@
-# Production Release Checklist — APK Inspector Studio / REA (`2.2.2`, `versionCode: 279`)
+# Production Release Checklist — APK Inspector Studio / REA (`2.2.3`, `versionCode: 280`)
 
 **Decision Rule:** Public production promotion decision remains **`NO-GO`** until every unchecked external/device gate below has verified evidence.
 
 ## Gate A — Repository Integrity
 - [ ] Release branch created from intended `main` commit *(BLOCKED in container: no `.git` repository present; commit/tag from owner workstation)*
 - [ ] Working tree and commit SHA recorded *(BLOCKED in container: no `.git` repository present)*
-- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`2.2.2` / `versionCode: 279`)
+- [x] Version parity verified across `package.json`, `src/core/security.ts`, `src/engines/testingLabEngine.ts`, docs, and tests (`2.2.3` / `versionCode: 280`)
 - [x] Authoritative frozen lockfile enforced (`package-lock.json` via `npm ci` across `ci.yml`, `android-candidate.yml`, `android-apk.yml`, `render.yaml`, and `server/rebuild/Dockerfile`)
 - [x] No secrets, private keys, or test credentials in source (`src/`, `native/android/plugins/`, and `index.html` scanned)
 
@@ -53,4 +53,4 @@
 3. IndexedDB schemas remain backward-compatible so existing browser-local project data remains readable without destructive migration.
 
 ## Current Release Decision: **`NO-GO`** (Browser Workstation Complete & Verified; External CI / Device Gates Pending)
-All in-container deliverables through **Local Android Execution Batches 0–18 (including Batch 18 owner-directed Remote Emulator Retirement)**, **REA Spec Batches 1–10**, **Autonomous APK Build Pipeline Batches 1–15**, **Mobile-First Hardening Batches 1–9**, **Audit Closure Batches 1–2**, **v2.2.0 CI/CD, Streaming Backend, Decompiler & Orchestrator Hardening**, **v2.2.1 Team AI Native Pure-JVM Compile Routing & Fallback Hardening**, and **v2.2.2 Native Snapshot Staging `offsetBytes` & Path Normalization Fix** pass for **`2.2.2` (`versionCode: 279`)**. Public production promotion remains **`NO-GO`** until external gates (git commit/tag `v2.2.2`, signed release APK verification, AOSP AAPT2 NDK prebuilts, multi-browser matrix, optional host rebuild worker deployment, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device testing) are completed.
+All in-container deliverables through **Local Android Execution Batches 0–18 (including Batch 18 owner-directed Remote Emulator Retirement)**, **REA Spec Batches 1–10**, **Autonomous APK Build Pipeline Batches 1–15**, **Mobile-First Hardening Batches 1–9**, **Audit Closure Batches 1–2**, **v2.2.0 CI/CD, Streaming Backend, Decompiler & Orchestrator Hardening**, **v2.2.1 Team AI Native Pure-JVM Compile Routing & Fallback Hardening**, and **v2.2.3 Native Snapshot Staging `offsetBytes` & Path Normalization Fix** pass for **`2.2.3` (`versionCode: 280`)**. Public production promotion remains **`NO-GO`** until external gates (git commit/tag `v2.2.3`, signed release APK verification, AOSP AAPT2 NDK prebuilts, multi-browser matrix, optional host rebuild worker deployment, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device testing) are completed.

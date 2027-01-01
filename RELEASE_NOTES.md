@@ -1,4 +1,13 @@
-# REA v2.2.2 (`versionCode: 279`, tag `v2.2.2`)
+# REA v2.2.3 (`versionCode: 280`, tag `v2.2.3`)
+
+- **Version:** `2.2.3` (`versionCode: 280`, tag `v2.2.3`)
+- **Release `v2.2.3` — Post-Staging Pure-JVM Pipeline Continuation, Path Normalization & Tool Schema Fix:**
+  - **Snapshot-Relative Path Handoff (`src/features/ai/reaToolExecutor.ts`):** `native_stage_snapshot` now returns explicit `snapshotRelativePath` entries (e.g., `staging/base.apk`, `staging/smali/...`), `baseApkRelativePath`, and `stagedSmaliPaths`, and downstream native tools (`native_disassemble_dex`, `native_assemble_smali`, `native_package_apk`, `native_zipalign_apk`, `native_sign_apk`, `native_verify_apk`) safely normalize workspace-root-relative `projects/<projectId>/builds/<snapshotId>/...` paths while preserving strict traversal guards.
+  - **JSON Schema Items (`src/features/ai/reaAgentTools.ts`):** Added explicit `items` schemas to all 6 array parameters across `native_disassemble_dex`, `native_assemble_smali`, `native_stage_snapshot`, `native_package_apk`, `native_compile_resources`, and `native_link_resources`.
+  - **Orchestrator Continuation & Prerequisite Diagnostics (`server/multiAgent/orchestrator.ts`):** Clarified the Level 4 native compile objective (retaining approval-gated wording while documenting Level 4 authorization for passwordless `ANDROID_KEYSTORE` signing), prevented silent premature exit on text-only replies while native pure-JVM required tools remain missing (bounded to 2 continuation nudges), and surfaced failed prerequisite tool errors (`native_disassemble_dex`, `native_list_keystore_aliases`, `native_generate_keystore_key`) directly in the compile-task failure summary.
+  - Release decision remains **`NO-GO`** pending external gates (GitHub Actions Kotlin compilation & signed APK build for `v2.2.3`, AOSP prebuilt static libs for real `librea_aapt2.so`, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests).
+
+## Previous Release — REA v2.2.2 (`versionCode: 279`, tag `v2.2.2`)
 
 - **Version:** `2.2.2` (`versionCode: 279`, tag `v2.2.2`)
 - **Release `v2.2.2` — Native Snapshot Staging `offsetBytes` & Path Normalization Fix:**
