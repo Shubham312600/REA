@@ -221,6 +221,7 @@ describe('Rebuild Batch 6 — Split APKs, Completeness Ledger Wiring, Observabil
     const ci = fs.readFileSync('.github/workflows/ci.yml', 'utf8');
     assert.match(ci, /android-emulator-smoke:/);
     assert.match(ci, /reactivecircus\/android-emulator-runner@v2/);
+    assert.match(ci, /script:\s+bash \/tmp\/rea-emulator-smoke\.sh/);
     assert.match(ci, /adb install -r/);
     assert.match(ci, /FATAL EXCEPTION/);
 

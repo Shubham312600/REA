@@ -286,6 +286,30 @@ jobs:
           sudo udevadm control --reload-rules || true
           sudo udevadm trigger --name-match=kvm || true
 
+      - name: Write emulator smoke-test script
+        shell: bash
+        run: |
+          cat <<'EOF' > /tmp/rea-emulator-smoke.sh
+          #!/usr/bin/env bash
+          set -euo pipefail
+          echo "Emulator script working directory: $PWD"
+          APK_PATH="${GITHUB_WORKSPACE:-$PWD}/.ci-artifacts/app-debug.apk"
+          ls -la "${GITHUB_WORKSPACE:-$PWD}/.ci-artifacts" || true
+          test -s "$APK_PATH"
+          adb wait-for-device
+          adb logcat -c
+          adb install -r "$APK_PATH"
+          adb shell pm path com.aistudio.apkinspector.vkmqtr
+          adb shell monkey -p com.aistudio.apkinspector.vkmqtr -c android.intent.category.LAUNCHER 1
+          sleep 5
+          if adb logcat -d -s AndroidRuntime:E | grep -q "FATAL EXCEPTION"; then
+            adb logcat -d -s AndroidRuntime:E
+            exit 1
+          fi
+          EOF
+          chmod +x /tmp/rea-emulator-smoke.sh
+          bash -n /tmp/rea-emulator-smoke.sh
+
       - name: Boot API 34 emulator, install & launch debug APK
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -293,20 +317,4 @@ jobs:
           arch: x86_64
           target: default
           disable-animations: true
-          script: |
-            set -euo pipefail
-            echo "Emulator script working directory: $PWD"
-            APK_PATH=".ci-artifacts/app-debug.apk"
-            ls -la .ci-artifacts || true
-            test -s "$APK_PATH"
-            adb wait-for-device
-            adb logcat -c
-            adb install -r "$APK_PATH"
-            adb shell pm path com.aistudio.apkinspector.vkmqtr
-            adb shell monkey -p com.aistudio.apkinspector.vkmqtr -c android.intent.category.LAUNCHER 1
-            sleep 5
-            if adb logcat -d -s AndroidRuntime:E | grep -q "FATAL EXCEPTION"; then
-              adb logcat -d -s AndroidRuntime:E
-              exit 1
-            fi
-
+          script: bash /tmp/rea-emulator-smoke.sh
