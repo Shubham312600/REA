@@ -334,8 +334,9 @@ describe('Remediation Batch 5 — Durable Async Queue, Quotas, Supply-Chain Hard
     const dockerfile = readFileSync('server/rebuild/Dockerfile', 'utf8');
     assert.match(dockerfile, /2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258/);
     assert.match(dockerfile, /c0350abbab5314248dfe2ee0c907def4edd14f6faef1f5d372d3d4abd28f0431/);
-    assert.match(dockerfile, /ARG BAKSMALI_SHA256=""/);
-    assert.match(dockerfile, /ARG SMALI_SHA256=""/);
+    assert.match(dockerfile, /ARG BAKSMALI_SHA256="7d6578dfe5c44f1984b64268e91834432b0942d49e08186a501039dd92b58213"/);
+    assert.match(dockerfile, /ARG SMALI_SHA256="b54c34f7a1b769b1e637f8a26909c68f399c273f3e5cde3e308e91107c135305"/);
+    assert.match(dockerfile, /ARG REQUIRE_SMALI_CHECKSUMS=true/);
     assert.match(dockerfile, /\/opt\/rea-toolchain-digests\.json/);
 
     const ci = readFileSync('.github/workflows/ci.yml', 'utf8');

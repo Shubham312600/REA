@@ -81,7 +81,7 @@ describe('Phase 6 (P0-08): CI, Candidate & Public Release Safety', () => {
 
     // Authoritative frozen lockfile across all 3 workflows (no unpinned npm install)
     for (const [name, content] of [['ci.yml', ci], ['android-candidate.yml', candidate], ['android-apk.yml', release]]) {
-      assert.match(content, /bun install --frozen-lockfile/, `${name} must use frozen bun lockfile`);
+      assert.match(content, /\bnpm ci\b/, `${name} must use frozen npm lockfile via npm ci`);
       assert.equal(/npm install\b/.test(content), false, `${name} must not run unpinned npm install`);
       assert.match(content, /verify-release-policy\.mjs/, `${name} must run release policy verification`);
     }

@@ -18,14 +18,14 @@ function sha256(buf: Buffer): string {
 }
 
 describe('Rebuild Batch 1 — Docker Worker Packaging & Background Queue Runner', () => {
-  it('installs fflate and tsx from committed bun.lock inside a multi-stage Dockerfile with zero global npm install', () => {
+  it('installs fflate and tsx from committed package-lock.json inside a multi-stage Dockerfile with zero global npm install', () => {
     const dockerfile = readFileSync('server/rebuild/Dockerfile', 'utf8');
     const dockerignore = readFileSync('.dockerignore', 'utf8');
     const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
 
-    assert.match(dockerfile, /FROM oven\/bun:1\.2\.15 AS worker-deps/);
-    assert.match(dockerfile, /COPY package\.json bun\.lock \.\//);
-    assert.match(dockerfile, /bun install --frozen-lockfile --production/);
+    assert.match(dockerfile, /FROM node:22-bookworm-slim AS worker-deps/);
+    assert.match(dockerfile, /COPY package\.json package-lock\.json \.\//);
+    assert.match(dockerfile, /npm ci --omit=dev/);
     assert.match(dockerfile, /COPY --from=worker-deps --chown=rea:rea \/deps\/node_modules \.\/node_modules/);
     assert.doesNotMatch(dockerfile, /npm install -g/);
     assert.match(dockerfile, /require\('fflate'\)/);

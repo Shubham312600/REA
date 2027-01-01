@@ -61,7 +61,7 @@ export function WarRoomQualityTools({
   // Supply-Chain Audit state
   const [pkgJson, setPkgJson] = useState('');
   const [prevPkgJson, setPrevPkgJson] = useState('');
-  const [lockfileNames, setLockfileNames] = useState('bun.lock');
+  const [lockfileNames, setLockfileNames] = useState('package-lock.json');
   const [gradlePath, setGradlePath] = useState('android/app/build.gradle.kts');
   const [gradleContent, setGradleContent] = useState('');
   const [enableLiveAdvisories, setEnableLiveAdvisories] = useState(false);
@@ -597,7 +597,7 @@ export function WarRoomQualityTools({
               type="text"
               value={lockfileNames}
               onChange={(e) => setLockfileNames(e.target.value)}
-              placeholder="bun.lock"
+              placeholder="package-lock.json"
               className="rounded-md border border-outline-variant bg-surface-low px-2.5 py-1.5 text-xs font-mono-code text-ink-primary"
             />
           </label>

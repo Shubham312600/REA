@@ -133,8 +133,9 @@ test('decompilerWorkerClient accepts and forwards nativeBuildBridge option', () 
 test('jobRunner and stageExecutor wire ASSEMBLE_DEX classes.dex into PACKAGE_APK', () => {
   const runnerSrc = readFileSync('server/rebuild/jobRunner.ts', 'utf8');
   const stageSrc = readFileSync('server/rebuild/stageExecutor.ts', 'utf8');
-  assert.match(runnerSrc, /assembledDexRelativePath:\s*assembledDexRel/);
-  assert.match(stageSrc, /entries\['classes\.dex'\]\s*=\s*new Uint8Array\(dexBuf\)/);
+  assert.match(runnerSrc, /assembledDexRelativePath:\s*primaryDexEntry\.relativePath/);
+  assert.match(runnerSrc, /assembledDexEntries/);
+  assert.match(stageSrc, /updateApkArchive\(apkBytes,\s*replacements/);
   assert.match(stageSrc, /consumedAssembledDex:\s*injectedAssembledDex/);
 });
 

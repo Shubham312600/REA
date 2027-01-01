@@ -172,9 +172,9 @@ describe('Batch 1: Durable Production Persistence & Automated Migrations', () =>
     assert.deepEqual(health.missingSqlEnvVars, ['SQL_HOST', 'SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME']);
   });
 
-  it('aligns render.yaml with bun.lock, /api/ai/ready, and discrete SQL_* env vars without DATABASE_URL', () => {
+  it('aligns render.yaml with package-lock.json, /api/ai/ready, and discrete SQL_* env vars without DATABASE_URL', () => {
     const renderYaml = fs.readFileSync('render.yaml', 'utf8');
-    assert.match(renderYaml, /bun install --frozen-lockfile/);
+    assert.match(renderYaml, /npm ci && npm run build/);
     assert.match(renderYaml, /healthCheckPath:\s*\/api\/ai\/ready/);
     assert.match(renderYaml, /REA_REQUIRE_DURABLE_STORE/);
     assert.match(renderYaml, /SQL_HOST/);

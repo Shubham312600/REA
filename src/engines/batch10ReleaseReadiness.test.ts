@@ -54,7 +54,7 @@ describe('Batch 10 — Release Readiness, Truthfulness & Spec Compliance (Sectio
   });
 
   it('enforces authoritative lockfile, app ID preservation, and zero browser storage writes in auth/control room modules', () => {
-    assert.equal(existsSync('bun.lock'), true);
+    assert.equal(existsSync('package-lock.json'), true);
     const noStorageWriteFiles = [
       'src/features/ai/multiAgent/multiAgentClient.ts',
       'src/components/ai/MultiAgentControlRoom.tsx',
@@ -142,23 +142,23 @@ describe('Batch 10 — Release Readiness, Truthfulness & Spec Compliance (Sectio
     assert.equal(bundle.excludedItemCount, 2);
   });
 
-  it('maintains final v2.1.38 (265) version parity and keeps release decision at NO-GO', () => {
+  it('maintains final v2.1.42 (269) version parity and keeps release decision at NO-GO', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
-    assert.equal(pkg.version, '2.1.38');
-    assert.equal(APP_BUILD_INFO.versionName, '2.1.38');
-    assert.equal(APP_BUILD_INFO.versionCode, 265);
-    assert.equal(TESTING_LAB_VERSION, '2.1.38');
+    assert.equal(pkg.version, '2.1.42');
+    assert.equal(APP_BUILD_INFO.versionName, '2.1.42');
+    assert.equal(APP_BUILD_INFO.versionCode, 269);
+    assert.equal(TESTING_LAB_VERSION, '2.1.42');
 
     const checklist = readFileSync('docs/RELEASE_CHECKLIST.md', 'utf8');
-    assert.match(checklist, /2.1.38/);
-    assert.match(checklist, /versionCode: 265/);
+    assert.match(checklist, /2\.1\.42/);
+    assert.match(checklist, /versionCode: 269/);
     assert.match(checklist, /NO-GO/);
 
     const notes = readFileSync('RELEASE_NOTES.md', 'utf8');
-    assert.match(notes, /# REA v2.1.38/);
+    assert.match(notes, /# REA v2\.1\.42/);
     assert.match(notes, /NO-GO/);
 
     const wf = readFileSync('.github/workflows/android-apk.yml', 'utf8');
-    assert.match(wf, /e\.g\., v2.1.38/);
+    assert.match(wf, /e\.g\., v2\.1\.42/);
   });
 });

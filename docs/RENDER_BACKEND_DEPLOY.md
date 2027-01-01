@@ -7,8 +7,8 @@ This repository includes a ready-to-deploy Render Blueprint (`render.yaml`) and 
 1. Push this repository to GitHub.
 2. Open the **Render Dashboard** and select **New → Blueprint** (or **New → Web Service**).
 3. Choose this repository—Render automatically reads `render.yaml`:
-   - **Build Command:** `bun install --frozen-lockfile && bun run build` *(matches `.github/workflows/ci.yml` and `bun.lock`)*
-   - **Start Command:** `bun run start`
+   - **Build Command:** `npm ci && npm run build` *(matches `.github/workflows/ci.yml` and `package-lock.json`)*
+   - **Start Command:** `npm run start`
    - **Health / Readiness Check Path:** `/api/ai/ready` *(returns `503` in production if PostgreSQL is unreachable or missing)*
 4. Set the **Environment Variables** in Render:
    - **Durable PostgreSQL (required in production by default):**

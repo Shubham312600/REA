@@ -55,10 +55,9 @@ describe('Autonomous Rebuild Audit Remediation — Batch 1 (CI Migration Parity 
     assert.match(audit, /PARTIALLY IMPLEMENTED — END-TO-END REBUILD NOT YET ACCEPTANCE-VERIFIED/);
     assert.match(audit, /017_autonomy_level_4_compile\.sql/);
     assert.doesNotMatch(audit, /SOURCE-COMPLETE \(PENDING EXTERNAL CI/);
-    assert.match(audit, /eclipse-temurin:17-jdk-jammy/);
+    assert.match(audit, /eclipse-temurin:21-jdk-jammy/);
     assert.match(audit, /35\.0\.0/);
     assert.match(audit, /2\.10\.0/);
-    assert.match(audit, /2\.5\.2/);
     assert.match(audit, /8\.7\.3/);
     assert.match(audit, /3\.0\.10/);
     assert.match(audit, /NATIVE_AAPT2_EXECUTION_GATED/);

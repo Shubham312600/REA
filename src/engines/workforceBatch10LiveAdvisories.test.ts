@@ -164,7 +164,7 @@ describe('Workforce Batch 10 — Opt-In Live OSV.dev Advisory Provider', () => {
   it('records truthful live_osv, mixed_osv_and_caller, and offline_static provenance in supply-chain reports and router', async () => {
     const offlineReport = auditSupplyChain({
       packageJsonContent: '{"dependencies":{"express":"^4.21.0"}}',
-      lockfileNames: ['bun.lock'],
+      lockfileNames: ['package-lock.json'],
     });
     assert.equal(offlineReport.advisorySource, 'offline_static');
     assert.equal(offlineReport.liveAdvisoryStatus, 'disabled');
@@ -217,7 +217,7 @@ describe('Workforce Batch 10 — Opt-In Live OSV.dev Advisory Provider', () => {
         },
         body: JSON.stringify({
           packageJsonContent: '{"dependencies":{"demo-pkg":"1.0.0"}}',
-          lockfileNames: ['bun.lock'],
+          lockfileNames: ['package-lock.json'],
           enableLiveAdvisories: true,
         }),
       });
@@ -238,7 +238,7 @@ describe('Workforce Batch 10 — Opt-In Live OSV.dev Advisory Provider', () => {
         },
         body: JSON.stringify({
           packageJsonContent: '{"dependencies":{"demo-pkg":"1.0.0"}}',
-          lockfileNames: ['bun.lock'],
+          lockfileNames: ['package-lock.json'],
           enableLiveAdvisories: true,
           advisories: [
             {

@@ -3,8 +3,8 @@ services:
     name: apk-inspector-rea-backend
     runtime: node
     plan: free
-    buildCommand: bun install --frozen-lockfile && bun run build
-    startCommand: bun run start
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start
     healthCheckPath: /api/ai/ready
     envVars:
       - key: NODE_ENV

@@ -16,11 +16,16 @@ describe('Batch 8 — Docker Host Rebuild Worker Recipe & Runtime Smoke', () => 
     assert.match(dockerfile, /CMD \["tsx", "server\/rebuild\/hostServer\.ts"\]/);
     assert.doesNotMatch(dockerfile, /--experimental-strip-types/);
     assert.doesNotMatch(dockerfile, /REA_REBUILD_BEARER_TOKEN=/);
-    assert.match(dockerfile, /bitbucket\.org\/JesusFreke\/smali\/downloads\/baksmali-\$\{SMALI_VERSION\}\.jar/);
-    assert.match(dockerfile, /bitbucket\.org\/JesusFreke\/smali\/downloads\/smali-\$\{SMALI_VERSION\}\.jar/);
+    assert.match(dockerfile, /FROM eclipse-temurin:21-jdk-jammy AS base/);
+    assert.match(dockerfile, /dl\.google\.com\/dl\/android\/maven2\/com\/android\/tools\/smali\/smali-baksmali\/\$\{SMALI_VERSION\}\/smali-baksmali-\$\{SMALI_VERSION\}\.jar/);
+    assert.match(dockerfile, /dl\.google\.com\/dl\/android\/maven2\/com\/android\/tools\/smali\/smali\/\$\{SMALI_VERSION\}\/smali-\$\{SMALI_VERSION\}\.jar/);
+    assert.doesNotMatch(dockerfile, /bitbucket\.org\/JesusFreke\/smali/);
     assert.doesNotMatch(dockerfile, /github\.com\/JesusFreke\/smali\/releases/);
     assert.match(dockerfile, /ARG ANDROID_CMDLINE_TOOLS_SHA256=[a-f0-9]{64}/);
     assert.match(dockerfile, /ARG APKTOOL_SHA256=[a-f0-9]{64}/);
+    assert.match(dockerfile, /ARG SMALI_SHA256="[a-f0-9]{64}"/);
+    assert.match(dockerfile, /ARG BAKSMALI_SHA256="[a-f0-9]{64}"/);
+    assert.match(dockerfile, /ARG REQUIRE_SMALI_CHECKSUMS=true/);
     assert.match(dockerfile, /sha256sum -c -/);
     assert.match(dockerfile, /\/opt\/rea-toolchain-digests\.json/);
     assert.doesNotMatch(dockerfile, /storePassword|keyPassword|PRIVATE KEY/i);

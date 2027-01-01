@@ -10,7 +10,7 @@
  * verification (`VERIFY_OUTPUT`) succeeds.
  */
 
-import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { HostArtifactStore } from './artifactStore';
 import type {
@@ -293,23 +293,66 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
             : undefined;
       }
 
-      let assembledDexRel: string | null = null;
-      let assembledDexSha: string | null = null;
-      const needsDexAssemble =
-        Boolean(job.smaliDirRelativePath?.trim()) ||
-        (job.operations.includes('SMALI_DEX_EDIT') && existsSync(path.join(scratchAbs, 'staging', 'smali')));
-      if (needsDexAssemble) {
+      const assembledDexEntries: Array<{
+        entryName: string;
+        relativePath: string;
+        expectedSha256?: string;
+      }> = [];
+      const expectedDexSha256ByName: Record<string, string> = {};
+
+      const smaliTargets: Array<{ entryName: string; smaliDirRel: string }> = [];
+      if (job.smaliDirRelativePath?.trim()) {
+        smaliTargets.push({
+          entryName: 'classes.dex',
+          smaliDirRel: job.smaliDirRelativePath.trim(),
+        });
+      } else if (job.operations.includes('SMALI_DEX_EDIT')) {
+        const stagingAbs = path.join(scratchAbs, 'staging');
+        if (existsSync(stagingAbs)) {
+          try {
+            const subdirs = readdirSync(stagingAbs, { withFileTypes: true })
+              .filter((d) => d.isDirectory())
+              .map((d) => d.name);
+            const matched: Array<{ index: number; entryName: string; dirName: string }> = [];
+            for (const dirName of subdirs) {
+              if (dirName === 'smali') {
+                matched.push({ index: 1, entryName: 'classes.dex', dirName });
+              } else {
+                const m = /^smali_classes([2-9]|[1-9]\d+)$/.exec(dirName);
+                if (m) {
+                  const idx = Number.parseInt(m[1]!, 10);
+                  matched.push({ index: idx, entryName: `classes${idx}.dex`, dirName });
+                }
+              }
+            }
+            matched.sort((a, b) => a.index - b.index);
+            for (const t of matched) {
+              smaliTargets.push({
+                entryName: t.entryName,
+                smaliDirRel: path.posix.join(stagingRel, t.dirName),
+              });
+            }
+          } catch {
+            if (existsSync(path.join(stagingAbs, 'smali'))) {
+              smaliTargets.push({
+                entryName: 'classes.dex',
+                smaliDirRel: path.posix.join(stagingRel, 'smali'),
+              });
+            }
+          }
+        }
+      }
+
+      for (const target of smaliTargets) {
         if (isAbortError(signal)) return;
-        const smaliDirRel =
-          job.smaliDirRelativePath?.trim() || path.posix.join(stagingRel, 'smali');
-        const outDexRel = path.posix.join(scratchRel, 'classes.dex');
+        const outDexRel = path.posix.join(scratchRel, target.entryName);
         const dexRes = await options.executeStage({
           stage: 'ASSEMBLE_DEX',
           projectId: job.projectId,
           sourceApkSha256: job.sourceApkSha256,
           payload: {
             ownerId: job.ownerId,
-            smaliDirRelativePath: smaliDirRel,
+            smaliDirRelativePath: target.smaliDirRel,
             outputDexRelativePath: outDexRel,
           },
         });
@@ -317,18 +360,27 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
           await fail(dexRes.code, dexRes.message, 'ASSEMBLE_DEX');
           return;
         }
-        assembledDexRel = outDexRel;
-        assembledDexSha =
+        const dexSha =
           typeof dexRes.data.output?.sha256Hex === 'string'
             ? dexRes.data.output.sha256Hex
             : null;
+        if (dexSha) {
+          expectedDexSha256ByName[target.entryName] = dexSha;
+        }
+        assembledDexEntries.push({
+          entryName: target.entryName,
+          relativePath: outDexRel,
+          ...(dexSha ? { expectedSha256: dexSha } : {}),
+        });
         options.queue.recordCheckpoint(job.jobId, {
           stage: 'BUILDING',
-          outputSha256Hex: assembledDexSha,
+          outputSha256Hex: dexSha,
           attempt: (job.retryCount ?? 0) + 1,
-          detail: dexRes.data.detail,
+          detail: `${target.entryName}: ${dexRes.data.detail}`.slice(0, 600),
         });
       }
+
+      const primaryDexEntry = assembledDexEntries.find((d) => d.entryName === 'classes.dex') ?? null;
 
       if (isAbortError(signal)) return;
       const packageRes = await options.executeStage({
@@ -341,8 +393,11 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
           outputApkRelativePath: unsignedApkRel,
           ...(compiledResourcesRel ? { compiledResourcesRelativePath: compiledResourcesRel } : {}),
           ...(compiledResourcesSha ? { expectedCompiledResourcesSha256: compiledResourcesSha } : {}),
-          ...(assembledDexRel ? { assembledDexRelativePath: assembledDexRel } : {}),
-          ...(assembledDexSha ? { expectedAssembledDexSha256: assembledDexSha } : {}),
+          ...(primaryDexEntry ? { assembledDexRelativePath: primaryDexEntry.relativePath } : {}),
+          ...(primaryDexEntry?.expectedSha256
+            ? { expectedAssembledDexSha256: primaryDexEntry.expectedSha256 }
+            : {}),
+          ...(assembledDexEntries.length > 0 ? { assembledDexEntries } : {}),
         },
       });
       if (!packageRes.ok) {
@@ -447,6 +502,7 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
           checkAlignment: true,
           alignNative16Kb: true,
           ...(allowUnsignedOutput ? { allowUnsignedOutput: true } : {}),
+          ...(Object.keys(expectedDexSha256ByName).length > 0 ? { expectedDexSha256ByName } : {}),
           ...(Array.isArray(job.splitEntries) && job.splitEntries.length > 0
             ? { splitEntries: job.splitEntries }
             : {}),

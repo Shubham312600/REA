@@ -391,6 +391,7 @@ export function BuildStudioPanel({
         revisions: project.revisions ?? [],
         sourceApkBytes: project.sourceApkBytes ?? undefined,
         signingProfile: selectedProfile,
+        ephemeralSigning: ephemeralSigningRef.current ?? undefined,
         sourcePackageName: project.packageName,
         signal: controller.signal,
       });

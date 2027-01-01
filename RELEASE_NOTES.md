@@ -1,3 +1,45 @@
+# REA v2.1.42 (`versionCode: 269`, tag `v2.1.42`)
+
+- **Version:** `2.1.42` (`versionCode: 269`, tag `v2.1.42`)
+- **Mobile-First Hardening Batch 4 — Native Build Bridge Wiring & Paginated/Chunked Smali Hydration (`v2.1.42`):**
+  - Wired `buildExecutionBridge.runBuildPlan()` on `NATIVE_ANDROID_JVM` / `NATIVE_ANDROID_NDK` directly through real on-device native bridge stages: source APK digest verification, revision path validation, chunked staging (`base.apk` + edits), fail-closed `AAPT2_NOT_PACKAGED` or real `compileResources` + `linkResources` overlay, sorted multidex `assembleSmali`, single-pass aligned `packageApk` (fallback `zipAlignApk`), `signApk` with in-memory `ephemeralSigning` credentials and password redaction, and `verifyApk` with chunked APK readback for independent 7-gate verification.
+  - Wired `BuildStudioPanel.tsx` to pass `ephemeralSigningRef.current` strictly in memory for the single build call (always scrubbed to `null` in `finally`).
+  - Upgraded `mobileDecompileRouter.ts` (`tryRouteDecompileToNativeBaksmali`) to lift the 24-file / 2 MiB Smali hydration caps using paginated `listBuildSnapshotFiles` discovery and chunked `readSnapshotFileChunked` UTF-8 readback (default 200 files / 8 MiB per file, reporting `totalDiscoveredSmaliFiles` and `truncatedHydration` honestly), while preserving backwards-compatible `readBuildTextFile` fallback.
+  - Added `src/engines/apkBuildBatch4NativeExecutionAndHydration.test.ts`.
+  - Release decision remains **`NO-GO`** pending Batches 5–9, external CI Kotlin compilation, NDK AAPT2 build, and physical Android 12–16 device acceptance tests.
+
+## Previous Release — REA v2.1.41 (`versionCode: 268`, tag `v2.1.41`)
+
+- **Version:** `2.1.41` (`versionCode: 268`, tag `v2.1.41`)
+- **Mobile-First Hardening Batch 3 — On-Device APK Packager, Dual Keystore Management & Snapshot Readback (`v2.1.41`):**
+  - Added pure-JVM, method-preserving, multidex-capable `packageApk` to `ReaApkBuilderPlugin.kt` (`v2.1.0`, `contractVersion: 4`) with mandatory `STORED` enforcement for `resources.arsc` and `lib/**/*.so`, stale `META-INF` signature stripping, optional `aapt2 link` resource overlay, DEX magic & SHA-256 checks, data-descriptor flag clearing, and single-pass 4-byte / 16 KiB `0xd935` alignment with zero shell/exec calls.
+  - Added dual keystore management (`listKeystoreAliases`, `generateKeystoreKey` via OS `AndroidKeyStore`, and `importKeystoreFile` for scoped PKCS12/JKS files) with strictly ephemeral `CharArray` passwords zeroed in `finally` and honest `KEYSTORE_FORMAT_UNSUPPORTED` handling for JKS on Android runtimes lacking a JKS provider.
+  - Added strictly scoped `readBuildSnapshotChunk` (`<= 512 KiB` via `RandomAccessFile` with final SHA-256) and paginated `listBuildSnapshotFiles` (`<= 500` entries) to `ReaWorkspacePlugin.kt` (`v1.4.0`).
+  - Extended `src/features/apkBuild/nativeApkBuildBridge.ts` with typed wrappers, password redaction on errors, and `readSnapshotFileChunked` multi-chunk reassembly with offset and SHA-256 verification.
+  - Release decision remains **`NO-GO`** pending remaining hardening batches (Batches 4–9) and external CI Kotlin/NDK compilation and physical Android 12–16 device tests.
+
+---
+
+# REA v2.1.40 (`versionCode: 267`, tag `v2.1.40`)
+
+- **Version:** `2.1.40` (`versionCode: 267`, tag `v2.1.40`)
+- **Mobile-First Hardening Batch 2 — Host Rebuild Packaging Correctness & Toolchain Alignment (`v2.1.40`):**
+  - **Method-preserving multidex APK ZIP updater (`server/rebuild/apkZipUpdater.ts`):** Replaced `fflate.zipSync(..., { level: 6 })` re-compression in `PACKAGE_APK` with a raw ZIP updater that copies untouched entries verbatim, preserves per-entry compression methods, enforces `STORED` (`0`) for `resources.arsc` and `lib/**/*.so`, strips stale `META-INF` signature entries when producing unsigned outputs, and supports multidex (`classes.dex`, `classes2.dex`, `classes3.dex`, ...).
+  - **Real `REBUILD_RESOURCES` consumption & multidex runner forwarding:** Wired `PACKAGE_APK` to genuinely run `aapt2 link` and merge compiled `AndroidManifest.xml`, `resources.arsc`, and `res/**` entries when `android.jar` is present (reporting `consumedCompiledResources: true` / `resourceRebuildMode: 'aapt2_link_overlay'` only when actually merged; keeping `consumedCompiledResources: false` honestly otherwise). Updated `server/rebuild/jobRunner.ts` to discover/assemble all `smali` / `smali_classesN` directories, pass `assembledDexEntries` to `PACKAGE_APK`, and pass `expectedDexSha256ByName` to `VERIFY_OUTPUT`.
+  - **Docker worker aligned with CI & mobile toolchain:** Upgraded `server/rebuild/Dockerfile` to `eclipse-temurin:21-jdk-jammy` and Google Maven `com.android.tools.smali:3.0.10` with verified SHA-256 checksums for all 4 `smali` artifacts and 9 Maven Central runtime dependencies, flipping `REQUIRE_SMALI_CHECKSUMS=true`. Updated `TOOLCHAIN_COMPATIBILITY_MATRIX` in `server/rebuild/toolchainRunner.ts` and `docs/REA_APK_RECONSTRUCTION_COMPLETE_AUDIT.md`.
+  - **Release gate:** Remains **`NO-GO`** pending Batches 3–9 and external CI, AOSP AAPT2, Firebase mobile OAuth, and physical Android 12–16 device verification.
+
+---
+# REA v2.1.39 (`versionCode: 266`, tag `v2.1.39`)
+
+- **Version:** `2.1.39` (`versionCode: 266`, tag `v2.1.39`)
+- **Mobile-First Hardening Batch 1 — Lockfile Standardization & Baseline Green (`v2.1.39`):**
+  - **Single authoritative npm lockfile:** Generated `package-lock.json`, removed `bun.lock`, and standardized `.github/workflows/ci.yml`, `.github/workflows/android-candidate.yml`, `.github/workflows/android-apk.yml`, `render.yaml`, `server/rebuild/Dockerfile` (switching Stage 1 to `node:22-bookworm-slim` + `npm ci --omit=dev`), `scripts/verify-live-workforce.mjs`, `server/multiAgent/supplyChainAuditor.ts`, `WarRoomQualityTools.tsx`, docs, and tests on `npm ci` + `package-lock.json`.
+  - **Feature-flag parity:** Aligned `REA_FF_*` defaults in `.env.example` with `render.yaml` (`REA_FF_WORKFORCE_V2=true`, `REA_FF_REPO_INTEL=true`, `REA_FF_TASK_SWARMS=true`, `REA_FF_ISOLATED_WORKSPACES=true`, `REA_FF_WAR_ROOM_LIVE=true`, `REA_FF_MISSION_MODE=true`, `REA_FF_LIVE_ADVISORIES=false`).
+  - **Dependency security audit:** `npm audit --omit=dev` passes cleanly with **0 vulnerabilities**. Dev-only advisories in `@capacitor/cli`'s transitive `tar@7.5.24` (high) and `drizzle-kit` / `@esbuild-kit/*` / `esbuild` (moderate; semver-major downgrade avoided) are tracked separately.
+  - **Release gate:** Remains **`NO-GO`** pending Batches 2–9 and external CI, AOSP AAPT2, Firebase mobile OAuth, and physical Android 12–16 device verification.
+
+---
 # REA v2.1.38 (`versionCode: 265`, tag `v2.1.38`)
 
 - **Version:** `2.1.38` (`versionCode: 265`, tag `v2.1.38`)

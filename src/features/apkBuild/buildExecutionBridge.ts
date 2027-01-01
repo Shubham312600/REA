@@ -74,8 +74,19 @@ import {
   type NativeApkBuilderToolchainStatus,
   type NativeBuildResult,
   type NativeBuildToolchainProbe,
+  type NativeSigningCustodyMode,
   type PrepareVerifiedBuildInstallResult,
 } from './nativeApkBuildBridge';
+
+export interface EphemeralNativeSigningCredentials {
+  custodyMode: NativeSigningCustodyMode;
+  keyAlias: string;
+  keystoreRelativePath?: string;
+  /** Held strictly in memory for this single call; never logged or persisted. */
+  storePassword?: string;
+  /** Held strictly in memory for this single call; never logged or persisted. */
+  keyPassword?: string;
+}
 
 export const DEFAULT_HOST_UPLOAD_CHUNK_BYTES = 512 * 1024;
 
@@ -137,6 +148,15 @@ export interface ExecuteBuildPlanInput {
   splitBundleFormat?: Exclude<ApkBundleFormat, 'unknown'>;
   signingProfile: SigningProfileSummary | null;
   signingCustodyChanged?: boolean;
+  /**
+   * Ephemeral in-memory signing credentials used ONLY for native `signApk`.
+   * NEVER written to IndexedDB, localStorage, checkpoints, manifests, or logs.
+   */
+  ephemeralSigning?: EphemeralNativeSigningCredentials | null;
+  /** Optional signing schemes enabled when calling native `signApk`. */
+  nativeSigningSchemes?: { v1?: boolean; v2?: boolean; v3?: boolean };
+  /** Optional scoped `android.jar` path inside the snapshot for on-device AAPT2 linking. */
+  androidJarRelativePath?: string;
   sourcePackageName?: string | null;
   /** Optional per-stage custom input hashes for deterministic incremental caching. */
   stageInputHashes?: Partial<Record<RebuildStage, Record<string, string>>>;
@@ -252,6 +272,42 @@ function redactToken(text: string, config?: HostRebuildConfig | null): string {
   const token = config?.bearerToken?.trim();
   if (!token) return text.slice(0, 400);
   return text.split(token).join('[REDACTED_TOKEN]').slice(0, 400);
+}
+
+function isSafeRelativeRevisionPath(raw: string): boolean {
+  const normalized = raw.trim().replace(/\\/g, '/');
+  if (!normalized || normalized.length > 256) return false;
+  if (normalized.startsWith('/') || normalized.includes('\0') || raw.includes('\\')) return false;
+  const parts = normalized.split('/');
+  return parts.every((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+}
+
+function parseSmaliRootDir(artifactPath: string): { smaliRoot: string; dexEntryName: string } | null {
+  const normalized = artifactPath.trim().replace(/\\/g, '/');
+  if (!normalized.toLowerCase().endsWith('.smali')) return null;
+  const firstSlash = normalized.indexOf('/');
+  if (firstSlash <= 0) return null;
+  const root = normalized.slice(0, firstSlash);
+  if (root === 'smali') return { smaliRoot: root, dexEntryName: 'classes.dex' };
+  const match = /^smali_classes([2-9]|[1-9][0-9]+)$/.exec(root);
+  if (!match) return null;
+  return { smaliRoot: root, dexEntryName: `classes${match[1]}.dex` };
+}
+
+function stripOutScopePrefix(relPath: string): string {
+  const clean = relPath.trim().replace(/\\/g, '/');
+  return clean.startsWith('out/') ? clean.slice(4) : clean;
+}
+
+function encodeUtf8Bytes(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+function redactEphemeralSecrets(text: string, creds?: EphemeralNativeSigningCredentials | null): string {
+  let out = text;
+  if (creds?.storePassword) out = out.split(creds.storePassword).join('[REDACTED]');
+  if (creds?.keyPassword) out = out.split(creds.keyPassword).join('[REDACTED]');
+  return out.slice(0, 400);
 }
 
 /**
@@ -730,12 +786,29 @@ export function createBuildExecutionBridge(options: {
       const hostWorkerActive = Boolean(
         !input.stageExecutor && target === 'OPTIONAL_HOST_WORKER' && hostConfig?.enabled,
       );
+      const nativeWorkerActive = Boolean(
+        !input.stageExecutor &&
+          (target === 'NATIVE_ANDROID_JVM' || target === 'NATIVE_ANDROID_NDK') &&
+          nativeBridge.isAvailable,
+      );
       let activeHostArtifactId: string | null = input.hostSourceArtifactId?.trim() || null;
       let finalHostArtifact: {
         artifactId: string;
         sha256Hex: string;
         byteSize: number;
       } | null = null;
+
+      // Native on-device pipeline state (strictly per-run, in-memory only).
+      let nativeBaseApkRel = 'staging/base.apk';
+      let nativeOverlayApkRel: string | null = null;
+      const nativeDexEntries: Array<{ entryName: string; relativePath: string; expectedSha256: string }> = [];
+      let nativePackagedApkRel: string | null = null;
+      let nativeAlignedApkRel: string | null = null;
+      let nativePackagedAlreadyAligned = false;
+      let nativeSignedApkRel: string | null = null;
+      let nativeFinalApkRel: string | null = null;
+      let nativeFinalDigestSha256: string | null = null;
+      let nativeFinalByteSize = 0;
 
       if (hostWorkerActive && !activeHostArtifactId) {
         if (!input.sourceApkBytes || input.sourceApkBytes.byteLength === 0) {
@@ -861,14 +934,20 @@ export function createBuildExecutionBridge(options: {
           break;
         }
 
-        // Never skip host output stages when a live host build must produce downloadable final bytes.
-        const mustRunForHostOutput =
-          hostWorkerActive && (ARTIFACT_PRODUCING_STAGES.has(stage) || stage === 'VERIFY_OUTPUT');
+        // Never skip output stages when a live host or native build must produce verified final bytes.
+        const mustRunForLiveOutput =
+          (hostWorkerActive || nativeWorkerActive) &&
+          (ARTIFACT_PRODUCING_STAGES.has(stage) ||
+            stage === 'VERIFY_OUTPUT' ||
+            (nativeWorkerActive &&
+              (stage === 'RECONSTRUCT_STAGING' ||
+                stage === 'COMPILE_RESOURCES' ||
+                stage === 'ASSEMBLE_SMALI')));
         // SIGN_APK is never silently reused if custody changed or it's non-resumable in recovery.
         const canReuse =
           input.mode === 'incremental' &&
           stage !== 'SIGN_APK' &&
-          !mustRunForHostOutput &&
+          !mustRunForLiveOutput &&
           reusableSet.has(stage) &&
           !input.stageExecutor;
         const canReuseWithExecutor =
@@ -995,6 +1074,511 @@ export function createBuildExecutionBridge(options: {
             }
             outcome = combinedOutcome;
           }
+        } else if (nativeWorkerActive) {
+          const projectId = input.projectId;
+          const snapshotId = input.snapshot.snapshotId;
+          const nativeRevs = input.revisions ?? [];
+          const smaliRevs = nativeRevs.filter((r) => parseSmaliRootDir(r.artifactPath) !== null);
+          const resourceRevs = nativeRevs.filter((r) => {
+            const p = r.artifactPath.trim().replace(/\\/g, '/');
+            return p === 'AndroidManifest.xml' || p.startsWith('res/');
+          });
+
+          if (stage === 'VALIDATE_PROJECT') {
+            if (!input.sourceApkBytes || input.sourceApkBytes.byteLength === 0) {
+              outcome = {
+                ok: false,
+                errorCode: 'MISSING_SOURCE_APK_BYTES',
+                errorMessage: 'On-device native build requires sourceApkBytes to stage base.apk.',
+              };
+            } else {
+              const actualSha = (await sha256HexBytes(input.sourceApkBytes)).toLowerCase();
+              const expectedSha = input.snapshot.sourceApkSha256.trim().toLowerCase();
+              if (expectedSha && !/^0{64}$/.test(expectedSha) && actualSha !== expectedSha) {
+                outcome = {
+                  ok: false,
+                  errorCode: 'SOURCE_APK_DIGEST_MISMATCH',
+                  errorMessage: 'Provided sourceApkBytes SHA-256 did not match immutable snapshot sourceApkSha256.',
+                };
+              } else {
+                outcome = {
+                  ok: true,
+                  outputDigestSha256: actualSha,
+                  outputByteSize: input.sourceApkBytes.byteLength,
+                  outputVerified: true,
+                };
+              }
+            }
+          } else if (stage === 'VALIDATE_EDITS') {
+            const unsafe = nativeRevs.find((r) => !isSafeRelativeRevisionPath(r.artifactPath));
+            if (unsafe) {
+              outcome = {
+                ok: false,
+                errorCode: 'INVALID_REVISION_PATH',
+                errorMessage: `Unsafe working-copy revision path rejected: ${unsafe.artifactPath.slice(0, 80)}.`,
+              };
+            } else {
+              outcome = {
+                ok: true,
+                outputDigestSha256: input.snapshot.snapshotDigestSha256,
+                outputByteSize: 0,
+                outputVerified: true,
+              };
+            }
+          } else if (stage === 'RECONSTRUCT_STAGING') {
+            const baseBytes = input.sourceApkBytes;
+            if (!baseBytes || baseBytes.byteLength === 0) {
+              outcome = {
+                ok: false,
+                errorCode: 'MISSING_SOURCE_APK_BYTES',
+                errorMessage: 'sourceApkBytes is required to stage base.apk on device.',
+              };
+            } else {
+              const stageBaseRes = await nativeBridge.writeSnapshotFileChunked({
+                projectId,
+                snapshotId,
+                relativePath: 'base.apk',
+                bytes: baseBytes,
+              });
+              if (!stageBaseRes.ok) {
+                outcome = {
+                  ok: false,
+                  errorCode: stageBaseRes.code,
+                  errorMessage: `Failed staging base.apk: ${stageBaseRes.message}`,
+                };
+              } else {
+                nativeBaseApkRel = stageBaseRes.data.relativePath.includes('staging/')
+                  ? `staging/${stageBaseRes.data.relativePath.split('staging/').pop()!}`
+                  : 'staging/base.apk';
+                let stagedBytes = stageBaseRes.data.totalBytes;
+                let failedMsg: { code: string; message: string } | null = null;
+                for (const rev of nativeRevs) {
+                  const cleanRel = rev.artifactPath.trim().replace(/\\/g, '/');
+                  const payloadBytes = encodeUtf8Bytes(rev.content ?? '');
+                  if (payloadBytes.byteLength === 0) continue;
+                  const sRes = await nativeBridge.writeSnapshotFileChunked({
+                    projectId,
+                    snapshotId,
+                    relativePath: cleanRel,
+                    bytes: payloadBytes,
+                  });
+                  if (!sRes.ok) {
+                    failedMsg = { code: sRes.code, message: `Failed staging ${cleanRel}: ${sRes.message}` };
+                    break;
+                  }
+                  stagedBytes += sRes.data.totalBytes;
+                }
+                outcome = failedMsg
+                  ? { ok: false, errorCode: failedMsg.code, errorMessage: failedMsg.message }
+                  : {
+                      ok: true,
+                      outputDigestSha256: stageBaseRes.data.sha256Hex,
+                      outputRelativePath: nativeBaseApkRel,
+                      outputByteSize: stagedBytes,
+                      outputVerified: true,
+                    };
+              }
+            }
+          } else if (stage === 'COMPILE_RESOURCES') {
+            if (resourceRevs.length === 0) {
+              outcome = {
+                ok: true,
+                outputDigestSha256: input.snapshot.snapshotDigestSha256,
+                outputByteSize: 0,
+                outputVerified: true,
+              };
+            } else if (!caps.nativeToolchain?.aapt2Ready) {
+              outcome = {
+                ok: false,
+                errorCode: 'AAPT2_NOT_PACKAGED',
+                errorMessage:
+                  caps.nativeToolchain?.aapt2?.message ??
+                  'On-device AAPT2 is not ready for resource/manifest edits; enable the isolated host worker or stage ABI-matched librea_aapt2.so.',
+              };
+            } else if (
+              typeof nativeBridge.linkResources !== 'function'
+            ) {
+              outcome = {
+                ok: false,
+                errorCode: 'AAPT2_NOT_PACKAGED',
+                errorMessage: 'Native plugin does not implement linkResources.',
+              };
+            } else {
+              const resFiles = resourceRevs
+                .map((r) => `staging/${r.artifactPath.trim().replace(/\\/g, '/')}`)
+                .filter((p) => p.startsWith('staging/res/'));
+              const manifestRel = resourceRevs.some(
+                (r) => r.artifactPath.trim().replace(/\\/g, '/') === 'AndroidManifest.xml',
+              )
+                ? 'staging/AndroidManifest.xml'
+                : null;
+              if (!manifestRel) {
+                outcome = {
+                  ok: false,
+                  errorCode: 'MISSING_ANDROID_MANIFEST',
+                  errorMessage: 'Linking modified resources on device requires staging/AndroidManifest.xml.',
+                };
+              } else {
+                let compiledFiles: string[] = [];
+                let compileError: { code: string; message: string } | null = null;
+                if (resFiles.length > 0) {
+                  const compRes = await nativeBridge.compileResources({
+                    projectId,
+                    snapshotId,
+                    operationId: `${input.jobId}_compile_res`,
+                    inputFiles: resFiles,
+                    resourceRoot: 'staging/res',
+                    outputDirectory: 'out/compiled_res',
+                  });
+                  if (!compRes.ok || !compRes.data.success) {
+                    compileError = {
+                      code: compRes.ok ? 'AAPT2_COMPILE_FAILED' : compRes.code,
+                      message: compRes.ok ? 'On-device AAPT2 compile did not succeed.' : compRes.message,
+                    };
+                  } else {
+                    compiledFiles = compRes.data.compiledFiles;
+                  }
+                }
+                if (compileError) {
+                  outcome = { ok: false, errorCode: compileError.code, errorMessage: compileError.message };
+                } else {
+                  const linkRes = await nativeBridge.linkResources({
+                    projectId,
+                    snapshotId,
+                    operationId: `${input.jobId}_link_res`,
+                    compiledResourceFiles: compiledFiles,
+                    manifest: manifestRel,
+                    androidJar: input.androidJarRelativePath ?? 'staging/android.jar',
+                    outputApk: 'out/resources.ap_',
+                    targetSdk: input.targetApiLevel,
+                  });
+                  if (!linkRes.ok || !linkRes.data.success) {
+                    outcome = {
+                      ok: false,
+                      errorCode: linkRes.ok ? 'AAPT2_LINK_FAILED' : linkRes.code,
+                      errorMessage: linkRes.ok ? 'On-device AAPT2 link did not succeed.' : linkRes.message,
+                    };
+                  } else {
+                    nativeOverlayApkRel = linkRes.data.outputApk;
+                    outcome = {
+                      ok: true,
+                      outputDigestSha256: linkRes.data.sha256Hex,
+                      outputRelativePath: linkRes.data.outputApk,
+                      outputByteSize: linkRes.data.byteSize,
+                      outputVerified: true,
+                    };
+                  }
+                }
+              }
+            }
+          } else if (stage === 'ASSEMBLE_SMALI') {
+            if (smaliRevs.length === 0) {
+              outcome = {
+                ok: true,
+                outputDigestSha256: input.snapshot.snapshotDigestSha256,
+                outputByteSize: 0,
+                outputVerified: true,
+              };
+            } else {
+              const grouped = new Map<string, { dexEntryName: string; paths: string[] }>();
+              for (const rev of smaliRevs) {
+                const parsed = parseSmaliRootDir(rev.artifactPath);
+                if (!parsed) continue;
+                const entry = grouped.get(parsed.smaliRoot) ?? {
+                  dexEntryName: parsed.dexEntryName,
+                  paths: [],
+                };
+                entry.paths.push(`staging/${rev.artifactPath.trim().replace(/\\/g, '/')}`);
+                grouped.set(parsed.smaliRoot, entry);
+              }
+              const orderedGroups = Array.from(grouped.entries()).sort(([a], [b]) => a.localeCompare(b));
+              let totalDexBytes = 0;
+              let primaryDigest = '';
+              let assembleError: { code: string; message: string } | null = null;
+              nativeDexEntries.length = 0;
+
+              for (const [, grp] of orderedGroups) {
+                const outRel = `out/${grp.dexEntryName}`;
+                const asmRes = await nativeBridge.assembleSmali({
+                  projectId,
+                  snapshotId,
+                  smaliRelativePaths: grp.paths,
+                  outputDexRelativePath: outRel,
+                  apiLevel: input.targetApiLevel,
+                });
+                if (!asmRes.ok || !asmRes.data.assembled || !asmRes.data.dexMagicValid) {
+                  assembleError = {
+                    code: asmRes.ok ? 'SMALI_ASSEMBLY_FAILED' : asmRes.code,
+                    message: asmRes.ok
+                      ? `On-device Smali assembly failed for ${grp.dexEntryName}.`
+                      : asmRes.message,
+                  };
+                  break;
+                }
+                nativeDexEntries.push({
+                  entryName: grp.dexEntryName,
+                  relativePath: asmRes.data.outputDexRelativePath,
+                  expectedSha256: asmRes.data.sha256Hex,
+                });
+                totalDexBytes += asmRes.data.byteSize;
+                if (!primaryDigest) primaryDigest = asmRes.data.sha256Hex;
+              }
+
+              if (assembleError) {
+                outcome = { ok: false, errorCode: assembleError.code, errorMessage: assembleError.message };
+              } else {
+                const combinedDigest =
+                  nativeDexEntries.length === 1
+                    ? primaryDigest
+                    : await sha256HexBytes(
+                        encodeUtf8Bytes(
+                          nativeDexEntries.map((d) => `${d.entryName}:${d.expectedSha256}`).join('\n'),
+                        ),
+                      );
+                outcome = {
+                  ok: true,
+                  outputDigestSha256: combinedDigest,
+                  outputRelativePath: nativeDexEntries[0]?.relativePath,
+                  outputByteSize: totalDexBytes,
+                  outputVerified: true,
+                };
+              }
+            }
+          } else if (stage === 'PACKAGE_APK') {
+            if (typeof nativeBridge.packageApk !== 'function') {
+              outcome = {
+                ok: false,
+                errorCode: 'NATIVE_METHOD_UNAVAILABLE',
+                errorMessage: 'On-device ReaApkBuilderPlugin does not implement packageApk.',
+              };
+            } else {
+              const pkgRes = await nativeBridge.packageApk({
+                projectId,
+                snapshotId,
+                baseApkRelativePath: nativeBaseApkRel,
+                outputRelativePath: 'out/rebuilt-aligned.apk',
+                ...(nativeDexEntries.length > 0 ? { dexEntries: nativeDexEntries } : {}),
+                ...(nativeOverlayApkRel ? { overlayApkRelativePath: nativeOverlayApkRel } : {}),
+                stripStaleSignatures: true,
+                alignNative16Kb: input.alignNative16Kb,
+              });
+              if (!pkgRes.ok || !pkgRes.data.packaged) {
+                outcome = {
+                  ok: false,
+                  errorCode: pkgRes.ok ? 'PACKAGE_FAILED' : pkgRes.code,
+                  errorMessage: pkgRes.ok ? 'On-device APK packaging failed.' : pkgRes.message,
+                };
+              } else if (!pkgRes.data.resourcesArscStored || !pkgRes.data.nativeLibsAllStored) {
+                outcome = {
+                  ok: false,
+                  errorCode: 'UNCOMPRESSED_ENTRY_VIOLATION',
+                  errorMessage: 'Packaged APK violated mandatory STORED compression for resources.arsc or native .so libraries.',
+                };
+              } else {
+                nativePackagedApkRel = pkgRes.data.outputRelativePath;
+                nativePackagedAlreadyAligned = Boolean(pkgRes.data.aligned);
+                if (nativePackagedAlreadyAligned) {
+                  nativeAlignedApkRel = pkgRes.data.outputRelativePath;
+                }
+                outcome = {
+                  ok: true,
+                  outputDigestSha256: pkgRes.data.sha256Hex,
+                  outputRelativePath: pkgRes.data.outputRelativePath,
+                  outputByteSize: pkgRes.data.byteSize,
+                  outputVerified: true,
+                };
+              }
+            }
+          } else if (stage === 'ALIGN_APK') {
+            const alignInput = nativePackagedApkRel;
+            if (!alignInput) {
+              outcome = {
+                ok: false,
+                errorCode: 'PACKAGE_OUTPUT_MISSING',
+                errorMessage: 'Align stage requires a packaged APK from PACKAGE_APK.',
+              };
+            } else if (nativePackagedAlreadyAligned && nativeAlignedApkRel) {
+              // Single-pass 0xd935 alignment was already completed inside packageApk.
+              const prevPkg = job.stages.find((s) => s.clientStage === 'PACKAGE_APK');
+              const pkgArt = artifacts.find(
+                (a) =>
+                  a.relativePath === nativeAlignedApkRel ||
+                  a.relativePath.endsWith(`/${nativeAlignedApkRel}`),
+              );
+              outcome = {
+                ok: true,
+                outputDigestSha256: prevPkg?.outputDigestSha256 ?? undefined,
+                outputRelativePath: nativeAlignedApkRel,
+                outputByteSize: pkgArt?.byteSize ?? 0,
+                outputVerified: true,
+              };
+            } else {
+              const alignRes = await nativeBridge.zipAlignApk({
+                projectId,
+                snapshotId,
+                inputRelativePath: alignInput,
+                outputRelativePath: 'out/rebuilt-aligned.apk',
+                alignNative16Kb: input.alignNative16Kb,
+              });
+              if (!alignRes.ok || !alignRes.data.aligned) {
+                outcome = {
+                  ok: false,
+                  errorCode: alignRes.ok ? 'ALIGN_FAILED' : alignRes.code,
+                  errorMessage: alignRes.ok ? 'On-device zipalign failed.' : alignRes.message,
+                };
+              } else {
+                nativeAlignedApkRel = alignRes.data.outputRelativePath;
+                outcome = {
+                  ok: true,
+                  outputDigestSha256: alignRes.data.sha256Hex,
+                  outputRelativePath: alignRes.data.outputRelativePath,
+                  outputByteSize: alignRes.data.byteSize,
+                  outputVerified: true,
+                };
+              }
+            }
+          } else if (stage === 'SIGN_APK') {
+            const creds = input.ephemeralSigning;
+            if (!nativeAlignedApkRel) {
+              outcome = {
+                ok: false,
+                errorCode: 'ALIGN_OUTPUT_MISSING',
+                errorMessage: 'Sign stage requires an aligned APK from ALIGN_APK.',
+              };
+            } else if (!creds || !creds.keyAlias.trim()) {
+              outcome = {
+                ok: false,
+                errorCode: 'SIGNING_CREDENTIALS_REQUIRED',
+                errorMessage:
+                  'Configure signing key custody (AndroidKeyStore alias or ephemeral PKCS12/JKS credentials) in memory before signing on device.',
+              };
+            } else {
+              const signRes = await nativeBridge.signApk({
+                projectId,
+                snapshotId,
+                inputRelativePath: nativeAlignedApkRel,
+                outputRelativePath: 'out/rebuilt-signed.apk',
+                custodyMode: creds.custodyMode,
+                keyAlias: creds.keyAlias.trim(),
+                ...(creds.keystoreRelativePath ? { keystoreRelativePath: creds.keystoreRelativePath } : {}),
+                ...(creds.storePassword ? { storePassword: creds.storePassword } : {}),
+                ...(creds.keyPassword ? { keyPassword: creds.keyPassword } : {}),
+                v1SigningEnabled: input.nativeSigningSchemes?.v1 ?? true,
+                v2SigningEnabled: input.nativeSigningSchemes?.v2 ?? true,
+                v3SigningEnabled: input.nativeSigningSchemes?.v3 ?? true,
+              });
+              if (!signRes.ok || !signRes.data.signed || !signRes.data.verifiedIndependently) {
+                outcome = {
+                  ok: false,
+                  errorCode: signRes.ok ? 'SIGNATURE_VERIFICATION_FAILED' : signRes.code,
+                  errorMessage: redactEphemeralSecrets(
+                    signRes.ok
+                      ? 'On-device ApkSigner did not pass independent ApkVerifier check.'
+                      : signRes.message,
+                    creds,
+                  ),
+                };
+              } else {
+                nativeSignedApkRel = signRes.data.outputRelativePath;
+                nativeFinalApkRel = signRes.data.outputRelativePath;
+                nativeFinalDigestSha256 = signRes.data.sha256Hex;
+                nativeFinalByteSize = signRes.data.byteSize;
+                outcome = {
+                  ok: true,
+                  outputDigestSha256: signRes.data.sha256Hex,
+                  outputRelativePath: signRes.data.outputRelativePath,
+                  outputByteSize: signRes.data.byteSize,
+                  outputVerified: true,
+                  signatureVerification: {
+                    verified: true,
+                    signerCertSha256: signRes.data.signerCertSha256,
+                    schemesVerified: signRes.data.schemesApplied,
+                    detail: `Verified on device via Google ApkVerifier (${signRes.data.schemesApplied.join(', ')}).`,
+                  },
+                };
+              }
+            }
+          } else if (stage === 'VERIFY_OUTPUT') {
+            if (!nativeSignedApkRel) {
+              outcome = {
+                ok: false,
+                errorCode: 'SIGNED_OUTPUT_MISSING',
+                errorMessage: 'Verify stage requires a signed APK from SIGN_APK.',
+              };
+            } else {
+              const verRes = await nativeBridge.verifyApk({
+                projectId,
+                snapshotId,
+                targetRelativePath: nativeSignedApkRel,
+              });
+              if (!verRes.ok || !verRes.data.verified) {
+                outcome = {
+                  ok: false,
+                  errorCode: verRes.ok ? 'SIGNATURE_VERIFICATION_FAILED' : verRes.code,
+                  errorMessage: verRes.ok
+                    ? `On-device ApkVerifier reported ${verRes.data.errorCount} error(s).`
+                    : verRes.message,
+                };
+              } else {
+                let readBackBytes: Uint8Array | undefined;
+                if (typeof nativeBridge.readSnapshotFileChunked === 'function') {
+                  const rb = await nativeBridge.readSnapshotFileChunked({
+                    projectId,
+                    snapshotId,
+                    scope: 'out',
+                    relativePath: stripOutScopePrefix(nativeSignedApkRel),
+                    expectedSha256: verRes.data.sha256Hex,
+                  });
+                  if (!rb.ok) {
+                    outcome = {
+                      ok: false,
+                      errorCode: rb.code,
+                      errorMessage: `Failed reading back signed APK for independent verification: ${rb.message}`,
+                    };
+                  } else {
+                    readBackBytes = rb.data.bytes;
+                    outcome = {
+                      ok: true,
+                      outputDigestSha256: verRes.data.sha256Hex,
+                      outputRelativePath: nativeSignedApkRel,
+                      outputByteSize: verRes.data.byteSize,
+                      outputVerified: true,
+                      artifactBytes: readBackBytes,
+                      signatureVerification: {
+                        verified: true,
+                        signerCertSha256: verRes.data.signerCertSha256,
+                        schemesVerified: verRes.data.schemesApplied,
+                        detail: `Verified on device via Google ApkVerifier (${verRes.data.schemesApplied.join(', ')}).`,
+                      },
+                    };
+                  }
+                } else {
+                  outcome = {
+                    ok: true,
+                    outputDigestSha256: verRes.data.sha256Hex,
+                    outputRelativePath: nativeSignedApkRel,
+                    outputByteSize: verRes.data.byteSize,
+                    outputVerified: true,
+                    signatureVerification: {
+                      verified: true,
+                      signerCertSha256: verRes.data.signerCertSha256,
+                      schemesVerified: verRes.data.schemesApplied,
+                      detail: `Verified on device via Google ApkVerifier (${verRes.data.schemesApplied.join(', ')}).`,
+                    },
+                  };
+                }
+              }
+            }
+          } else {
+            // COMPARE_AND_REPORT
+            outcome = {
+              ok: true,
+              outputDigestSha256: nativeFinalDigestSha256 ?? input.snapshot.snapshotDigestSha256,
+              outputRelativePath: nativeFinalApkRel ?? undefined,
+              outputByteSize: nativeFinalByteSize,
+              outputVerified: true,
+            };
+          }
         } else {
           outcome = {
             ok: false,
@@ -1058,9 +1642,12 @@ export function createBuildExecutionBridge(options: {
 
         const digest = hasValidDigest ? rawDigest : input.snapshot.snapshotDigestSha256;
         const byteSize = Math.max(0, outcome.outputByteSize ?? outcome.artifactBytes?.byteLength ?? 0);
-        const relPath =
-          outcome.outputRelativePath ??
-          `${input.snapshot.layout.outputRelativePath}/${stage.toLowerCase()}.bin`;
+        const rawRelPath = outcome.outputRelativePath?.trim();
+        const relPath = rawRelPath
+          ? rawRelPath.startsWith(`projects/${input.projectId}/`)
+            ? rawRelPath
+            : `${input.snapshot.layout.rootRelativePath}/${rawRelPath.replace(/^\/+/, '')}`
+          : `${input.snapshot.layout.outputRelativePath}/${stage.toLowerCase()}.bin`;
         const stageOutputVerified =
           outcome.outputVerified !== undefined
             ? outcome.outputVerified
@@ -1201,7 +1788,7 @@ export function createBuildExecutionBridge(options: {
             versionCode: null,
           };
 
-          if (hostWorkerActive && !verification.allChecksPassed) {
+          if ((hostWorkerActive || nativeWorkerActive) && !verification.allChecksPassed) {
             job.status = 'failed';
             job.failureSummary = `Independent APK verification failed: ${verification.summary}`;
             const verifyRec = job.stages.find((s) => s.clientStage === 'VERIFY_OUTPUT');

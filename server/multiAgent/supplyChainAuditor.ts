@@ -239,7 +239,7 @@ export function auditSupplyChain(input: AuditSupplyChainInput): SupplyChainAudit
         severity: 'HIGH',
         category: 'lockfile_issue',
         message: 'No lockfile detected; builds are not reproducible.',
-        proposedAction: 'Commit a single authoritative lockfile (e.g. bun.lock) and enforce frozen installs.',
+        proposedAction: 'Commit a single authoritative lockfile (e.g. package-lock.json) and enforce frozen installs.',
       });
     } else if (lockfiles.length > 1) {
       pushFinding({

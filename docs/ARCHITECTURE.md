@@ -1,6 +1,6 @@
 # Architecture — REA / APK Inspector Studio
 
-> **Truthfulness Notice:** This document reflects the live repository architecture (**`2.1.38`**, **`versionCode: 265`**). Browser-side static analysis, Decompiler, Explorer, Call Graph, Code Editor, Reconstructed Preview, Testing Lab, Build Studio, and Local Execution TypeScript domain/UI/tests run and pass in-container. **All 9 Kotlin Capacitor plugins, 3 native services, Shizuku Maven dependency resolution (`13.1.5`), and physical Android 12–16 device acceptance tests remain pending CI compilation and real-hardware execution.** Legacy remote emulator hosting (`server/emulator/`, Redroid/QEMU/Docker) was **retired in Batch 18**.
+> **Truthfulness Notice:** This document reflects the live repository architecture (**`2.1.42`**, **`versionCode: 269`**). Browser-side static analysis, Decompiler, Explorer, Call Graph, Code Editor, Reconstructed Preview, Testing Lab, Build Studio, and Local Execution TypeScript domain/UI/tests run and pass in-container. **All 9 Kotlin Capacitor plugins, 3 native services, Shizuku Maven dependency resolution (`13.1.5`), and physical Android 12–16 device acceptance tests remain pending CI compilation and real-hardware execution.** Legacy remote emulator hosting (`server/emulator/`, Redroid/QEMU/Docker) was **retired in Batch 18**.
 
 ## 1. Current Architecture Summary
 
@@ -45,7 +45,7 @@ REA React / Capacitor WebView (appId: com.aistudio.apkinspector.vkmqtr)
 │   ├── native/android/services/ (ReaShizukuSupport.kt, ReaAccessibilityService.kt, ReaScreenCaptureService.kt)
 │   ├── native/android/receivers/ReaPackageInstallerReceiver.kt (non-exported)
 │   ├── native/android/res/xml/rea_accessibility_service_config.xml
-│   └── .github/workflows/android-apk.yml (frozen bun.lock, injector tests, Shizuku dep resolution, debug APK, protected signed release APK)
+│   └── .github/workflows/android-apk.yml (frozen package-lock.json / npm ci, injector tests, Shizuku dep resolution, debug APK, protected signed release APK)
 │
 └── Legacy Remote Emulator Stack (RETIRED IN BATCH 18)
     └── Removed server/emulator/, src/features/emulator/, LiveEmulatorPanel/Logcat/InstallCaptureBar, docs/LIVE_EMULATOR_OPERATOR_GUIDE.md

@@ -21,12 +21,14 @@ import {
 const enc = (s: string) => new TextEncoder().encode(s);
 
 describe('APK Build Batch 1 Closure: Snapshots, Intake Inventory & Digital Twin', () => {
-  it('enforces ReaWorkspacePlugin.kt writeBuildSnapshotChunk static hygiene and version 1.3.0', () => {
+  it('enforces ReaWorkspacePlugin.kt writeBuildSnapshotChunk static hygiene and version 1.4.0', () => {
     const ktPath = path.resolve('native/android/plugins/ReaWorkspacePlugin.kt');
     const source = fs.readFileSync(ktPath, 'utf8');
 
-    assert.match(source, /put\("pluginVersion", "1\.3\.0"\)/);
+    assert.match(source, /put\("pluginVersion", "1\.4\.0"\)/);
     assert.match(source, /put\("writeBuildSnapshotChunk"\)/);
+    assert.match(source, /put\("readBuildSnapshotChunk"\)/);
+    assert.match(source, /put\("listBuildSnapshotFiles"\)/);
     assert.match(source, /@PluginMethod\s+fun writeBuildSnapshotChunk\(call: PluginCall\)/);
     assert.match(source, /512\s*\*\s*1024/);
     assert.match(source, /OFFSET_MISMATCH/);

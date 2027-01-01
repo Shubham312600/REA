@@ -1,8 +1,8 @@
 /**
  * Typed Capacitor bridge wrappers for the APK build native plugins:
- *  - ReaApkBuilder (v2.0.0)
- *  - ReaCapabilities.getBuildToolchainProbe (v1.3.0)
- *  - ReaWorkspace.writeBuildSnapshotChunk (v1.3.0, <= 512 KiB chunks)
+ *  - ReaApkBuilder (v2.1.0, contractVersion 4)
+ *  - ReaCapabilities.getBuildToolchainProbe (v1.4.0)
+ *  - ReaWorkspace.writeBuildSnapshotChunk / readBuildSnapshotChunk / listBuildSnapshotFiles (v1.4.0, <= 512 KiB chunks)
  *  - ReaPackageInstaller.prepareVerifiedBuildInstall
  *
  * Returns honest `NATIVE_BRIDGE_UNAVAILABLE` results on web/non-native runtimes
@@ -266,6 +266,119 @@ export interface NativeBuildToolchainProbe {
   evidenceType: string;
 }
 
+export interface NativePackageApkDexEntry {
+  entryName: string;
+  relativePath: string;
+  expectedSha256?: string;
+}
+
+export interface NativePackageApkRequest {
+  projectId: string;
+  snapshotId: string;
+  baseApkRelativePath: string;
+  outputRelativePath: string;
+  dexEntries?: NativePackageApkDexEntry[];
+  overlayApkRelativePath?: string;
+  stripStaleSignatures?: boolean;
+  alignNative16Kb?: boolean;
+}
+
+export interface NativePackageApkResult {
+  packaged: boolean;
+  outputRelativePath: string;
+  byteSize: number;
+  sha256Hex: string;
+  entryCount: number;
+  replacedEntries: string[];
+  addedEntries: string[];
+  strippedSignatureEntries: number;
+  overlayApplied: boolean;
+  aligned: boolean;
+  alignNative16Kb: boolean;
+  alignedStoredCount: number;
+  paddingBytesAdded: number;
+  resourcesArscStored: boolean;
+  nativeLibsAllStored: boolean;
+  dexEntryNames: string[];
+  evidenceType: string;
+}
+
+export interface NativeKeystoreAliasMetadata {
+  alias: string;
+  isPrivateKey: boolean;
+  hasCertificate: boolean;
+  subjectDn: string;
+  issuerDn: string;
+  notBeforeIso: string;
+  notAfterIso: string;
+  certSha256: string;
+  algorithm: string;
+}
+
+export interface NativeListKeystoreAliasesRequest {
+  custodyMode: NativeSigningCustodyMode;
+  projectId?: string;
+  snapshotId?: string;
+  keystoreRelativePath?: string;
+  /** Held strictly in memory for this single call; never logged or persisted. */
+  storePassword?: string;
+}
+
+export interface NativeListKeystoreAliasesResult {
+  custodyMode: NativeSigningCustodyMode;
+  keystoreType: string;
+  aliases: NativeKeystoreAliasMetadata[];
+  originalPrivateKeyRecoverable: false;
+  evidenceType: string;
+}
+
+export interface NativeGenerateKeystoreKeyRequest {
+  keyAlias: string;
+  algorithm?: 'RSA' | 'EC';
+  keySize?: 256 | 2048 | 3072 | 4096;
+  validityDays?: number;
+  commonName?: string;
+  overwrite?: boolean;
+}
+
+export interface NativeGenerateKeystoreKeyResult {
+  generated: boolean;
+  custodyMode: 'ANDROID_KEYSTORE';
+  keyAlias: string;
+  algorithm: string;
+  keySize: number;
+  subjectDn: string;
+  certSha256: string;
+  notBeforeIso: string;
+  notAfterIso: string;
+  originalPrivateKeyRecoverable: false;
+  evidenceType: string;
+}
+
+export interface NativeImportKeystoreFileRequest {
+  projectId: string;
+  snapshotId: string;
+  sourceRelativePath?: string;
+  dataBase64?: string;
+  targetFileName?: string;
+  /** Held strictly in memory for this single call; never logged or persisted. */
+  storePassword: string;
+}
+
+export interface NativeImportKeystoreFileResult {
+  imported: boolean;
+  custodyMode: 'USER_KEYSTORE_FILE';
+  keystoreRelativePath: string;
+  keystoreType: string;
+  byteSize: number;
+  sha256Hex: string;
+  aliases: NativeKeystoreAliasMetadata[];
+  originalPrivateKeyRecoverable: false;
+  evidenceType: string;
+}
+
+export type NativeSnapshotScope = 'staging' | 'out' | 'reports' | 'checkpoints';
+
 export interface WriteBuildSnapshotChunkRequest {
   projectId: string;
   snapshotId: string;
@@ -283,6 +396,52 @@ export interface WriteBuildSnapshotChunkResult {
   currentOffsetBytes: number;
   finalized: boolean;
   sha256Hex?: string;
+  evidenceType: string;
+}
+
+export interface ReadBuildSnapshotChunkRequest {
+  projectId: string;
+  snapshotId: string;
+  scope?: NativeSnapshotScope;
+  relativePath: string;
+  offsetBytes?: number;
+  maxChunkBytes?: number;
+}
+
+export interface ReadBuildSnapshotChunkResult {
+  read: boolean;
+  relativePath: string;
+  dataBase64: string;
+  offsetBytes: number;
+  bytesRead: number;
+  totalBytes: number;
+  isFinal: boolean;
+  sha256Hex?: string;
+  evidenceType: string;
+}
+
+export interface ListBuildSnapshotFilesRequest {
+  projectId: string;
+  snapshotId: string;
+  scope?: NativeSnapshotScope;
+  prefix?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface NativeSnapshotFileEntry {
+  relativePath: string;
+  byteSize: number;
+  lastModifiedMs: number;
+}
+
+export interface ListBuildSnapshotFilesResult {
+  scope: NativeSnapshotScope;
+  files: NativeSnapshotFileEntry[];
+  totalCount: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
   evidenceType: string;
 }
 
@@ -327,6 +486,7 @@ export interface ReaApkBuilderNativePlugin {
     outputRelativePath: string;
     alignNative16Kb?: boolean;
   }): Promise<NativeZipAlignResult>;
+  packageApk?(opts: NativePackageApkRequest): Promise<NativePackageApkResult>;
   assembleSmali(opts: {
     projectId: string;
     snapshotId: string;
@@ -352,6 +512,9 @@ export interface ReaApkBuilderNativePlugin {
     snapshotId: string;
     relativePath: string;
   }): Promise<NativeReadBuildTextFileResult>;
+  listKeystoreAliases?(opts: NativeListKeystoreAliasesRequest): Promise<NativeListKeystoreAliasesResult>;
+  generateKeystoreKey?(opts: NativeGenerateKeystoreKeyRequest): Promise<NativeGenerateKeystoreKeyResult>;
+  importKeystoreFile?(opts: NativeImportKeystoreFileRequest): Promise<NativeImportKeystoreFileResult>;
   signApk(opts: NativeSignApkRequest): Promise<NativeSignApkResult>;
   verifyApk(opts: {
     projectId: string;
@@ -369,6 +532,12 @@ export interface ReaBuildWorkspaceNativePlugin {
   writeBuildSnapshotChunk(
     opts: WriteBuildSnapshotChunkRequest,
   ): Promise<WriteBuildSnapshotChunkResult>;
+  readBuildSnapshotChunk?(
+    opts: ReadBuildSnapshotChunkRequest,
+  ): Promise<ReadBuildSnapshotChunkResult>;
+  listBuildSnapshotFiles?(
+    opts: ListBuildSnapshotFilesRequest,
+  ): Promise<ListBuildSnapshotFilesResult>;
 }
 
 export interface ReaBuildInstallerNativePlugin {
@@ -396,6 +565,7 @@ export interface NativeApkBuildBridge {
     outputRelativePath: string;
     alignNative16Kb?: boolean;
   }): Promise<NativeBuildResult<NativeZipAlignResult>>;
+  packageApk?(opts: NativePackageApkRequest): Promise<NativeBuildResult<NativePackageApkResult>>;
   assembleSmali(opts: {
     projectId: string;
     snapshotId: string;
@@ -423,6 +593,15 @@ export interface NativeApkBuildBridge {
     snapshotId: string;
     relativePath: string;
   }): Promise<NativeBuildResult<NativeReadBuildTextFileResult>>;
+  listKeystoreAliases?(
+    opts: NativeListKeystoreAliasesRequest,
+  ): Promise<NativeBuildResult<NativeListKeystoreAliasesResult>>;
+  generateKeystoreKey?(
+    opts: NativeGenerateKeystoreKeyRequest,
+  ): Promise<NativeBuildResult<NativeGenerateKeystoreKeyResult>>;
+  importKeystoreFile?(
+    opts: NativeImportKeystoreFileRequest,
+  ): Promise<NativeBuildResult<NativeImportKeystoreFileResult>>;
   signApk(opts: NativeSignApkRequest): Promise<NativeBuildResult<NativeSignApkResult>>;
   verifyApk(opts: {
     projectId: string;
@@ -439,6 +618,29 @@ export interface NativeApkBuildBridge {
   }): Promise<
     NativeBuildResult<{
       relativePath: string;
+      chunkCount: number;
+      totalBytes: number;
+      sha256Hex: string;
+    }>
+  >;
+  readBuildSnapshotChunk?(
+    opts: ReadBuildSnapshotChunkRequest,
+  ): Promise<NativeBuildResult<ReadBuildSnapshotChunkResult>>;
+  listBuildSnapshotFiles?(
+    opts: ListBuildSnapshotFilesRequest,
+  ): Promise<NativeBuildResult<ListBuildSnapshotFilesResult>>;
+  readSnapshotFileChunked?(opts: {
+    projectId: string;
+    snapshotId: string;
+    scope?: NativeSnapshotScope;
+    relativePath: string;
+    chunkSizeBytes?: number;
+    expectedSha256?: string;
+    maxTotalBytes?: number;
+  }): Promise<
+    NativeBuildResult<{
+      relativePath: string;
+      bytes: Uint8Array;
       chunkCount: number;
       totalBytes: number;
       sha256Hex: string;
@@ -487,6 +689,19 @@ function encodeBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...slice);
   }
   return globalThis.btoa(binary);
+}
+
+function decodeBase64(b64: string): Uint8Array {
+  if (typeof Buffer !== 'undefined') {
+    const buf = Buffer.from(b64, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  const binary = globalThis.atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
 }
 
 let cachedDefaultPlugins: NativeApkBuildPlugins | null = null;
@@ -557,6 +772,17 @@ export function createNativeApkBuildBridge(options?: {
       return invoke((p) => p.apkBuilder.zipAlignApk(opts));
     },
 
+    packageApk(opts) {
+      return invoke((p) => {
+        if (typeof p.apkBuilder.packageApk !== 'function') {
+          throw Object.assign(new Error('Native plugin does not implement packageApk.'), {
+            code: 'NATIVE_METHOD_UNAVAILABLE',
+          });
+        }
+        return p.apkBuilder.packageApk(opts);
+      });
+    },
+
     assembleSmali(opts) {
       return invoke((p) => p.apkBuilder.assembleSmali(opts));
     },
@@ -611,6 +837,41 @@ export function createNativeApkBuildBridge(options?: {
         }
         return p.apkBuilder.readBuildTextFile(opts);
       });
+    },
+
+    listKeystoreAliases(opts) {
+      const secrets = [opts.storePassword ?? ''];
+      return invoke((p) => {
+        if (typeof p.apkBuilder.listKeystoreAliases !== 'function') {
+          throw Object.assign(new Error('Native plugin does not implement listKeystoreAliases.'), {
+            code: 'NATIVE_METHOD_UNAVAILABLE',
+          });
+        }
+        return p.apkBuilder.listKeystoreAliases(opts);
+      }, secrets);
+    },
+
+    generateKeystoreKey(opts) {
+      return invoke((p) => {
+        if (typeof p.apkBuilder.generateKeystoreKey !== 'function') {
+          throw Object.assign(new Error('Native plugin does not implement generateKeystoreKey.'), {
+            code: 'NATIVE_METHOD_UNAVAILABLE',
+          });
+        }
+        return p.apkBuilder.generateKeystoreKey(opts);
+      });
+    },
+
+    importKeystoreFile(opts) {
+      const secrets = [opts.storePassword ?? ''];
+      return invoke((p) => {
+        if (typeof p.apkBuilder.importKeystoreFile !== 'function') {
+          throw Object.assign(new Error('Native plugin does not implement importKeystoreFile.'), {
+            code: 'NATIVE_METHOD_UNAVAILABLE',
+          });
+        }
+        return p.apkBuilder.importKeystoreFile(opts);
+      }, secrets);
     },
 
     signApk(opts) {
@@ -683,6 +944,154 @@ export function createNativeApkBuildBridge(options?: {
             relativePath: finalRelativePath,
             chunkCount,
             totalBytes: opts.bytes.byteLength,
+            sha256Hex: computedSha256,
+          },
+        };
+      } catch (err) {
+        return mapError(err);
+      }
+    },
+
+    readBuildSnapshotChunk(opts) {
+      return invoke((p) => {
+        if (typeof p.workspace.readBuildSnapshotChunk !== 'function') {
+          throw Object.assign(new Error('Native plugin does not implement readBuildSnapshotChunk.'), {
+            code: 'NATIVE_METHOD_UNAVAILABLE',
+          });
+        }
+        return p.workspace.readBuildSnapshotChunk(opts);
+      });
+    },
+
+    listBuildSnapshotFiles(opts) {
+      return invoke((p) => {
+        if (typeof p.workspace.listBuildSnapshotFiles !== 'function') {
+          throw Object.assign(new Error('Native plugin does not implement listBuildSnapshotFiles.'), {
+            code: 'NATIVE_METHOD_UNAVAILABLE',
+          });
+        }
+        return p.workspace.listBuildSnapshotFiles(opts);
+      });
+    },
+
+    async readSnapshotFileChunked(opts) {
+      const plugins = getPlugins();
+      if (!plugins) return unavailable();
+      if (typeof plugins.workspace.readBuildSnapshotChunk !== 'function') {
+        return {
+          ok: false,
+          code: 'NATIVE_METHOD_UNAVAILABLE',
+          message: 'Native plugin does not implement readBuildSnapshotChunk.',
+        };
+      }
+      const chunkSize = Math.min(
+        MAX_NATIVE_SNAPSHOT_CHUNK_BYTES,
+        Math.max(1024, Math.floor(opts.chunkSizeBytes ?? MAX_NATIVE_SNAPSHOT_CHUNK_BYTES)),
+      );
+      const maxTotalBytes = Math.max(1024, Math.floor(opts.maxTotalBytes ?? 64 * 1024 * 1024));
+      const parts: Uint8Array[] = [];
+      let offset = 0;
+      let totalReceived = 0;
+      let expectedTotal = -1;
+      let chunkCount = 0;
+      let reportedSha: string | undefined;
+
+      try {
+        while (true) {
+          const res = await plugins.workspace.readBuildSnapshotChunk({
+            projectId: opts.projectId,
+            snapshotId: opts.snapshotId,
+            scope: opts.scope,
+            relativePath: opts.relativePath,
+            offsetBytes: offset,
+            maxChunkBytes: chunkSize,
+          });
+          if (!res.read || res.offsetBytes !== offset) {
+            return {
+              ok: false,
+              code: 'OFFSET_MISMATCH',
+              message: `Snapshot chunk read offset mismatch (expected=${offset}, got=${res.offsetBytes}).`,
+            };
+          }
+          if (res.totalBytes > maxTotalBytes) {
+            return {
+              ok: false,
+              code: 'PAYLOAD_TOO_LARGE',
+              message: `Snapshot file size (${res.totalBytes}) exceeds readback limit (${maxTotalBytes}).`,
+            };
+          }
+          if (expectedTotal < 0) expectedTotal = res.totalBytes;
+          if (res.totalBytes !== expectedTotal) {
+            return {
+              ok: false,
+              code: 'FILE_CHANGED_DURING_READ',
+              message: 'Snapshot file size changed while reading chunks.',
+            };
+          }
+          const chunkBytes = res.dataBase64.length > 0 ? decodeBase64(res.dataBase64) : new Uint8Array(0);
+          if (chunkBytes.byteLength !== res.bytesRead) {
+            return {
+              ok: false,
+              code: 'CORRUPT_CHUNK',
+              message: `Decoded chunk byte length (${chunkBytes.byteLength}) did not match bytesRead (${res.bytesRead}).`,
+            };
+          }
+          if (!res.isFinal && chunkBytes.byteLength === 0) {
+            return {
+              ok: false,
+              code: 'STALLED_READ',
+              message: 'Native snapshot reader returned an empty non-final chunk.',
+            };
+          }
+          parts.push(chunkBytes);
+          totalReceived += chunkBytes.byteLength;
+          offset += chunkBytes.byteLength;
+          chunkCount += 1;
+          if (res.isFinal) {
+            reportedSha = res.sha256Hex?.trim().toLowerCase();
+            break;
+          }
+        }
+
+        if (totalReceived !== expectedTotal) {
+          return {
+            ok: false,
+            code: 'TRUNCATED_READ',
+            message: `Snapshot readback byte count (${totalReceived}) did not match totalBytes (${expectedTotal}).`,
+          };
+        }
+
+        const merged = new Uint8Array(totalReceived);
+        let cursor = 0;
+        for (const p of parts) {
+          merged.set(p, cursor);
+          cursor += p.byteLength;
+        }
+
+        const computedSha256 = (await sha256HexBytes(merged)).toLowerCase();
+        if (reportedSha && reportedSha !== computedSha256) {
+          return {
+            ok: false,
+            code: 'HASH_MISMATCH',
+            message: 'Reassembled snapshot file SHA-256 did not match native workspace digest.',
+          };
+        }
+        const expectedSha = opts.expectedSha256?.trim().toLowerCase();
+        if (expectedSha && expectedSha !== computedSha256) {
+          return {
+            ok: false,
+            code: 'HASH_MISMATCH',
+            message: 'Reassembled snapshot file SHA-256 did not match caller expected digest.',
+          };
+        }
+
+        return {
+          ok: true,
+          data: {
+            relativePath: opts.relativePath,
+            bytes: merged,
+            chunkCount,
+            totalBytes: totalReceived,
             sha256Hex: computedSha256,
           },
         };

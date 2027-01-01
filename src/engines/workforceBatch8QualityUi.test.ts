@@ -61,7 +61,7 @@ describe('Workforce Batch 8 — Quality Tools Client & War Room UI Contracts', (
             overallRisk: 'LOW',
             totalDirectDependencies: 1,
             totalGradleDependencies: 0,
-            lockfilesDetected: ['bun.lock'],
+            lockfilesDetected: ['package-lock.json'],
             findings: [],
             proposedUpgrades: [],
             summary: { critical: 0, high: 0, medium: 0, low: 0 },

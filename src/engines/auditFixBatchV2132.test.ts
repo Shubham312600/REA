@@ -195,7 +195,7 @@ describe('v2.1.32 Audit Fixes — Download Assertion, Worker Contracts, Callback
     }
   });
 
-  it('wires splitApkPackager into VERIFY_OUTPUT and removes stale package-lock.json', async () => {
+  it('wires splitApkPackager into VERIFY_OUTPUT and standardizes on package-lock.json', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rea-v2132-split-'));
     try {
       const exec = createHostStageExecutor({
@@ -246,7 +246,8 @@ describe('v2.1.32 Audit Fixes — Download Assertion, Worker Contracts, Callback
       assert.equal(badSplit.ok, false);
       if (!badSplit.ok) assert.equal(badSplit.code, 'AAB_DIRECT_INSTALL_UNSUPPORTED');
 
-      assert.equal(fs.existsSync('package-lock.json'), false);
+      assert.equal(fs.existsSync('package-lock.json'), true);
+      assert.equal(fs.existsSync('bun.lock'), false);
       const renderYaml = fs.readFileSync('render.yaml', 'utf8');
       for (const key of [
         'GITHUB_CODESPACES_TOKEN',

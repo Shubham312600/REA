@@ -19,6 +19,7 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   readSync,
   renameSync,
@@ -28,8 +29,19 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { unzipSync, zipSync } from 'fflate';
 import { inspectApkFile, verifyApkMatchesExpectedEvidence } from './apkByteInspector';
+import {
+  extractRawZipEntryData,
+  inspectApkZipCompression,
+  isSafeZipEntryName,
+  parseZipEntriesRaw,
+  SAFE_DEX_ENTRY_NAME_RE,
+  updateApkArchive,
+  ZIP_METHOD_DEFLATE,
+  ZIP_METHOD_STORED,
+  type ApkZipCompressionSummary,
+  type ApkZipReplacementEntry,
+} from './apkZipUpdater';
 import { resolveSafeContainedPath, sha256HexBuffer, sha256HexFile } from './artifactStore';
 import type { RebuildServiceResult } from './contracts';
 import { materializeOverlayBundleAtomic } from './overlayMaterializer';
@@ -196,6 +208,73 @@ async function readOutputFileDigestIfExists(filePath: string): Promise<{ sha256H
   const st = statSync(filePath);
   if (!st.isFile()) return null;
   return await sha256HexFile(filePath);
+}
+
+function writeFileAtomic(targetPath: string, data: Uint8Array): void {
+  const tmpPath = `${targetPath}.rea_tmp`;
+  const fd = openSync(tmpPath, 'w', 0o600);
+  try {
+    writeSync(fd, data);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmpPath, targetPath);
+}
+
+function resolveAndroidJarPath(
+  payload: Record<string, unknown>,
+  workspaceRoot: string,
+  env: NodeJS.ProcessEnv,
+): { path: string | null; invalidWorkspacePath?: boolean } {
+  const rawRel =
+    typeof payload.androidJarRelativePath === 'string'
+      ? payload.androidJarRelativePath.trim()
+      : '';
+  if (rawRel) {
+    const resolved = resolveSafeContainedPath(workspaceRoot, rawRel);
+    if (!resolved) {
+      return { path: null, invalidWorkspacePath: true };
+    }
+    return { path: existsSync(resolved) ? resolved : null };
+  }
+
+  const envJar = (env.REA_ANDROID_JAR_PATH ?? '').trim();
+  if (envJar && existsSync(envJar)) {
+    return { path: envJar };
+  }
+
+  const sdkRoot = (env.ANDROID_HOME ?? env.ANDROID_SDK_ROOT ?? '').trim();
+  if (sdkRoot) {
+    const platformsDir = path.join(sdkRoot, 'platforms');
+    if (existsSync(platformsDir)) {
+      try {
+        const candidates = readdirSync(platformsDir)
+          .filter((d) => /^android-\d+/.test(d))
+          .sort((a, b) => {
+            const na = Number.parseInt(a.replace(/\D+/g, ''), 10) || 0;
+            const nb = Number.parseInt(b.replace(/\D+/g, ''), 10) || 0;
+            return nb - na;
+          });
+        for (const dir of candidates) {
+          const jar = path.join(platformsDir, dir, 'android.jar');
+          if (existsSync(jar)) return { path: jar };
+        }
+      } catch {
+        // Ignore unreadable SDK platforms dir and fall through.
+      }
+    }
+  }
+
+  return { path: null };
+}
+
+function isResourceOverlayEntry(entryName: string): boolean {
+  return (
+    entryName === 'AndroidManifest.xml' ||
+    entryName === 'resources.arsc' ||
+    entryName.startsWith('res/')
+  );
 }
 
 /**
@@ -390,11 +469,11 @@ export function createHostStageExecutor(
   params: HostStageExecutionParams,
 ) => Promise<RebuildServiceResult<{ detail: string; output?: Record<string, unknown> }>> {
   const timeoutMs = Math.max(1_000, Math.min(options.stageTimeoutMs ?? 300_000, 600_000));
-  const probeFn = options.probeToolchain ?? (() => probeHostAndroidToolchain());
+  const envSource = options.env ?? process.env;
+  const probeFn = options.probeToolchain ?? (() => probeHostAndroidToolchain(envSource));
   const signingProfileMap = new Map(
     (options.signingProfiles ?? []).map((p) => [p.profileId, p]),
   );
-  const envSource = options.env ?? process.env;
   const usingDefaultExec = !options.execTool;
 
   const runExec =
@@ -733,40 +812,108 @@ export function createHostStageExecutor(
               };
             }
           }
-          const assembledDexPath =
-            typeof params.payload.assembledDexRelativePath === 'string' &&
-            params.payload.assembledDexRelativePath.trim()
-              ? resolveInput('assembledDexRelativePath')
-              : null;
+          const assembledDexRequests: Array<{
+            entryName: string;
+            relativePath: string;
+            expectedSha256: string | null;
+          }> = [];
+          const seenDexNames = new Set<string>();
+
+          if (Array.isArray(params.payload.assembledDexEntries)) {
+            for (let i = 0; i < params.payload.assembledDexEntries.length; i += 1) {
+              const rawItem = params.payload.assembledDexEntries[i];
+              if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+                return {
+                  ok: false,
+                  code: 'INVALID_DEX_ENTRY',
+                  status: 400,
+                  message: `assembledDexEntries[${i}] must be an object.`,
+                };
+              }
+              const item = rawItem as Record<string, unknown>;
+              const entryName =
+                typeof item.entryName === 'string' && item.entryName.trim()
+                  ? item.entryName.trim()
+                  : i === 0
+                    ? 'classes.dex'
+                    : '';
+              const relPath =
+                typeof item.relativePath === 'string' ? item.relativePath.trim() : '';
+              if (!SAFE_DEX_ENTRY_NAME_RE.test(entryName)) {
+                return {
+                  ok: false,
+                  code: 'INVALID_DEX_ENTRY_NAME',
+                  status: 400,
+                  message: `Unsupported DEX entry name: ${entryName.slice(0, 64)}`,
+                };
+              }
+              if (!relPath) {
+                return {
+                  ok: false,
+                  code: 'INVALID_STAGE_PATH',
+                  status: 400,
+                  message: `assembledDexEntries[${i}] requires a relativePath.`,
+                };
+              }
+              if (seenDexNames.has(entryName)) {
+                return {
+                  ok: false,
+                  code: 'DUPLICATE_DEX_ENTRY',
+                  status: 400,
+                  message: `Duplicate DEX entry name in assembledDexEntries: ${entryName}`,
+                };
+              }
+              seenDexNames.add(entryName);
+              const expSha =
+                typeof item.expectedSha256 === 'string' &&
+                SHA256_RE.test(item.expectedSha256.trim())
+                  ? item.expectedSha256.trim().toLowerCase()
+                  : null;
+              assembledDexRequests.push({ entryName, relativePath: relPath, expectedSha256: expSha });
+            }
+          }
+
           if (
             typeof params.payload.assembledDexRelativePath === 'string' &&
             params.payload.assembledDexRelativePath.trim() &&
-            !assembledDexPath
+            !seenDexNames.has('classes.dex')
           ) {
-            return {
-              ok: false,
-              code: 'INVALID_STAGE_PATH',
-              status: 400,
-              message: 'assembledDexRelativePath escapes worker workspace.',
-            };
+            const expectedAssembledDexSha256 =
+              typeof params.payload.expectedAssembledDexSha256 === 'string' &&
+              SHA256_RE.test(params.payload.expectedAssembledDexSha256.trim())
+                ? params.payload.expectedAssembledDexSha256.trim().toLowerCase()
+                : null;
+            assembledDexRequests.push({
+              entryName: 'classes.dex',
+              relativePath: params.payload.assembledDexRelativePath.trim(),
+              expectedSha256: expectedAssembledDexSha256,
+            });
           }
-          const expectedAssembledDexSha256 =
-            typeof params.payload.expectedAssembledDexSha256 === 'string' &&
-            /^[0-9a-fA-F]{64}$/.test(params.payload.expectedAssembledDexSha256.trim())
-              ? params.payload.expectedAssembledDexSha256.trim().toLowerCase()
-              : null;
-          let verifiedAssembledDexDigest: { sha256Hex: string; byteSize: number } | null = null;
-          let injectedAssembledDex = false;
-          if (assembledDexPath && usingDefaultExec) {
-            if (!existsSync(assembledDexPath)) {
+
+          const replacements: ApkZipReplacementEntry[] = [];
+          const assembledDexSha256ByName: Record<string, string> = {};
+          const injectedDexEntries: string[] = [];
+
+          for (const dexReq of assembledDexRequests) {
+            const resolvedDexPath = resolveSafeContainedPath(options.workspaceRoot, dexReq.relativePath);
+            if (!resolvedDexPath) {
+              return {
+                ok: false,
+                code: 'INVALID_STAGE_PATH',
+                status: 400,
+                message: `DEX path escapes worker workspace: ${dexReq.entryName}`,
+              };
+            }
+            if (!usingDefaultExec) continue;
+            if (!existsSync(resolvedDexPath)) {
               return {
                 ok: false,
                 code: 'ASSEMBLED_DEX_MISSING',
                 status: 400,
-                message: 'Referenced assembledDexRelativePath does not exist on disk.',
+                message: `Referenced assembled DEX file (${dexReq.entryName}) does not exist on disk.`,
               };
             }
-            const dexBuf = readFileSync(assembledDexPath);
+            const dexBuf = readFileSync(resolvedDexPath);
             if (
               dexBuf.length < 112 ||
               dexBuf[0] !== 0x64 ||
@@ -778,41 +925,148 @@ export function createHostStageExecutor(
                 ok: false,
                 code: 'ASSEMBLED_DEX_CORRUPT',
                 status: 400,
-                message: 'Referenced assembledDexRelativePath does not have a valid DEX magic header.',
+                message: `Referenced ${dexReq.entryName} does not have a valid DEX magic header.`,
               };
             }
             const dexSha = sha256HexBuffer(dexBuf);
-            if (expectedAssembledDexSha256 && dexSha.toLowerCase() !== expectedAssembledDexSha256) {
+            if (dexReq.expectedSha256 && dexSha.toLowerCase() !== dexReq.expectedSha256) {
               return {
                 ok: false,
                 code: 'ASSEMBLED_DEX_DIGEST_MISMATCH',
                 status: 400,
-                message: 'Upstream assembled classes.dex SHA-256 mismatch.',
+                message: `Upstream assembled ${dexReq.entryName} SHA-256 mismatch.`,
               };
             }
-            verifiedAssembledDexDigest = { sha256Hex: dexSha, byteSize: dexBuf.length };
+            assembledDexSha256ByName[dexReq.entryName] = dexSha;
+            replacements.push({ entryName: dexReq.entryName, data: dexBuf });
+            injectedDexEntries.push(dexReq.entryName);
+          }
 
-            if (existsSync(outApk)) {
-              const apkBytes = readFileSync(outApk);
-              const entries = unzipSync(new Uint8Array(apkBytes));
-              entries['classes.dex'] = new Uint8Array(dexBuf);
-              const rebuiltZip = zipSync(entries, { level: 6 });
-              const tmpApk = `${outApk}.dexinject.tmp`;
-              const tmpFd = openSync(tmpApk, 'w');
-              try {
-                writeSync(tmpFd, rebuiltZip);
-                fsyncSync(tmpFd);
-              } finally {
-                closeSync(tmpFd);
+          // When compiled resources, aapt2, android.jar, and AndroidManifest.xml are all present,
+          // genuinely link the upstream compiled-resources archive via `aapt2 link` and merge its
+          // compiled manifest/resources.arsc/res/** entries into outApk (keeping resources.arsc STORED).
+          const androidJarResolved = resolveAndroidJarPath(
+            params.payload,
+            options.workspaceRoot,
+            envSource,
+          );
+          if (androidJarResolved.invalidWorkspacePath) {
+            return {
+              ok: false,
+              code: 'INVALID_STAGE_PATH',
+              status: 400,
+              message: 'androidJarRelativePath escapes worker workspace.',
+            };
+          }
+
+          let consumedCompiledResources = false;
+          let resourceRebuildMode: 'aapt2_link_overlay' | 'apktool_direct_res' = 'apktool_direct_res';
+          const manifestPath = path.join(stagingDir, 'AndroidManifest.xml');
+          const assetsDir = path.join(stagingDir, 'assets');
+          const canLinkCompiledResources =
+            Boolean(compiledResourcesPath) &&
+            Boolean(aapt2?.available) &&
+            Boolean(androidJarResolved.path) &&
+            existsSync(manifestPath) &&
+            existsSync(outApk);
+
+          if (canLinkCompiledResources && compiledResourcesPath && aapt2 && androidJarResolved.path) {
+            const linkedResApk = `${outApk}.linkedres.tmp`;
+            const linkArgs = [
+              'link',
+              '-o',
+              linkedResApk,
+              '-I',
+              androidJarResolved.path,
+              '--manifest',
+              manifestPath,
+              '--auto-add-overlay',
+            ];
+            if (existsSync(assetsDir)) {
+              linkArgs.push('-A', assetsDir);
+            }
+            linkArgs.push(compiledResourcesPath);
+            try {
+              await runExec(aapt2.binary, linkArgs, {
+                cwd,
+                timeout: timeoutMs,
+                maxBuffer: 64 * 1024 * 1024,
+              });
+              if (existsSync(linkedResApk)) {
+                const parsedLinked = parseZipEntriesRaw(readFileSync(linkedResApk));
+                if (!parsedLinked.ok) {
+                  return {
+                    ok: false,
+                    code: 'LINKED_RESOURCES_INVALID',
+                    status: 500,
+                    message: `aapt2 link output is not a valid APK/ZIP archive: ${parsedLinked.message}`,
+                  };
+                }
+                const overlayEntries: ApkZipReplacementEntry[] = [];
+                for (const entry of parsedLinked.entries) {
+                  if (!isResourceOverlayEntry(entry.name)) continue;
+                  if (!isSafeZipEntryName(entry.name)) continue;
+                  const extracted = extractRawZipEntryData(entry);
+                  if (!extracted.ok) {
+                    return {
+                      ok: false,
+                      code: 'LINKED_RESOURCES_EXTRACT_FAILED',
+                      status: 500,
+                      message: extracted.message,
+                    };
+                  }
+                  overlayEntries.push({
+                    entryName: entry.name,
+                    data: extracted.data,
+                    compressionMethod:
+                      entry.compressionMethod === ZIP_METHOD_STORED
+                        ? ZIP_METHOD_STORED
+                        : ZIP_METHOD_DEFLATE,
+                  });
+                }
+                if (overlayEntries.length > 0) {
+                  // Place compiled resources BEFORE DEX entries so DEX always wins if anything collides.
+                  replacements.unshift(...overlayEntries);
+                  consumedCompiledResources = true;
+                  resourceRebuildMode = 'aapt2_link_overlay';
+                }
               }
-              renameSync(tmpApk, outApk);
-              injectedAssembledDex = true;
+            } finally {
+              if (existsSync(linkedResApk)) {
+                rmSync(linkedResApk, { force: true });
+              }
             }
           }
+
+          let injectedAssembledDex = false;
+          let zipPreservation: ApkZipCompressionSummary | null = null;
+          if (replacements.length > 0 && existsSync(outApk)) {
+            const apkBytes = readFileSync(outApk);
+            const updated = updateApkArchive(apkBytes, replacements, {
+              stripStaleSignatures: true,
+            });
+            if (!updated.ok) {
+              return {
+                ok: false,
+                code: updated.code,
+                status: 500,
+                message: `Method-preserving APK update failed: ${updated.message}`,
+              };
+            }
+            writeFileAtomic(outApk, updated.bytes);
+            zipPreservation = updated.summary;
+            injectedAssembledDex = injectedDexEntries.length > 0;
+          } else if (existsSync(outApk)) {
+            const inspectedZip = inspectApkZipCompression(readFileSync(outApk));
+            if (inspectedZip.ok) {
+              zipPreservation = inspectedZip.summary;
+            }
+          }
+
           const digest = await readOutputFileDigestIfExists(outApk);
-          // Honest handoff reporting: apktool b reads staging/res directly and does NOT
-          // inject a separate compiled-resources.zip archive. Assembled classes.dex IS injected
-          // directly into the output APK ZIP when assembledDexRelativePath is provided.
+          const primaryDexSha = assembledDexSha256ByName['classes.dex'] ?? null;
+          // Honest handoff reporting: consumedCompiledResources is true ONLY when aapt2 link
+          // actually succeeded and merged compiled manifest/resources.arsc/res/** into outApk.
           return {
             ok: true,
             data: {
@@ -821,17 +1075,37 @@ export function createHostStageExecutor(
                 stageRole: 'UNSIGNED_APK_PACKAGE',
                 outputKind: 'unsigned_apk',
                 distinctFromStage: 'REBUILD_RESOURCES',
-                resourceRebuildMode: 'apktool_direct_res',
-                consumedCompiledResources: false,
-                compiledResourcesVerifiedNotInjected: Boolean(verifiedCompiledResourcesDigest),
+                resourceRebuildMode,
+                consumedCompiledResources,
+                compiledResourcesVerifiedNotInjected:
+                  Boolean(verifiedCompiledResourcesDigest) && !consumedCompiledResources,
                 consumedAssembledDex: injectedAssembledDex,
-                assembledDexSha256: verifiedAssembledDexDigest?.sha256Hex ?? null,
+                assembledDexSha256: primaryDexSha,
+                assembledDexSha256ByName,
+                injectedDexEntries: injectedAssembledDex ? injectedDexEntries : [],
+                ...(zipPreservation
+                  ? {
+                      zipPreservation: {
+                        entryCount: zipPreservation.entryCount,
+                        storedEntryCount: zipPreservation.storedEntryCount,
+                        deflatedEntryCount: zipPreservation.deflatedEntryCount,
+                        resourcesArscStored: zipPreservation.resourcesArscStored,
+                        nativeLibCount: zipPreservation.nativeLibCount,
+                        nativeLibsAllStored: zipPreservation.nativeLibsAllStored,
+                        dexEntryNames: zipPreservation.dexEntryNames,
+                      },
+                    }
+                  : {}),
                 consumedArtifactsManifest: {
-                  mode: 'apktool_direct_res',
+                  mode: resourceRebuildMode,
                   directInputStagingDir: params.payload.stagingDirRelativePath ?? null,
-                  verifiedUpstreamCompiledResourcesSha256: verifiedCompiledResourcesDigest?.sha256Hex ?? null,
+                  verifiedUpstreamCompiledResourcesSha256:
+                    verifiedCompiledResourcesDigest?.sha256Hex ?? null,
+                  consumedCompiledResources,
                   injectedAssembledDex,
-                  assembledDexSha256: verifiedAssembledDexDigest?.sha256Hex ?? null,
+                  injectedDexEntries: injectedAssembledDex ? injectedDexEntries : [],
+                  assembledDexSha256: primaryDexSha,
+                  assembledDexSha256ByName,
                   outputSha256Hex: digest?.sha256Hex ?? null,
                   outputByteSize: digest?.byteSize ?? null,
                 },

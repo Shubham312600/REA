@@ -130,15 +130,15 @@ export const TOOLCHAIN_COMPATIBILITY_MATRIX: Readonly<{
   nativePageSizeKb: number;
   entries: ReadonlyArray<ToolchainCompatibilityEntry>;
 }> = {
-  matrixVersion: '2026-12-31.1',
+  matrixVersion: '2026-12-31.2',
   targetAndroidApi: 35,
   nativePageSizeKb: 16,
   entries: [
     {
       tool: 'jdk',
-      hostWorkerVersion: 'eclipse-temurin:17-jdk-jammy',
+      hostWorkerVersion: 'eclipse-temurin:21-jdk-jammy',
       onDeviceMavenVersion: 'ART / Android JVM',
-      alignmentNote: 'Host worker pins JDK 17; CI Android app build compiles on JDK 21.',
+      alignmentNote: 'Host worker and CI Android app build both align on JDK 21.',
     },
     {
       tool: 'android-build-tools',
@@ -150,13 +150,13 @@ export const TOOLCHAIN_COMPATIBILITY_MATRIX: Readonly<{
       tool: 'apktool',
       hostWorkerVersion: '2.10.0',
       onDeviceMavenVersion: null,
-      alignmentNote: 'Resource/manifest linking runs on host worker only until libaapt2.so W^X passes.',
+      alignmentNote: 'Resource/manifest linking runs on host worker via aapt2 link overlay or apktool direct res.',
     },
     {
       tool: 'smali/baksmali',
-      hostWorkerVersion: '2.5.2 (Bitbucket JARs)',
+      hostWorkerVersion: 'com.android.tools.smali:3.0.10 (Google Maven, SHA-256 pinned)',
       onDeviceMavenVersion: 'com.android.tools.smali:3.0.10',
-      alignmentNote: 'Version gap explicitly tracked; verify DEX round-trip across API 35 targets.',
+      alignmentNote: 'Host worker and mobile APK build share exact smali/baksmali 3.0.10 coordinates.',
     },
   ],
 };

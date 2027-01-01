@@ -87,11 +87,11 @@ Desktop Linux binaries (standard x86_64 `aapt2`, `zipalign`, `apksigner`, `apkto
 
 | Surface | Component | Pinned Version | Verification Status |
 | --- | --- | --- | --- |
-| Host Worker (`server/rebuild/Dockerfile`) | Base JDK | `eclipse-temurin:17-jdk-jammy` | Source-pinned; Docker build & checksum verification pending |
+| Host Worker (`server/rebuild/Dockerfile`) | Base JDK | `eclipse-temurin:21-jdk-jammy` | Aligned with CI JDK 21; Docker build smoke runs in CI |
 | Host Worker (`server/rebuild/Dockerfile`) | Node / `tsx` | Node `22.x` / `tsx@4.23.16` | Source-pinned; live worker health pending |
-| Host Worker (`server/rebuild/Dockerfile`) | Android Build Tools | `35.0.0` (cmdline-tools rev `11076708`) | Source-pinned; archive SHA-256 pinning pending (Batch 5) |
-| Host Worker (`server/rebuild/Dockerfile`) | Apktool | `2.10.0` | Source-pinned; checksum pinning & target-APK fixture test pending |
-| Host Worker (`server/rebuild/Dockerfile`) | Smali / baksmali | `2.5.2` | Source-pinned; drift vs on-device `3.0.10` tracked for Batch 5 |
+| Host Worker (`server/rebuild/Dockerfile`) | Android Build Tools | `35.0.0` (cmdline-tools rev `11076708`) | Source-pinned; SHA-256 pinned in Dockerfile |
+| Host Worker (`server/rebuild/Dockerfile`) | Apktool | `2.10.0` | Source-pinned; SHA-256 pinned in Dockerfile |
+| Host Worker (`server/rebuild/Dockerfile`) | Smali / baksmali | `3.0.10` (`com.android.tools.smali`) | Aligned with mobile `3.0.10`; all 13 JAR SHA-256 digests pinned (`REQUIRE_SMALI_CHECKSUMS=true`) |
 | On-Device Android (`scripts/inject-android-plugins.mjs`) | `com.android.tools.build:apksig` | `8.7.3` | Compiled in app CI; physical-device signing acceptance pending |
 | On-Device Android (`scripts/inject-android-plugins.mjs`) | `com.android.tools.smali:{smali,smali-baksmali,smali-dexlib2}` | `3.0.10` | Compiled in app CI; physical-device DEX assembly acceptance pending |
 | On-Device Android (`ReaApkBuilderPlugin.kt`) | `compileResources()` (`libaapt2.so`) | **Not bundled** | **`BLOCKED`** (`TOOLCHAIN_DEPENDENCY_MISSING` / `NATIVE_AAPT2_EXECUTION_GATED`); route resource rebuilds to host worker |

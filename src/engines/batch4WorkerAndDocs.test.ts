@@ -133,7 +133,7 @@ describe('Batch 4 — Web Worker extraction, Dockerfile & docs sync', () => {
     const dockerfile = fs.readFileSync('server/rebuild/Dockerfile', 'utf8');
     assert.match(dockerfile, /NODE_MAJOR=22/);
     assert.match(dockerfile, /nodesource/);
-    assert.match(dockerfile, /SMALI_VERSION=2\.5\.2/);
+    assert.match(dockerfile, /SMALI_VERSION=3\.0\.10/);
     assert.match(dockerfile, /\/usr\/local\/bin\/apktool/);
     assert.match(dockerfile, /\/usr\/local\/bin\/baksmali/);
     assert.match(dockerfile, /\/usr\/local\/bin\/smali/);

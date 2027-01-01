@@ -391,7 +391,7 @@ async function runHttpVerification(
     headers: authHeaders,
     body: JSON.stringify({
       packageJsonContent: '{"dependencies":{"express":"^4.21.0"}}',
-      lockfileNames: ['bun.lock'],
+      lockfileNames: ['package-lock.json'],
     }),
   });
   if (audit.status !== 200 || audit.json?.report?.advisorySource !== 'offline_static') {

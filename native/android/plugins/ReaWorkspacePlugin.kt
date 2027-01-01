@@ -919,6 +919,198 @@ class ReaWorkspacePlugin : Plugin() {
         }
     }
 
+    private val allowedSnapshotScopes = setOf("staging", "out", "reports", "checkpoints")
+
+    private fun resolveScopedSnapshotTarget(
+        projectId: String,
+        snapshotId: String,
+        scopeRaw: String?,
+        relPathRaw: String,
+        allowRoot: Boolean = false,
+    ): Pair<File, File>? {
+        if (!isSafeId(projectId) || !isSafeId(snapshotId)) return null
+        val scope = (scopeRaw?.trim()?.lowercase() ?: "staging").ifEmpty { "staging" }
+        if (scope !in allowedSnapshotScopes) return null
+        val scopeRel = "projects/$projectId/builds/$snapshotId/$scope"
+        val scopeRoot = resolveSafeChild(scopeRel) ?: return null
+        val cleanRel = relPathRaw.trim().replace('\\', '/')
+        if (cleanRel.isEmpty()) {
+            return if (allowRoot) Pair(scopeRoot, scopeRoot) else null
+        }
+        if (
+            cleanRel.length > 512 ||
+            cleanRel.startsWith("/") ||
+            cleanRel.contains("\u0000") ||
+            cleanRel.split('/').any { it.isEmpty() || it == "." || it == ".." }
+        ) {
+            return null
+        }
+        val target = resolveSafeChild("$scopeRel/$cleanRel") ?: return null
+        if (!target.canonicalPath.startsWith(scopeRoot.canonicalPath + File.separator)) return null
+        return Pair(scopeRoot, target)
+    }
+
+    /**
+     * Reads a bounded chunk (<= 512 KiB) from a file strictly scoped under
+     * `projects/<projectId>/builds/<snapshotId>/<scope>/<relativePath>` where
+     * `scope` is one of `staging`, `out`, `reports`, or `checkpoints`.
+     * Returns base64 payload, offset, totalBytes, isFinal, and sha256Hex on final chunk.
+     */
+    @PluginMethod
+    fun readBuildSnapshotChunk(call: PluginCall) {
+        val projectId = call.getString("projectId")?.trim() ?: ""
+        val snapshotId = call.getString("snapshotId")?.trim() ?: ""
+        val scope = call.getString("scope")
+        val relPath = call.getString("relativePath") ?: ""
+        val offsetBytes = call.getLong("offsetBytes") ?: 0L
+        val maxChunkBytes = (call.getInt("maxChunkBytes") ?: (512 * 1024))
+            .coerceIn(1024, 512 * 1024)
+
+        if (offsetBytes < 0L) {
+            call.reject("offsetBytes must be >= 0.", "INVALID_INPUT")
+            return
+        }
+        val resolved = resolveScopedSnapshotTarget(projectId, snapshotId, scope, relPath) ?: run {
+            call.reject("Invalid scoped snapshot read path.", "INVALID_INPUT")
+            return
+        }
+        val targetFile = resolved.second
+        val normalizedRel = relPath.trim().replace('\\', '/')
+
+        ioExecutor.execute {
+            try {
+                if (!targetFile.exists() || !targetFile.isFile) {
+                    call.reject("Requested snapshot file does not exist.", "FILE_NOT_FOUND")
+                    return@execute
+                }
+                val totalBytes = targetFile.length()
+                if (offsetBytes > totalBytes) {
+                    call.reject(
+                        "Chunk read offset out of bounds (offset=$offsetBytes, total=$totalBytes).",
+                        "OFFSET_MISMATCH"
+                    )
+                    return@execute
+                }
+                val toRead = minOf(maxChunkBytes.toLong(), totalBytes - offsetBytes).toInt()
+                val buf = ByteArray(toRead)
+                var totalRead = 0
+                if (toRead > 0) {
+                    java.io.RandomAccessFile(targetFile, "r").use { raf ->
+                        raf.seek(offsetBytes)
+                        while (totalRead < toRead) {
+                            val n = raf.read(buf, totalRead, toRead - totalRead)
+                            if (n <= 0) break
+                            totalRead += n
+                        }
+                    }
+                }
+                val slice = if (totalRead == buf.size) buf else buf.copyOf(totalRead)
+                val nextOffset = offsetBytes + totalRead.toLong()
+                val isFinal = nextOffset >= totalBytes
+                val sha256Hex = if (isFinal) computeSha256(targetFile).second else null
+
+                call.resolve(
+                    JSObject().apply {
+                        put("read", true)
+                        put("relativePath", normalizedRel)
+                        put("dataBase64", android.util.Base64.encodeToString(slice, android.util.Base64.NO_WRAP))
+                        put("offsetBytes", offsetBytes)
+                        put("bytesRead", totalRead)
+                        put("totalBytes", totalBytes)
+                        put("isFinal", isFinal)
+                        if (sha256Hex != null) put("sha256Hex", sha256Hex)
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    }
+                )
+            } catch (err: Exception) {
+                call.reject("Failed reading snapshot chunk: ${err.javaClass.simpleName}", "STORAGE_UNAVAILABLE")
+            }
+        }
+    }
+
+    /**
+     * Lists files strictly inside `projects/<projectId>/builds/<snapshotId>/<scope>/`
+     * with bounded pagination (`limit <= 500`, `offset >= 0`) and optional relative prefix filter.
+     */
+    @PluginMethod
+    fun listBuildSnapshotFiles(call: PluginCall) {
+        val projectId = call.getString("projectId")?.trim() ?: ""
+        val snapshotId = call.getString("snapshotId")?.trim() ?: ""
+        val scopeRaw = call.getString("scope")
+        val scope = (scopeRaw?.trim()?.lowercase() ?: "staging").ifEmpty { "staging" }
+        val prefix = (call.getString("prefix") ?: "").trim().replace('\\', '/').trimStart('/')
+        val limit = (call.getInt("limit") ?: 200).coerceIn(1, 500)
+        val offset = (call.getInt("offset") ?: 0).coerceAtLeast(0)
+
+        if (prefix.split('/').any { it == ".." }) {
+            call.reject("Invalid prefix filter.", "INVALID_INPUT")
+            return
+        }
+        val resolved = resolveScopedSnapshotTarget(projectId, snapshotId, scope, "", allowRoot = true) ?: run {
+            call.reject("Invalid scoped snapshot listing parameters.", "INVALID_INPUT")
+            return
+        }
+        val scopeRoot = resolved.first
+
+        ioExecutor.execute {
+            try {
+                if (!scopeRoot.exists() || !scopeRoot.isDirectory) {
+                    call.resolve(
+                        JSObject().apply {
+                            put("scope", scope)
+                            put("files", JSArray())
+                            put("totalCount", 0)
+                            put("offset", offset)
+                            put("limit", limit)
+                            put("hasMore", false)
+                            put("evidenceType", "OBSERVED_DEVICE")
+                        }
+                    )
+                    return@execute
+                }
+                val rootPrefix = scopeRoot.canonicalPath + File.separator
+                val matches = ArrayList<Triple<String, Long, Long>>()
+                scopeRoot.walkTopDown().forEach { f ->
+                    if (!f.isFile) return@forEach
+                    val canon = f.canonicalPath
+                    if (!canon.startsWith(rootPrefix)) return@forEach
+                    val rel = canon.removePrefix(rootPrefix).replace(File.separatorChar, '/')
+                    if (prefix.isNotEmpty() && !rel.startsWith(prefix)) return@forEach
+                    matches.add(Triple(rel, f.length(), f.lastModified()))
+                }
+                matches.sortBy { it.first }
+                val totalCount = matches.size
+                val pageEnd = minOf(totalCount, offset + limit)
+                val filesArr = JSArray()
+                if (offset < pageEnd) {
+                    for (idx in offset until pageEnd) {
+                        val (rel, size, mtime) = matches[idx]
+                        filesArr.put(
+                            JSObject().apply {
+                                put("relativePath", rel)
+                                put("byteSize", size)
+                                put("lastModifiedMs", mtime)
+                            }
+                        )
+                    }
+                }
+                call.resolve(
+                    JSObject().apply {
+                        put("scope", scope)
+                        put("files", filesArr)
+                        put("totalCount", totalCount)
+                        put("offset", offset)
+                        put("limit", limit)
+                        put("hasMore", pageEnd < totalCount)
+                        put("evidenceType", "OBSERVED_DEVICE")
+                    }
+                )
+            } catch (err: Exception) {
+                call.reject("Failed listing snapshot files: ${err.javaClass.simpleName}", "STORAGE_UNAVAILABLE")
+            }
+        }
+    }
+
     @PluginMethod
     fun checkHealth(call: PluginCall) {
         try {
@@ -936,19 +1128,21 @@ class ReaWorkspacePlugin : Plugin() {
                 put("exportWorkspaceFile")
                 put("prepareBuildSnapshotDir")
                 put("writeBuildSnapshotChunk")
+                put("readBuildSnapshotChunk")
+                put("listBuildSnapshotFiles")
                 put("cleanupBuildSnapshot")
                 put("checkHealth")
             }
             call.resolve(
                 JSObject().apply {
                     put("pluginId", "ReaWorkspace")
-                    put("pluginVersion", "1.3.0")
+                    put("pluginVersion", "1.4.0")
                     put("contractVersion", 1)
                     put("state", if (writable) "READY" else "DEGRADED")
                     put(
                         "safeMessage",
                         if (writable) {
-                            if (exists) "App-private workspace is readable and writable with atomic staging & journal recovery."
+                            if (exists) "App-private workspace is readable and writable with atomic staging, chunked snapshot readback & journal recovery."
                             else "App-private files directory is writable (workspace initializes on first import)."
                         } else {
                             "App-private storage is not writable."
