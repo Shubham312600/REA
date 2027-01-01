@@ -174,7 +174,7 @@ describe('Batch 1: Durable Production Persistence & Automated Migrations', () =>
 
   it('aligns render.yaml with package-lock.json, /api/ai/ready, and discrete SQL_* env vars without DATABASE_URL', () => {
     const renderYaml = fs.readFileSync('render.yaml', 'utf8');
-    assert.match(renderYaml, /npm ci && npm run build/);
+    assert.match(renderYaml, /buildCommand:\s*npm ci --include=dev && npm run build/);
     assert.match(renderYaml, /healthCheckPath:\s*\/api\/ai\/ready/);
     assert.match(renderYaml, /REA_REQUIRE_DURABLE_STORE/);
     assert.match(renderYaml, /SQL_HOST/);

@@ -282,7 +282,7 @@ describe('REA AI Agent (Gemini 3.5 Flash-Lite)', () => {
     assert.match(serverSrc, /RATE_LIMITED/);
 
     const renderYaml = readFileSync('render.yaml', 'utf8');
-    assert.match(renderYaml, /buildCommand:\s*npm ci && npm run build/);
+    assert.match(renderYaml, /buildCommand:\s*npm ci --include=dev && npm run build/);
     assert.match(renderYaml, /startCommand:\s*npm run start/);
     assert.match(renderYaml, /key:\s*NODE_ENV\s*\n\s*value:\s*production/);
     assert.match(renderYaml, /healthCheckPath:\s*\/api\/ai\/ready/);
