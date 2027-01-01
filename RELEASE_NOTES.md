@@ -1,4 +1,14 @@
-# REA v2.1.49 (`versionCode: 276`, tag `v2.1.49`)
+# REA v2.2.0 (`versionCode: 277`, tag `v2.2.0`)
+
+- **Version:** `2.2.0` (`versionCode: 277`, tag `v2.2.0`)
+- **Release `v2.2.0` — CI/CD, Streaming Backend, Decompiler & Orchestrator Hardening:**
+  - **Mobile & Rebuild Pipeline Fixes:** Probed all 10 native Capacitor plugins accurately, fixed `ReaScreenCapturePlugin.checkHealth`, handled `ReaApkBuilder` `contractVersion: 4`, fail-closed checkpoint probing, gated `canCaptureScreen` on probed health, and injected safe ProGuard keep rules.
+  - **Backend Streaming & Reliability:** Replaced post-hoc chunking on `/api/ai/step/stream` with real Gemini `ai.interactions.create({ stream: true })` SSE streaming, added unified CORS and bounded rate limiting, configurable `REA_AI_MODEL`/`REA_AI_FALLBACK_MODEL`, bounded retry deadlines (55s server vs 65s client), compaction hardening, and honest `fallbackGuidance` when `librea_aapt2.so` is absent.
+  - **Decompiler & Orchestrator:** Raised/configurable pure-TS DEX decode caps, added missing high-frequency Dalvik opcodes (including `invoke-*/range` call-site extraction) and CFG hints (`// cfg:` summaries, labels, loop back-edges, switches), clipped Team AI deterministic task objectives to `<= 2000` characters, and recorded `PLAN_VALIDATION_FAILED` events instead of failing silently with `0/0` tasks.
+  - **CI & Lockfile Fixes:** Regenerated cross-platform `package-lock.json` (`696` packages, `0` runtime vulnerabilities, no `bun.lock`), fixed `.github/workflows/aapt2-ndk-build.yml` `yes | sdkmanager` `PIPESTATUS` Broken-pipe handling, fixed `.github/workflows/ci.yml` emulator smoke script execution via `/tmp/rea-emulator-smoke.sh`, and aligned `render.yaml` (`npm ci --include=dev && npm run build`).
+  - Release decision remains **`NO-GO`** pending external gates (AOSP prebuilt static libs for real `librea_aapt2.so`, signed release APK verification, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests).
+
+## Previous Release — REA v2.1.49 (`versionCode: 276`, tag `v2.1.49`)
 
 - **Version:** `2.1.49` (`versionCode: 276`, tag `v2.1.49`)
 - **Audit Closure Batch 2 — Real-Only Copy, Hygiene & Final Docs Gate (`v2.1.49`):**
