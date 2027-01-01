@@ -210,6 +210,7 @@ jobs:
             -e REA_REBUILD_DURABLE_QUEUE=true \
             --read-only \
             --tmpfs /tmp:size=256m,mode=1777,noexec,nosuid,nodev \
+            --tmpfs /home/rea/workspace:size=1024m,mode=1777,noexec,nosuid,nodev \
             --security-opt no-new-privileges:true \
             --cap-drop ALL \
             --memory 3072m \
@@ -264,6 +265,21 @@ jobs:
           name: REA-debug-apk
           path: /tmp/rea-apk
 
+      - name: Normalize and verify downloaded debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/.ci-artifacts"
+          APK_SOURCE="$(find /tmp/rea-apk -type f -name '*.apk' -print -quit)"
+          if [[ -z "$APK_SOURCE" ]]; then
+            echo "ERROR: No APK found in downloaded REA-debug-apk artifact."
+            find /tmp/rea-apk -maxdepth 5 -type f -printf '%p (%s bytes)\\n' || true
+            exit 1
+          fi
+          cp "$APK_SOURCE" "$GITHUB_WORKSPACE/.ci-artifacts/app-debug.apk"
+          test -s "$GITHUB_WORKSPACE/.ci-artifacts/app-debug.apk"
+          echo "Verified APK: $GITHUB_WORKSPACE/.ci-artifacts/app-debug.apk ($(stat -c%s "$GITHUB_WORKSPACE/.ci-artifacts/app-debug.apk") bytes)"
+
       - name: Enable KVM group permissions
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -279,7 +295,7 @@ jobs:
           disable-animations: true
           script: |
             set -euo pipefail
-            APK_PATH="/tmp/rea-apk/app-debug.apk"
+            APK_PATH="$GITHUB_WORKSPACE/.ci-artifacts/app-debug.apk"
             test -s "$APK_PATH"
             adb wait-for-device
             adb logcat -c
