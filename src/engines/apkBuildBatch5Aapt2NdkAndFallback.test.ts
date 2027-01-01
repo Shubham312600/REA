@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { createBuildExecutionBridge } from '../features/apkBuild/buildExecutionBridge.ts';
@@ -329,6 +331,96 @@ describe('Batch 5 — AAPT2 NDK CI Recipe & Honest Fail-Closed Fallback', () => 
     assert.ok(script.includes('REA_AAPT2_SOURCE_DIR'), 'Script must fail closed without REA_AAPT2_SOURCE_DIR');
     assert.ok(script.includes('android.jar'), 'Script must support android.jar framework fixture staging');
     assert.ok(wf.includes('ndk;27.2.12479018'), 'Workflow must pin NDK r27c');
+    assert.ok(wf.includes('cmake;3.22.1'), 'Workflow must pin CMake 3.22.1');
+    assert.ok(wf.includes('stub_check_only'), 'Workflow must preserve stub_check_only input');
+    assert.ok(wf.includes('stage_android_jar_fixture'), 'Workflow must preserve Android JAR fixture staging input');
+    assert.ok(wf.includes('PIPESTATUS'), 'Workflow must inspect PIPESTATUS for yes | sdkmanager');
     assert.ok(wf.includes('External AOSP gate blocked'), 'Workflow must fail closed when AOSP prebuilts absent');
+  });
+
+  it('handles yes SIGPIPE / Broken pipe only when sdkmanager exits 0 under bash -e -o pipefail', () => {
+    const wfPath = path.resolve(process.cwd(), '.github/workflows/aapt2-ndk-build.yml');
+    const wf = fs.readFileSync(wfPath, 'utf8');
+    const match = wf.match(
+      /- name: Ensure Android NDK r27c & CMake\n\s+shell: bash\n\s+run: \|\n([\s\S]*?)\n\s+- name:/,
+    );
+    assert.ok(match && match[1], 'Could not extract Ensure Android NDK r27c & CMake step');
+    const stepScript = match[1]
+      .split('\n')
+      .map((line) => line.replace(/^ {10}/, ''))
+      .join('\n');
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rea-aapt2-wf-test-'));
+    try {
+      const sdkDir = path.join(tmpRoot, 'sdk');
+      const sdkBinDir = path.join(sdkDir, 'cmdline-tools', 'latest', 'bin');
+      const fakeYesDir = path.join(tmpRoot, 'fake-yes-bin');
+      const ndkToolchainDir = path.join(sdkDir, 'ndk', '27.2.12479018', 'build', 'cmake');
+      fs.mkdirSync(sdkBinDir, { recursive: true });
+      fs.mkdirSync(fakeYesDir, { recursive: true });
+      fs.mkdirSync(ndkToolchainDir, { recursive: true });
+      fs.writeFileSync(path.join(ndkToolchainDir, 'android.toolchain.cmake'), '# stub\n');
+
+      const sdkManagerPath = path.join(sdkBinDir, 'sdkmanager');
+      const githubEnv = path.join(tmpRoot, 'github_env');
+      const githubPath = path.join(tmpRoot, 'github_path');
+
+      const runStep = (opts: {
+        sdkExitCode: number;
+        ignoreSigpipe?: boolean;
+        extraPathPrefix?: string;
+      }) => {
+        fs.writeFileSync(
+          sdkManagerPath,
+          `#!/usr/bin/env bash\nexit ${opts.sdkExitCode}\n`,
+          { mode: 0o755 },
+        );
+        fs.writeFileSync(githubEnv, '');
+        fs.writeFileSync(githubPath, '');
+        const prefix = opts.ignoreSigpipe ? 'trap "" PIPE\n' : '';
+        const pathEnv = opts.extraPathPrefix
+          ? `${opts.extraPathPrefix}:${process.env.PATH ?? ''}`
+          : process.env.PATH ?? '';
+        return spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', `${prefix}${stepScript}`], {
+          env: {
+            ...process.env,
+            PATH: pathEnv,
+            ANDROID_HOME: sdkDir,
+            GITHUB_ENV: githubEnv,
+            GITHUB_PATH: githubPath,
+          },
+          encoding: 'utf8',
+        });
+      };
+
+      // Syntax check with bash -n
+      execFileSync('bash', ['-n', '-c', stepScript]);
+
+      // 1. Default SIGPIPE (yes exits 141) with sdkmanager exiting 0 -> PASS
+      const sigpipePass = runStep({ sdkExitCode: 0, ignoreSigpipe: false });
+      assert.equal(sigpipePass.status, 0, `Expected pass on SIGPIPE: ${sigpipePass.stderr}`);
+      assert.ok(fs.readFileSync(githubEnv, 'utf8').includes('ANDROID_NDK_HOME='));
+      assert.ok(fs.readFileSync(githubPath, 'utf8').includes('/cmake/3.22.1/bin'));
+
+      // 2. Ignored SIGPIPE (GNU yes prints Broken pipe and exits 1) with sdkmanager exiting 0 -> PASS
+      const brokenPipePass = runStep({ sdkExitCode: 0, ignoreSigpipe: true });
+      assert.equal(brokenPipePass.status, 0, `Expected pass on Broken pipe: ${brokenPipePass.stderr}`);
+
+      // 3. sdkmanager exits nonzero (2) -> FAIL with exit code 2
+      const sdkFail = runStep({ sdkExitCode: 2, ignoreSigpipe: true });
+      assert.equal(sdkFail.status, 2, `Expected sdkmanager exit 2, got ${sdkFail.status}`);
+      assert.match(sdkFail.stderr, /sdkmanager failed with exit code 2/);
+
+      // 4. yes exits 1 WITHOUT Broken pipe while sdkmanager exits 0 -> FAIL
+      const fakeYesPath = path.join(fakeYesDir, 'yes');
+      fs.writeFileSync(fakeYesPath, '#!/usr/bin/env bash\necho "yes: unexpected failure" >&2\nexit 1\n', {
+        mode: 0o755,
+      });
+      const unexpectedYesFail = runStep({ sdkExitCode: 0, extraPathPrefix: fakeYesDir });
+      assert.equal(unexpectedYesFail.status, 1, `Expected unexpected yes failure, got ${unexpectedYesFail.status}`);
+      assert.match(unexpectedYesFail.stderr, /yes exited unexpectedly with status 1/);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

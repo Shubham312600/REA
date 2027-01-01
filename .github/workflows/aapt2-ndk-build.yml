@@ -62,7 +62,28 @@ jobs:
             SDKMANAGER="$(find "$ANDROID_HOME" -type f -name sdkmanager | head -n 1 || true)"
           fi
           test -x "$SDKMANAGER"
-          yes | "$SDKMANAGER" "ndk;27.2.12479018" "cmake;3.22.1" >/dev/null
+          YES_ERR_FILE="$(mktemp)"
+          trap 'rm -f "$YES_ERR_FILE"' EXIT
+          set +e
+          yes 2>"$YES_ERR_FILE" | "$SDKMANAGER" "ndk;27.2.12479018" "cmake;3.22.1" >/dev/null
+          PIPE_STATUS=("${PIPESTATUS[@]}")
+          set -e
+          YES_STATUS="${PIPE_STATUS[0]}"
+          SDKMANAGER_STATUS="${PIPE_STATUS[1]}"
+          if [[ "$SDKMANAGER_STATUS" -ne 0 ]]; then
+            cat "$YES_ERR_FILE" >&2 || true
+            echo "ERROR: sdkmanager failed with exit code $SDKMANAGER_STATUS (yes status: $YES_STATUS)." >&2
+            exit "$SDKMANAGER_STATUS"
+          fi
+          if [[ "$YES_STATUS" -ne 0 && "$YES_STATUS" -ne 141 ]]; then
+            if [[ "$YES_STATUS" -eq 1 ]] && grep -q 'Broken pipe' "$YES_ERR_FILE"; then
+              echo "Ignoring expected Broken pipe from yes after sdkmanager succeeded."
+            else
+              cat "$YES_ERR_FILE" >&2 || true
+              echo "ERROR: yes exited unexpectedly with status $YES_STATUS." >&2
+              exit "$YES_STATUS"
+            fi
+          fi
           NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"
           test -f "$NDK_DIR/build/cmake/android.toolchain.cmake"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
