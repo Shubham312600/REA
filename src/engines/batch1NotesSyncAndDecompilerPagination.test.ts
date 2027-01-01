@@ -100,7 +100,9 @@ describe('Closure Batch 1 — Owner-Scoped Firestore Notes Sync & Decompiler Pag
 
     const mockBridge = {
       isAvailable: true,
-      listBuildSnapshotFiles: async (opts: { offset?: number; limit?: number }) => {
+      listBuildSnapshotFiles: async (opts: { scope?: string; prefix?: string; offset?: number; limit?: number }) => {
+        assert.equal(opts.scope, 'staging');
+        assert.equal(opts.prefix, 'smali_baksmali/classes/');
         const start = opts.offset ?? 0;
         const limit = opts.limit ?? 500;
         const slice = allFiles.slice(start, start + limit);
@@ -113,20 +115,24 @@ describe('Closure Batch 1 — Owner-Scoped Firestore Notes Sync & Decompiler Pag
           },
         };
       },
-      readSnapshotFileChunked: async (opts: { relativePath: string }) => ({
-        ok: true as const,
-        data: {
-          relativePath: opts.relativePath,
-          bytes: new TextEncoder().encode(`.class public L${opts.relativePath.replace('smali_baksmali/classes/', '').replace('.smali', '')};`),
-          totalBytes: 64,
-        },
-      }),
+      readSnapshotFileChunked: async (opts: { scope?: string; relativePath: string }) => {
+        assert.equal(opts.scope, 'staging');
+        assert.equal(opts.relativePath.startsWith('staging/'), false);
+        return {
+          ok: true as const,
+          data: {
+            relativePath: opts.relativePath,
+            bytes: new TextEncoder().encode(`.class public L${opts.relativePath.replace('smali_baksmali/classes/', '').replace('.smali', '')};`),
+            totalBytes: 64,
+          },
+        };
+      },
     } as unknown as NativeApkBuildBridge;
 
     const page2 = await hydrateMoreBaksmaliClasses({
       projectId: 'proj_1',
       snapshotId: 'baksmali_auto',
-      outputDirRelativePath: 'smali_baksmali/classes',
+      outputDirRelativePath: 'staging/smali_baksmali/classes',
       offset: 200,
       pageSize: 200,
       nativeBridge: mockBridge,

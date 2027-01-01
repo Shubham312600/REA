@@ -275,13 +275,16 @@ describe('Batch 4: Mobile decompile routing to on-device Google baksmali', () =>
   });
 
   it('rejects traversal or non-DEX filenames and stages/disassembles valid DEX classes via native baksmali', async () => {
-    const calls: { chunked: boolean; disArgs: Record<string, unknown> | null } = {
-      chunked: false,
+    const calls: {
+      chunkRel: string | null;
+      disArgs: Record<string, unknown> | null;
+    } = {
+      chunkRel: null,
       disArgs: null,
     };
     const bridge = makeMockNativeBridge({
-      onChunk: () => {
-        calls.chunked = true;
+      onChunk: (args) => {
+        calls.chunkRel = String(args.relativePath ?? '');
       },
       onDisassemble: (args) => {
         calls.disArgs = args;
@@ -315,8 +318,23 @@ describe('Batch 4: Mobile decompile routing to on-device Google baksmali', () =>
     assert.equal(okRes.escalated, true);
     assert.equal(okRes.provider, 'native_baksmali');
     assert.equal(okRes.smaliFileCount, 7);
-    assert.equal(okRes.outputDirRelativePath, 'smali_baksmali/classes2');
-    assert.equal(calls.chunked, true);
+    assert.equal(calls.chunkRel, 'classes2.dex');
+    assert.equal(calls.disArgs?.inputDexRelativePath, 'staging/classes2.dex');
+    assert.equal(calls.disArgs?.outputDirRelativePath, 'staging/smali_baksmali/classes2');
+    assert.equal(okRes.outputDirRelativePath, 'staging/smali_baksmali/classes2');
     assert.deepEqual(calls.disArgs?.classes, ['Lcom/example/Heavy;']);
+
+    // Passing a caller path that already starts with staging/ must not double-prefix.
+    const preStaged = await tryRouteDecompileToNativeBaksmali({
+      projectId: 'proj_mob',
+      dexFileName: 'staging/classes3.dex',
+      dexBytes: new Uint8Array([0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35, 0x00, 1, 2, 3, 4]),
+      nativeBridge: bridge,
+    });
+    assert.equal(preStaged.escalated, true);
+    assert.equal(calls.chunkRel, 'classes3.dex');
+    assert.equal(calls.disArgs?.inputDexRelativePath, 'staging/classes3.dex');
+    assert.equal(calls.disArgs?.outputDirRelativePath, 'staging/smali_baksmali/classes3');
+    assert.equal(preStaged.outputDirRelativePath, 'staging/smali_baksmali/classes3');
   });
 });

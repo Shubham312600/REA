@@ -57,19 +57,21 @@ function makeHydratingBridge(smaliText: string): NativeApkBuildBridge {
       return { ok: false, code: 'UNUSED', message: 'unused' };
     },
     async disassembleDex(opts) {
+      assert.equal(opts.inputDexRelativePath, 'staging/classes.dex');
+      assert.equal(opts.outputDirRelativePath, 'staging/smali_baksmali/classes');
       return {
         ok: true,
         data: {
           disassembled: true,
           apiLevel: opts.apiLevel ?? 35,
-          outputDirRelativePath: opts.outputDirRelativePath ?? 'smali_baksmali/classes',
+          outputDirRelativePath: opts.outputDirRelativePath ?? 'staging/smali_baksmali/classes',
           smaliFileCount: 1,
           evidenceType: 'OBSERVED_DEVICE',
         },
       };
     },
     async readBuildTextFile(opts) {
-      assert.equal(opts.relativePath, 'smali_baksmali/classes/com/example/Demo.smali');
+      assert.equal(opts.relativePath, 'staging/smali_baksmali/classes/com/example/Demo.smali');
       return {
         ok: true,
         data: {

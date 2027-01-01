@@ -725,12 +725,14 @@ describe('Batch 4 — Native Build Execution Bridge & Paginated/Chunked Smali Hy
       async assembleSmali() {
         throw new Error('unused');
       },
-      async disassembleDex() {
+      async disassembleDex(req) {
+        assert.equal(req.inputDexRelativePath, 'staging/classes.dex');
+        assert.equal(req.outputDirRelativePath, 'staging/smali_baksmali/classes');
         return {
           ok: true,
           data: {
             disassembled: true,
-            outputDirRelativePath: outputDir,
+            outputDirRelativePath: req.outputDirRelativePath ?? `staging/${outputDir}`,
             smaliFileCount: files.length,
             apiLevel: 35,
             evidenceType: 'REAL_NATIVE_TOOLCHAIN',
@@ -759,6 +761,8 @@ describe('Batch 4 — Native Build Execution Bridge & Paginated/Chunked Smali Hy
         return { ok: true, data: { relativePath: 'staging/classes.dex', chunkCount: 1, totalBytes: 8, sha256Hex: sha256Hex('x') } };
       },
       async listBuildSnapshotFiles(req) {
+        assert.equal(req.scope, 'staging');
+        assert.equal(req.prefix, `${outputDir}/`);
         const offset = req.offset ?? 0;
         listOffsets.push(offset);
         const page = files.slice(offset, offset + 12);
@@ -780,6 +784,8 @@ describe('Batch 4 — Native Build Execution Bridge & Paginated/Chunked Smali Hy
         };
       },
       async readSnapshotFileChunked(req) {
+        assert.equal(req.scope, 'staging');
+        assert.equal(req.relativePath.startsWith('staging/'), false);
         chunkedReadCount += 1;
         const found = files.find((f) => f.relativePath === req.relativePath);
         if (!found) {
@@ -834,6 +840,7 @@ describe('Batch 4 — Native Build Execution Bridge & Paginated/Chunked Smali Hy
       listBuildSnapshotFiles: undefined,
       readSnapshotFileChunked: undefined,
       async readBuildTextFile(req): Promise<NativeBuildResult<{ read: boolean; relativePath: string; content: string; byteSize: number; sha256Hex: string; evidenceType: string }>> {
+        assert.equal(req.relativePath, 'staging/smali_baksmali/classes/com/example/Fallback.smali');
         return {
           ok: true,
           data: {

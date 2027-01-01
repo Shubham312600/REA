@@ -152,10 +152,21 @@ function isSafeRelativeSmaliPath(raw: string): boolean {
   return raw.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
 }
 
+function stripStagingPrefix(raw: string): string {
+  const normalized = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  return normalized.startsWith('staging/') ? normalized.slice('staging/'.length) : normalized;
+}
+
+function ensureStagingPrefix(raw: string): string {
+  const stripped = stripStagingPrefix(raw).replace(/\/+$/, '');
+  return stripped ? `staging/${stripped}` : 'staging';
+}
+
 function mapSmaliPathToDescriptor(smaliRelPath: string, outputDir: string): string | null {
-  const normalizedPrefix = `${outputDir.replace(/\/+$/, '')}/`;
-  if (!smaliRelPath.startsWith(normalizedPrefix)) return null;
-  const innerWithExt = smaliRelPath.slice(normalizedPrefix.length);
+  const normalizedSmali = stripStagingPrefix(smaliRelPath);
+  const normalizedPrefix = `${stripStagingPrefix(outputDir).replace(/\/+$/, '')}/`;
+  if (!normalizedSmali.startsWith(normalizedPrefix)) return null;
+  const innerWithExt = normalizedSmali.slice(normalizedPrefix.length);
   if (!innerWithExt.endsWith('.smali')) return null;
   const inner = innerWithExt.slice(0, -'.smali'.length);
   if (!inner || inner.includes('..') || inner.startsWith('/') || inner.includes('\\')) return null;
@@ -171,12 +182,16 @@ async function readSmaliTextFromNative(params: {
   maxFileBytes: number;
 }): Promise<string | null> {
   const { nativeBridge, projectId, snapshotId, relativePath, maxFileBytes } = params;
+  // ReaWorkspace.readBuildSnapshotChunk(scope='staging') expects a path relative to staging/,
+  // while ReaApkBuilder.readBuildTextFile resolves relative to the build snapshot root.
+  const scopeRelativePath = stripStagingPrefix(relativePath);
+  const snapshotRelativePath = ensureStagingPrefix(relativePath);
   if (typeof nativeBridge.readSnapshotFileChunked === 'function') {
     const chunkedRes = await nativeBridge.readSnapshotFileChunked({
       projectId,
       snapshotId,
       scope: 'staging',
-      relativePath,
+      relativePath: scopeRelativePath,
       maxTotalBytes: maxFileBytes,
     });
     if (chunkedRes.ok) {
@@ -191,7 +206,7 @@ async function readSmaliTextFromNative(params: {
     const readRes = await nativeBridge.readBuildTextFile({
       projectId,
       snapshotId,
-      relativePath,
+      relativePath: snapshotRelativePath,
     });
     if (readRes.ok && readRes.data.read && readRes.data.content.trim().length > 0) {
       return readRes.data.content;
@@ -210,7 +225,8 @@ async function discoverBaksmaliFiles(params: {
   if (typeof nativeBridge.listBuildSnapshotFiles !== 'function') {
     return { ok: false };
   }
-  const normalizedPrefix = `${outputDir.replace(/\/+$/, '')}/`;
+  const scopeOutputDir = stripStagingPrefix(outputDir).replace(/\/+$/, '');
+  const normalizedPrefix = `${scopeOutputDir}/`;
   const entries: Array<{ descriptor: string; relativePath: string }> = [];
   const seen = new Set<string>();
   let offset = 0;
@@ -231,10 +247,10 @@ async function discoverBaksmaliFiles(params: {
     }
     for (const file of listRes.data.files) {
       if (!isSafeRelativeSmaliPath(file.relativePath)) continue;
-      const descriptor = mapSmaliPathToDescriptor(file.relativePath, outputDir);
+      const descriptor = mapSmaliPathToDescriptor(file.relativePath, scopeOutputDir);
       if (!descriptor || seen.has(descriptor)) continue;
       seen.add(descriptor);
-      entries.push({ descriptor, relativePath: file.relativePath });
+      entries.push({ descriptor, relativePath: ensureStagingPrefix(file.relativePath) });
     }
     if (!listRes.data.hasMore || listRes.data.files.length === 0) {
       break;
@@ -322,11 +338,16 @@ export async function tryRouteDecompileToNativeBaksmali(params: {
     };
   }
 
+  // ReaWorkspace.writeBuildSnapshotChunk always writes under builds/<snapshotId>/staging/<rel>,
+  // while ReaApkBuilder.disassembleDex resolves relative to builds/<snapshotId>/.
+  const workspaceDexRelPath = stripStagingPrefix(dexFileName);
+  const snapshotDexRelPath = ensureStagingPrefix(workspaceDexRelPath);
+
   if (params.dexBytes && params.dexBytes.byteLength > 0) {
     const staged = await params.nativeBridge.writeSnapshotFileChunked({
       projectId,
       snapshotId,
-      relativePath: dexFileName,
+      relativePath: workspaceDexRelPath,
       bytes: params.dexBytes,
     });
     if (!staged.ok) {
@@ -334,16 +355,16 @@ export async function tryRouteDecompileToNativeBaksmali(params: {
         escalated: false,
         provider: 'js_disassembler',
         reason: 'DEX_STAGE_FAILED',
-        note: `Failed to stage ${dexFileName} into app-private snapshot (${staged.code}): ${staged.message}`,
+        note: `Failed to stage ${workspaceDexRelPath} into app-private snapshot (${staged.code}): ${staged.message}`,
       };
     }
   }
 
-  const safeStem = dexFileName
+  const safeStem = workspaceDexRelPath
     .replace(/\.dex$/i, '')
     .replace(/[^A-Za-z0-9._-]/g, '_')
     .slice(0, 48);
-  const outputDirRelativePath = `smali_baksmali/${safeStem}`;
+  const outputDirRelativePath = ensureStagingPrefix(`smali_baksmali/${safeStem}`);
   const cleanClasses = Array.isArray(params.classDescriptors)
     ? Array.from(
         new Set(
@@ -357,7 +378,7 @@ export async function tryRouteDecompileToNativeBaksmali(params: {
   const dis = await params.nativeBridge.disassembleDex({
     projectId,
     snapshotId,
-    inputDexRelativePath: dexFileName,
+    inputDexRelativePath: snapshotDexRelPath,
     outputDirRelativePath,
     apiLevel,
     ...(cleanClasses && cleanClasses.length > 0 ? { classes: cleanClasses } : {}),
@@ -369,11 +390,12 @@ export async function tryRouteDecompileToNativeBaksmali(params: {
       provider: 'js_disassembler',
       reason: dis.ok ? 'BAKSMALI_FAILED' : dis.code,
       note: dis.ok
-        ? `On-device baksmali did not produce output for ${dexFileName}.`
+        ? `On-device baksmali did not produce output for ${workspaceDexRelPath}.`
         : `On-device baksmali failed (${dis.code}): ${dis.message}`,
     };
   }
 
+  const resolvedOutputDir = ensureStagingPrefix(dis.data.outputDirRelativePath);
   const smaliByDescriptor: Record<string, string> = {};
   const canReadSmali =
     typeof params.nativeBridge.readSnapshotFileChunked === 'function' ||
@@ -387,7 +409,7 @@ export async function tryRouteDecompileToNativeBaksmali(params: {
       nativeBridge: params.nativeBridge,
       projectId,
       snapshotId,
-      outputDir: dis.data.outputDirRelativePath,
+      outputDir: resolvedOutputDir,
     });
 
     const candidateMap = new Map<string, string>();
@@ -395,7 +417,7 @@ export async function tryRouteDecompileToNativeBaksmali(params: {
       for (const descriptor of cleanClasses) {
         const inner = descriptor.slice(1, -1);
         if (!inner || inner.includes('..') || inner.startsWith('/') || inner.includes('\\')) continue;
-        candidateMap.set(descriptor, `${dis.data.outputDirRelativePath}/${inner}.smali`);
+        candidateMap.set(descriptor, `${resolvedOutputDir}/${inner}.smali`);
       }
     }
     if (discovered.ok) {
@@ -439,7 +461,7 @@ export async function tryRouteDecompileToNativeBaksmali(params: {
     provider: 'native_baksmali',
     reason: 'AUTO_ESCALATED_JS_LIMIT',
     snapshotId,
-    outputDirRelativePath: dis.data.outputDirRelativePath,
+    outputDirRelativePath: resolvedOutputDir,
     smaliFileCount: dis.data.smaliFileCount,
     apiLevel: dis.data.apiLevel,
     evidenceType: dis.data.evidenceType,
@@ -448,7 +470,7 @@ export async function tryRouteDecompileToNativeBaksmali(params: {
     hydratedCount,
     ...(totalDiscoveredSmaliFiles !== undefined ? { totalDiscoveredSmaliFiles } : {}),
     ...(truncatedHydration ? { truncatedHydration: true } : {}),
-    note: `Auto-routed ${cleanClasses?.length ? `${cleanClasses.length} class(es)` : dexFileName} to on-device Google baksmali (${dis.data.smaliFileCount} Smali file(s) written to ${dis.data.outputDirRelativePath}${hydrationNote}).`,
+    note: `Auto-routed ${cleanClasses?.length ? `${cleanClasses.length} class(es)` : workspaceDexRelPath} to on-device Google baksmali (${dis.data.smaliFileCount} Smali file(s) written to ${resolvedOutputDir}${hydrationNote}).`,
   };
 }
 
