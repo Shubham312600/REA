@@ -13,11 +13,27 @@ export const REA_NATIVE_PLUGIN_IDS: readonly ReaNativePluginId[] = [
   'ReaPackageInstaller',
   'ReaInstalledApps',
   'ReaDiagnostics',
+  'ReaApkBuilder',
+  'ReaGoogleAuth',
+  'ReaShizuku',
+  'ReaScreenCapture',
 ] as const;
 
 export const DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS = 3000;
 export const DEFAULT_PLUGIN_HEALTH_STALE_MS = 60_000;
 export const EXPECTED_PLUGIN_CONTRACT_VERSION = 1;
+export const EXPECTED_PLUGIN_CONTRACT_VERSIONS: Readonly<Record<ReaNativePluginId, number>> = {
+  ReaCapabilities: 1,
+  ReaDocumentPicker: 1,
+  ReaWorkspace: 1,
+  ReaPackageInstaller: 1,
+  ReaInstalledApps: 1,
+  ReaDiagnostics: 1,
+  ReaApkBuilder: 4,
+  ReaGoogleAuth: 1,
+  ReaShizuku: 1,
+  ReaScreenCapture: 1,
+};
 
 const VALID_STATES: ReadonlySet<CapabilityState> = new Set<CapabilityState>([
   'READY',
@@ -148,7 +164,8 @@ export async function probeSinglePlugin(
   } = {},
 ): Promise<CapabilityHealth> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS;
-  const expectedContract = options.expectedContractVersion ?? EXPECTED_PLUGIN_CONTRACT_VERSION;
+  const expectedContract =
+    options.expectedContractVersion ?? EXPECTED_PLUGIN_CONTRACT_VERSIONS[pluginId];
   const now = options.now ?? Date.now;
   const startedAt = now();
 

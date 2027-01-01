@@ -687,15 +687,10 @@ export function createBuildExecutionBridge(options: {
         checkpoints: priorCheckpoints,
         probeFile:
           input.probeCheckpointFile ??
-          ((relativePath) => {
-            const match = priorCheckpoints.find((cp) => cp.outputRelativePath === relativePath);
-            if (!match) return { exists: false, sizeBytes: 0 };
-            return {
-              exists: true,
-              sizeBytes: match.outputByteSize,
-              sha256: match.outputDigestSha256,
-            };
-          }),
+          (() => ({
+            exists: false,
+            sizeBytes: 0,
+          })),
       });
 
       const stageKeys = {} as Record<RebuildStage, string>;

@@ -143,6 +143,7 @@ describe('Batch 7 Final Corpus: End-to-End Live Preview & Runtime Repair Verific
         ReaPackageInstaller: 'READY',
         ReaInstalledApps: 'READY',
         ReaDiagnostics: 'READY',
+        ReaScreenCapture: 'UNAVAILABLE',
       }),
     );
     assert.equal(readyCaps.hostRuntime, 'android-native');
@@ -165,6 +166,7 @@ describe('Batch 7 Final Corpus: End-to-End Live Preview & Runtime Repair Verific
         ReaPackageInstaller: 'READY',
         ReaInstalledApps: 'READY',
         ReaDiagnostics: 'READY',
+        ReaScreenCapture: 'READY',
       }),
     );
     assert.equal(captureCaps.canCaptureScreen, true);

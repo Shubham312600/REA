@@ -43,7 +43,7 @@ export const browserProvider: ReaNativeProvider = {
       checkedAtEpochMs: Date.now(),
       evidenceType: 'UNAVAILABLE',
       fallbackReason:
-        'Running in a browser sandbox. Native Capacitor Android plugins (ReaCapabilities, ReaDocumentPicker, ReaWorkspace, ReaPackageInstaller, ReaInstalledApps, ReaDiagnostics) are only active inside the Android APK build.',
+        'Running in a browser sandbox. Native Capacitor Android plugins (ReaCapabilities, ReaDocumentPicker, ReaWorkspace, ReaPackageInstaller, ReaInstalledApps, ReaDiagnostics, ReaApkBuilder, ReaGoogleAuth, ReaShizuku, ReaScreenCapture) are only active inside the Android APK build.',
     };
   },
 

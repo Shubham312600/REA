@@ -282,6 +282,23 @@ export async function hydrateOAuthSessionsFromDb(): Promise<{ loaded: number; sk
   return { loaded, skipped };
 }
 
+export function listActiveGitHubSessions(): Array<{
+  sessionId: string;
+  user: GitHubSessionUser;
+  expiresAt: number;
+}> {
+  const now = Date.now();
+  const active: Array<{ sessionId: string; user: GitHubSessionUser; expiresAt: number }> = [];
+  for (const [sessionId, entry] of sessions.entries()) {
+    if (entry.expiresAt <= now) {
+      sessions.delete(sessionId);
+      continue;
+    }
+    active.push({ sessionId, user: entry.user, expiresAt: entry.expiresAt });
+  }
+  return active;
+}
+
 function escapeHtmlText(text: string): string {
   return text
     .replace(/&/g, '&amp;')

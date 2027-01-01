@@ -465,6 +465,26 @@ export async function hydrateGitProviderSessionsFromDb(): Promise<{
   return { loaded, skipped };
 }
 
+export function listActiveGitProviderSessions(): Array<{
+  sessionId: string;
+  providers: GitProvider[];
+  expiresAt: number;
+}> {
+  pruneSessions();
+  const now = Date.now();
+  const active: Array<{ sessionId: string; providers: GitProvider[]; expiresAt: number }> = [];
+  for (const [sessionId, rec] of gitSessions.entries()) {
+    const providers = GIT_PROVIDERS.filter((p) => {
+      const entry = rec.providers[p];
+      return Boolean(entry && entry.expiresAt > now);
+    });
+    if (providers.length > 0) {
+      active.push({ sessionId, providers, expiresAt: rec.expiresAt });
+    }
+  }
+  return active;
+}
+
 export function saveWorkspaceToSession(sessionId: string, ws: ClonedRepoWorkspace): void {
   const rec = getOrCreateGitSession(sessionId);
   ws.expiresAt = Date.now() + GIT_WORKSPACE_TTL_MS;

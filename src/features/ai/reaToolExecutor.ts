@@ -2911,6 +2911,24 @@ export async function executeReaTool(
               : statusRes.data.aapt2Ready
                 ? 'On-device librea_aapt2.so self-test passed for local compile/link.'
                 : 'On-device librea_aapt2.so is unavailable; resource/manifest compilation routes to the authenticated remote host worker.',
+            ...(!statusRes.data.aapt2Ready
+              ? {
+                  fallbackGuidance: {
+                    reason: statusRes.data.aapt2?.state ?? 'AAPT2_NOT_PACKAGED',
+                    pureJvmAlternative: statusRes.data.dexAndSignReady
+                      ? 'DEX/Smali-only edits can still be assembled, packaged, aligned, and signed on-device via native_assemble_smali, native_package_apk, native_zipalign_apk, and native_sign_apk.'
+                      : null,
+                    remoteWorkerFlow: [
+                      'codespace_worker_health',
+                      'codespace_upload_active_apk',
+                      'codespace_run_rebuild_stage',
+                      'codespace_download_artifact',
+                    ],
+                    message:
+                      'Use the authenticated remote host rebuild worker (or start_apk_rebuild) for XML/resource/manifest compilation when librea_aapt2.so is not packaged or fails self-test.',
+                  },
+                }
+              : {}),
           },
         };
       }
@@ -3408,12 +3426,28 @@ export async function executeReaTool(
             data: { code: 'UNSAFE_PATH', error: 'Provide safe relative paths for inputFiles, resourceRoot, and outputDirectory.' },
           };
         }
+        const aapt2FallbackGuidance = {
+          pureJvmAlternative:
+            'If only Smali/DEX changed (no XML/resource/manifest edits), skip AAPT2 compile and use native_assemble_smali -> native_package_apk -> native_zipalign_apk -> native_sign_apk.',
+          remoteWorkerFlow: [
+            'codespace_worker_health',
+            'codespace_upload_active_apk',
+            'codespace_run_rebuild_stage',
+            'codespace_download_artifact',
+          ],
+          message:
+            'On-device librea_aapt2.so is unavailable. Check codespace_worker_health and route resource compilation to the authenticated remote host rebuild worker (or start_apk_rebuild).',
+        };
         const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
         if (typeof bridge.compileResources !== 'function') {
           return {
             ok: false,
             summary: 'On-device AAPT2 compile unavailable; route resource compilation to the authenticated remote host worker.',
-            data: { code: 'AAPT2_NOT_PACKAGED', error: 'compileResources is unavailable on this runtime.' },
+            data: {
+              code: 'AAPT2_NOT_PACKAGED',
+              error: 'compileResources is unavailable on this runtime.',
+              fallbackGuidance: aapt2FallbackGuidance,
+            },
           };
         }
         ctx.onToolProgress?.('Compiling resources via on-device librea_aapt2.so…');
@@ -3429,7 +3463,11 @@ export async function executeReaTool(
           return {
             ok: false,
             summary: `On-device AAPT2 compile failed (${res.code}); fall back to remote host worker if configured.`,
-            data: { code: res.code, error: redactPotentialSecrets(res.message) },
+            data: {
+              code: res.code,
+              error: redactPotentialSecrets(res.message),
+              fallbackGuidance: aapt2FallbackGuidance,
+            },
           };
         }
         return {
@@ -3474,12 +3512,28 @@ export async function executeReaTool(
             data: { code: 'UNSAFE_PATH', error: 'Provide safe relative paths for compiledResourceFiles, manifest, androidJar, and outputApk.' },
           };
         }
+        const aapt2FallbackGuidance = {
+          pureJvmAlternative:
+            'If only Smali/DEX changed (no XML/resource/manifest edits), skip AAPT2 link and use native_assemble_smali -> native_package_apk -> native_zipalign_apk -> native_sign_apk.',
+          remoteWorkerFlow: [
+            'codespace_worker_health',
+            'codespace_upload_active_apk',
+            'codespace_run_rebuild_stage',
+            'codespace_download_artifact',
+          ],
+          message:
+            'On-device librea_aapt2.so is unavailable. Check codespace_worker_health and route resource linking to the authenticated remote host rebuild worker (or start_apk_rebuild).',
+        };
         const bridge = ctx.nativeBuildBridge ?? createNativeApkBuildBridge();
         if (typeof bridge.linkResources !== 'function') {
           return {
             ok: false,
             summary: 'On-device AAPT2 link unavailable; route resource linking to the authenticated remote host worker.',
-            data: { code: 'AAPT2_NOT_PACKAGED', error: 'linkResources is unavailable on this runtime.' },
+            data: {
+              code: 'AAPT2_NOT_PACKAGED',
+              error: 'linkResources is unavailable on this runtime.',
+              fallbackGuidance: aapt2FallbackGuidance,
+            },
           };
         }
         ctx.onToolProgress?.('Linking resources via on-device librea_aapt2.so…');
@@ -3497,7 +3551,11 @@ export async function executeReaTool(
           return {
             ok: false,
             summary: `On-device AAPT2 link failed (${res.code}); fall back to remote host worker if configured.`,
-            data: { code: res.code, error: redactPotentialSecrets(res.message) },
+            data: {
+              code: res.code,
+              error: redactPotentialSecrets(res.message),
+              fallbackGuidance: aapt2FallbackGuidance,
+            },
           };
         }
         return {

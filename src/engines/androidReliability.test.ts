@@ -180,7 +180,7 @@ describe('Batch 8 — Native plugin diagnostics redaction', () => {
     });
     assert.equal(diag.bridgeConnected, false);
     assert.equal(diag.androidApiLevel, null);
-    assert.equal(diag.plugins.length, 6);
+    assert.equal(diag.plugins.length, 10);
     assert.equal(diag.plugins.every((p) => p.registered === false && p.bridgeConnected === false), true);
   });
 });

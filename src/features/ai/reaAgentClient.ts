@@ -261,7 +261,7 @@ export function parseAiJsonResponse<T>(
 }
 
 export const DEFAULT_AI_HEALTH_TIMEOUT_MS = 15_000;
-export const DEFAULT_AI_STEP_TIMEOUT_MS = 60_000;
+export const DEFAULT_AI_STEP_TIMEOUT_MS = 65_000;
 export const DEFAULT_MULTI_AGENT_REQUEST_TIMEOUT_MS = 45_000;
 
 export function createFetchTimeoutSignal(

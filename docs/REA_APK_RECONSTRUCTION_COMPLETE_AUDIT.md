@@ -1,6 +1,6 @@
 # REA APK Reconstruction — Complete Repository Audit
 
-> **Version Baseline:** `v2.1.38` (`versionCode: 265`) — *Updated through Post-Audit Batch 6 (`apkBuild/` path sync & final in-repo release gate).*  
+> **Version Baseline:** `v2.1.49` (`versionCode: 276`) — *Updated through Post-Audit Batch 6 (`apkBuild/` path sync & final in-repo release gate).*  
 > **Overall Autonomous Compiler Status:** **`PARTIALLY IMPLEMENTED — END-TO-END REBUILD NOT YET ACCEPTANCE-VERIFIED`**  
 > **Public Release Decision:** **`NO-GO`** *(pending full host/bridge integration Batches 2–8, deployed Codespaces/Docker host worker health + target-APK acceptance run, external security/dependency audits, and physical Android 12–16 device tests including `libaapt2.so` W^X verification).*
 
@@ -12,7 +12,7 @@ REA (`Shubham312600/REA`, Android app ID `com.aistudio.apkinspector.vkmqtr`) cur
 - **Web / Capacitor Client (`src/`):** React + TypeScript + Vite SPA handling APK inspection, decompilation/preview, isolated working-copy editing (`IndexedDB`), multi-agent chat/War Room UI, rebuild preflight/guardrails, and Capacitor native plugin bridges.
 - **Backend Server (`server.ts`, `server/multiAgent/`):** Express server with Gemini API proxy, durable PostgreSQL multi-agent Workforce V2 store (migrations `001`–`017`, including `017_autonomy_level_4_compile.sql`), 17 dedicated API keys (5 core + 12 specialist helpers), and SSE War Room streaming.
 - **Optional Host Rebuild Service (`server/rebuild/`):** Standalone Node HTTP reference service (`hostServer.ts`) with fail-closed auth, allowlisted job queue (`jobQueue.ts`), toolchain detector (`toolchainRunner.ts`), and rootless Linux Dockerfile (`Dockerfile`).
-- **Staged Android Native Layer (`native/android/`):** 9 Kotlin Capacitor plugins and 3 native services injected during Android CI build via `scripts/inject-android-plugins.mjs`.
+- **Staged Android Native Layer (`native/android/`):** 10 Kotlin Capacitor plugins and 4 native services injected during Android CI build via `scripts/inject-android-plugins.mjs`.
 
 ---
 

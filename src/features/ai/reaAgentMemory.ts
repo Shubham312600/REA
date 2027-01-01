@@ -416,10 +416,42 @@ export function sanitizeReplayStepsForThoughtSignatures(steps: unknown[]): unkno
 
 function estimateJsonSize(value: unknown): number {
   try {
-    return (JSON.stringify(value) ?? '').length;
+    const seen = new WeakSet<object>();
+    const serialized = JSON.stringify(value, (_key, val: unknown) => {
+      if (typeof val === 'bigint') return val.toString();
+      if (val && typeof val === 'object') {
+        if (seen.has(val)) return '[Circular]';
+        seen.add(val);
+      }
+      return val;
+    });
+    return serialized ? serialized.length : 0;
   } catch {
-    return 0;
+    return Number.MAX_SAFE_INTEGER;
   }
+}
+
+function truncateStepTextBlocks(step: GenericStep, maxCharsPerBlock: number): GenericStep {
+  if (!Array.isArray(step.content)) return step;
+  const content = step.content.map((block) => {
+    if (
+      block &&
+      typeof block === 'object' &&
+      (block as { type?: string }).type === 'text' &&
+      typeof (block as { text?: unknown }).text === 'string'
+    ) {
+      const safe = redactPotentialSecrets((block as { text: string }).text);
+      if (safe.length <= maxCharsPerBlock) {
+        return { ...(block as Record<string, unknown>), text: safe };
+      }
+      return {
+        ...(block as Record<string, unknown>),
+        text: `${safe.slice(0, maxCharsPerBlock)}… [trimmed to stay within rate limit]`,
+      };
+    }
+    return block;
+  });
+  return { ...step, content };
 }
 
 /**
@@ -487,11 +519,20 @@ export function compactStepsForRateLimit(
 
   // Pass 2: if still over size/count budget, drop oldest atomic turns from the front
   // (keeping thought signatures attached to their function_call/function_result block).
+  // Reserve budget for `anchorUserStep` so re-attaching it never exceeds `maxSteps`/`maxBytes`.
+  const anchorStepReserve = anchorUserStep ? 1 : 0;
+  const anchorByteReserve = anchorUserStep ? estimateJsonSize(anchorUserStep) + 2 : 0;
+  const effectiveMaxSteps = Math.max(2, maxSteps - anchorStepReserve);
+  const effectiveMaxBytes = Math.max(1024, maxBytes - anchorByteReserve);
+
   let units = groupStepsIntoAtomicUnits(compacted);
   let flat = units.flat();
   let droppedFront = false;
 
-  while ((flat.length > maxSteps || estimateJsonSize(flat) > maxBytes) && units.length > 1) {
+  while (
+    (flat.length > effectiveMaxSteps || estimateJsonSize(flat) > effectiveMaxBytes) &&
+    units.length > 1
+  ) {
     units = units.slice(1);
     flat = units.flat();
     droppedFront = true;
@@ -501,7 +542,9 @@ export function compactStepsForRateLimit(
     flat = [anchorUserStep, ...flat];
   }
 
-  // Pass 3: if a single remaining unit is still over budget, aggressively shrink its results
+  // Pass 3: if a single remaining unit is still over budget, aggressively shrink its
+  // function_result payloads and oversized text blocks without touching thought signatures
+  // or function_call arguments.
   if (estimateJsonSize(flat) > maxBytes) {
     flat = flat.map((item) => {
       if (!item || typeof item !== 'object') return item;
@@ -511,6 +554,9 @@ export function compactStepsForRateLimit(
           ...step,
           result: summarizeToolResultString(step.result, 280),
         };
+      }
+      if (step.type === 'model_output' || step.type === 'user_input') {
+        return truncateStepTextBlocks(step, 1200);
       }
       return step;
     });

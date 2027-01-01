@@ -290,6 +290,10 @@ export const capacitorAndroidProvider: ReaNativeProvider = {
       ReaPackageInstaller: () => registerPlugin<HealthCheckableNativePlugin>('ReaPackageInstaller').checkHealth(),
       ReaInstalledApps: () => registerPlugin<HealthCheckableNativePlugin>('ReaInstalledApps').checkHealth(),
       ReaDiagnostics: () => registerPlugin<HealthCheckableNativePlugin>('ReaDiagnostics').checkHealth(),
+      ReaApkBuilder: () => registerPlugin<HealthCheckableNativePlugin>('ReaApkBuilder').checkHealth(),
+      ReaGoogleAuth: () => registerPlugin<HealthCheckableNativePlugin>('ReaGoogleAuth').checkHealth(),
+      ReaShizuku: () => registerPlugin<HealthCheckableNativePlugin>('ReaShizuku').checkHealth(),
+      ReaScreenCapture: () => registerPlugin<HealthCheckableNativePlugin>('ReaScreenCapture').checkHealth(),
     };
     return probeAllNativePlugins(probes, { timeoutMs });
   },

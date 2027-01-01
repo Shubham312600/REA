@@ -33,6 +33,7 @@ import {
   isAllowedRequestOrigin,
   isValidHex64Token,
   isValidPkceChallenge,
+  listActiveGitHubSessions,
   renderNativeOAuthCallbackHtml,
   renderOAuthCallbackHtml,
   saveGitHubSession,
@@ -88,6 +89,7 @@ import {
   isValidGitOwnerPath,
   isValidGitProvider,
   isValidGitRepo,
+  listActiveGitProviderSessions,
   listProviderRepos,
   listWorkspacesInSession,
   makeRepoKey,
@@ -118,6 +120,10 @@ import { createRebuildDispatcher } from './server/multiAgent/rebuildDispatcher.t
 import { createMultiAgentServerToolExecutor } from './server/multiAgent/serverToolExecutor.ts';
 import { createSharedRebuildRepository } from './server/multiAgent/rebuildRepository.ts';
 import { computeRebuildObservabilitySnapshot } from './server/multiAgent/rebuildObservability.ts';
+import {
+  extractCombinedOutputText,
+  relayGeminiInteractionStream,
+} from './server/aiStreamHelpers.ts';
 import { isSqlConfigured } from './src/db/index.ts';
 import {
   checkDatabaseReadiness,
@@ -142,6 +148,30 @@ const __dirname = dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const MAX_INPUT_STEPS = 80;
 const MAX_CONTEXT_CHARS = 4000;
+const DEPRECATED_GEMINI_MODELS = new Set([
+  'gemini-1.5-flash',
+  'gemini-1.5-pro',
+  'gemini-pro',
+  'lyria-realtime-exp',
+]);
+
+function resolveConfiguredModelName(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (DEPRECATED_GEMINI_MODELS.has(trimmed.toLowerCase())) return null;
+  return trimmed;
+}
+
+function resolveAiModels(env: NodeJS.ProcessEnv = process.env): {
+  primaryModel: string;
+  fallbackModel: string | null;
+} {
+  const primaryModel = resolveConfiguredModelName(env['REA_AI_MODEL']) ?? REA_AI_MODEL;
+  const candidateFallback = resolveConfiguredModelName(env['REA_AI_FALLBACK_MODEL']);
+  const fallbackModel =
+    candidateFallback && candidateFallback !== primaryModel ? candidateFallback : null;
+  return { primaryModel, fallbackModel };
+}
 
 function createGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -183,7 +213,10 @@ function parseRetryAfterSeconds(message: string): number {
   return 30;
 }
 
-function classifyGeminiError(err: unknown): {
+function classifyGeminiError(
+  err: unknown,
+  activeModel: string = resolveAiModels().primaryModel,
+): {
   status: number;
   code: string;
   message: string;
@@ -226,7 +259,7 @@ function classifyGeminiError(err: unknown): {
     return {
       status: 404,
       code: 'MODEL_NOT_FOUND',
-      message: `Model "${REA_AI_MODEL}" was not found by the Gemini API endpoint.`,
+      message: `Model "${activeModel}" was not found by the Gemini API endpoint.`,
     };
   }
   if (numericStatus === 504 || /timed out|timeout/i.test(safeMsg)) {
@@ -248,6 +281,11 @@ function isRetryableError(err: unknown): boolean {
   return info.status === 502 || info.status === 503 || info.status === 504;
 }
 
+function shouldTryFallbackModel(err: unknown): boolean {
+  const info = classifyGeminiError(err);
+  return info.status === 404 || info.status === 429 || info.status === 502 || info.status === 503;
+}
+
 const GEMINI_CALL_TIMEOUT_MS = 55_000;
 
 async function runInteractionWithTimeout(
@@ -266,7 +304,7 @@ async function runInteractionWithTimeout(
           );
           (timeoutErr as { status?: number }).status = 504;
           reject(timeoutErr);
-        }, timeoutMs);
+        }, Math.max(250, timeoutMs));
       }),
     ]);
   } finally {
@@ -277,15 +315,54 @@ async function runInteractionWithTimeout(
 async function runInteractionWithRetry(
   ai: GoogleGenAI,
   params: Parameters<GoogleGenAI['interactions']['create']>[0],
-) {
+  fallbackModel?: string | null,
+  totalBudgetMs: number = GEMINI_CALL_TIMEOUT_MS,
+): Promise<{
+  interaction: Awaited<ReturnType<GoogleGenAI['interactions']['create']>>;
+  modelUsed: string;
+  usedFallbackModel: boolean;
+}> {
+  const deadline = Date.now() + totalBudgetMs;
+  const primaryModel =
+    typeof (params as { model?: unknown }).model === 'string'
+      ? (params as { model: string }).model
+      : resolveAiModels().primaryModel;
+  const distinctFallback =
+    fallbackModel && fallbackModel !== primaryModel ? fallbackModel : null;
+
+  let activeModel = primaryModel;
+  let usedFallbackModel = false;
   let lastErr: unknown;
+
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs < 500) {
+      const timeoutErr = new Error(
+        `Gemini upstream timed out after ${Math.round(totalBudgetMs / 1000)}s.`,
+      );
+      (timeoutErr as { status?: number }).status = 504;
+      throw lastErr ?? timeoutErr;
+    }
     try {
-      return await runInteractionWithTimeout(ai, params);
+      const interaction = await runInteractionWithTimeout(
+        ai,
+        { ...params, model: activeModel } as Parameters<GoogleGenAI['interactions']['create']>[0],
+        remainingMs,
+      );
+      return { interaction, modelUsed: activeModel, usedFallbackModel };
     } catch (err) {
       lastErr = err;
       const isTimeout = /timed out/i.test(err instanceof Error ? err.message : '');
-      if (attempt === 0 && !isTimeout && isRetryableError(err)) {
+      const canFallback =
+        attempt === 0 && !usedFallbackModel && Boolean(distinctFallback) && shouldTryFallbackModel(err);
+      const canRetrySame = attempt === 0 && !isTimeout && isRetryableError(err);
+      if (canFallback && distinctFallback) {
+        activeModel = distinctFallback;
+        usedFallbackModel = true;
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
+      if (canRetrySame && deadline - Date.now() > 2_000) {
         await new Promise((r) => setTimeout(r, 450));
         continue;
       }
@@ -293,29 +370,6 @@ async function runInteractionWithRetry(
     }
   }
   throw lastErr;
-}
-
-function extractCombinedOutputText(steps: unknown[] | undefined, fallback?: string): string {
-  if (typeof fallback === 'string' && fallback.length > 0) return fallback;
-  if (!Array.isArray(steps)) return '';
-  const chunks: string[] = [];
-  for (const step of steps) {
-    if (
-      typeof step === 'object' &&
-      step !== null &&
-      (step as { type?: string }).type === 'model_output'
-    ) {
-      const content = (step as { content?: Array<{ type?: string; text?: string }> }).content;
-      if (Array.isArray(content)) {
-        for (const block of content) {
-          if (block && block.type === 'text' && typeof block.text === 'string') {
-            chunks.push(block.text);
-          }
-        }
-      }
-    }
-  }
-  return chunks.join('');
 }
 
 async function startServer() {
@@ -353,6 +407,58 @@ async function startServer() {
       : 30;
   const rateBuckets = new Map<string, number[]>();
 
+  function enforceAiRateLimit(req: express.Request, res: express.Response): boolean {
+    const now = Date.now();
+    const clientIp = req.ip || 'unknown';
+    const windowStart = now - 60_000;
+    const recent = (rateBuckets.get(clientIp) ?? []).filter((ts) => ts > windowStart);
+    if (recent.length >= rateLimitPerMin) {
+      res.setHeader('Retry-After', '60');
+      res.status(429).json({
+        ok: false,
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: 60,
+        message: 'Too many AI requests. Progress is saved — wait ~60s and tap Continue to resume.',
+      });
+      return false;
+    }
+    recent.push(now);
+    rateBuckets.set(clientIp, recent);
+    if (rateBuckets.size > 2000) {
+      for (const [ip, timestamps] of rateBuckets.entries()) {
+        if (timestamps.every((ts) => ts <= windowStart)) {
+          rateBuckets.delete(ip);
+        }
+      }
+      while (rateBuckets.size > 5000) {
+        const oldestKey = rateBuckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        rateBuckets.delete(oldestKey);
+      }
+    }
+    return true;
+  }
+
+  function hashSessionId(sid: string): string {
+    return crypto.createHash('sha256').update(sid).digest('hex').slice(0, 24);
+  }
+
+  const sessionIdByOwner = new Map<string, string>();
+  function rememberOwnerSession(ownerId: string, sid: string): void {
+    if (!ownerId || !sid) return;
+    if (sessionIdByOwner.size >= 2000 && !sessionIdByOwner.has(ownerId)) {
+      const oldest = sessionIdByOwner.keys().next().value;
+      if (oldest) sessionIdByOwner.delete(oldest);
+    }
+    sessionIdByOwner.set(ownerId, sid);
+  }
+  function forgetOwnerSessionIfMatches(ownerId: string, sid: string): void {
+    if (!ownerId || !sid) return;
+    if (sessionIdByOwner.get(ownerId) === sid) {
+      sessionIdByOwner.delete(ownerId);
+    }
+  }
+
   function isSameOriginHeader(req: express.Request, origin: string): boolean {
     const host = req.headers['x-forwarded-host'] || req.headers.host;
     const proto = String(req.headers['x-forwarded-proto'] || req.protocol).split(',')[0].trim();
@@ -379,7 +485,7 @@ async function startServer() {
     if (typeof origin === 'string' && origin.length > 0) {
       const isSameOrigin = isSameOriginHeader(req, origin);
 
-      if (isSameOrigin || allowedOrigins.has(origin)) {
+      if (isSameOrigin || isAllowedRequestOrigin(origin, allowedOrigins)) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Vary', 'Origin');
@@ -440,6 +546,17 @@ async function startServer() {
         hydrateOAuthSessionsFromDb(),
         hydrateGitProviderSessionsFromDb(),
       ]);
+      // Rebuild durable owner -> session bindings from hydrated PostgreSQL sessions
+      // so Team AI retains Git/GitHub proxy access immediately after restarts.
+      const activeOAuth = listActiveGitHubSessions().sort((a, b) => a.expiresAt - b.expiresAt);
+      for (const s of activeOAuth) {
+        rememberOwnerSession(`gh:${s.user.login}`, s.sessionId);
+        rememberOwnerSession(`sess:${hashSessionId(s.sessionId)}`, s.sessionId);
+      }
+      const activeGit = listActiveGitProviderSessions().sort((a, b) => a.expiresAt - b.expiresAt);
+      for (const s of activeGit) {
+        rememberOwnerSession(`sess:${hashSessionId(s.sessionId)}`, s.sessionId);
+      }
       if (
         oauthHydrated.loaded > 0 ||
         gitHydrated.loaded > 0 ||
@@ -447,7 +564,7 @@ async function startServer() {
         gitHydrated.skipped > 0
       ) {
         console.log(
-          `Hydrated sessions from PostgreSQL: oauth=${oauthHydrated.loaded} (skipped=${oauthHydrated.skipped}), git=${gitHydrated.loaded} (skipped=${gitHydrated.skipped})`,
+          `Hydrated sessions from PostgreSQL: oauth=${oauthHydrated.loaded} (skipped=${oauthHydrated.skipped}), git=${gitHydrated.loaded} (skipped=${gitHydrated.skipped}), owners=${sessionIdByOwner.size}`,
         );
       }
     } catch (err) {
@@ -460,15 +577,6 @@ async function startServer() {
     // createMultiAgentStore() below will fail closed with missing SQL_* variable names
   }
 
-  const sessionIdByOwner = new Map<string, string>();
-  function rememberOwnerSession(ownerId: string, sid: string): void {
-    if (!ownerId || !sid) return;
-    if (sessionIdByOwner.size >= 2000 && !sessionIdByOwner.has(ownerId)) {
-      const oldest = sessionIdByOwner.keys().next().value;
-      if (oldest) sessionIdByOwner.delete(oldest);
-    }
-    sessionIdByOwner.set(ownerId, sid);
-  }
   let sharedApkRebuildServiceRef: ReturnType<typeof createSharedApkRebuildService> | null = null;
   const multiAgentServerToolExecutor = createMultiAgentServerToolExecutor({
     resolveSessionIdForOwner: (ownerId) => sessionIdByOwner.get(ownerId),
@@ -491,10 +599,6 @@ async function startServer() {
       );
       void multiAgentWorker.start();
     });
-
-  function hashSessionId(sid: string): string {
-    return crypto.createHash('sha256').update(sid).digest('hex').slice(0, 24);
-  }
 
   function resolveMultiAgentCaller(req: express.Request): ResolvedCallerIdentity | null {
     if (req.firebaseUser) {
@@ -618,13 +722,15 @@ async function startServer() {
   });
 
   app.get('/api/ai/health', (req, res) => {
+    const { primaryModel, fallbackModel } = resolveAiModels();
     const multiAgent = buildMultiAgentHealthPayload(multiAgentOrchestrator, process.env);
     const configured = Boolean(process.env.GEMINI_API_KEY?.trim()) || multiAgent.anyAvailable;
     const hasSession = resolveMultiAgentCaller(req) !== null;
     res.json({
       ok: true,
       configured,
-      model: REA_AI_MODEL,
+      model: primaryModel,
+      ...(fallbackModel ? { fallbackModel } : {}),
       toolCount: REA_AGENT_TOOL_DECLARATIONS.length,
       multiAgent: {
         ...multiAgent,
@@ -648,29 +754,7 @@ async function startServer() {
   );
 
   app.post('/api/ai/step', async (req, res) => {
-    const now = Date.now();
-    const clientIp = req.ip || 'unknown';
-    const windowStart = now - 60_000;
-    const recent = (rateBuckets.get(clientIp) ?? []).filter((ts) => ts > windowStart);
-    if (recent.length >= rateLimitPerMin) {
-      res.setHeader('Retry-After', '60');
-      res.status(429).json({
-        ok: false,
-        code: 'RATE_LIMITED',
-        retryAfterSeconds: 60,
-        message: 'Too many AI requests. Progress is saved — wait ~60s and tap Continue to resume.',
-      });
-      return;
-    }
-    recent.push(now);
-    rateBuckets.set(clientIp, recent);
-    if (rateBuckets.size > 2000) {
-      for (const [ip, timestamps] of rateBuckets.entries()) {
-        if (timestamps.every((ts) => ts <= windowStart)) {
-          rateBuckets.delete(ip);
-        }
-      }
-    }
+    if (!enforceAiRateLimit(req, res)) return;
 
     const ai = createGeminiClient();
     if (!ai) {
@@ -719,19 +803,25 @@ async function startServer() {
       ? sanitizeReplayStepsForThoughtSignatures(rawInput)
       : rawInput;
 
+    const { primaryModel, fallbackModel } = resolveAiModels();
     try {
-      const interaction = await runInteractionWithRetry(ai, {
-        model: REA_AI_MODEL,
-        input: sanitizedInput as Parameters<GoogleGenAI['interactions']['create']>[0]['input'],
-        system_instruction: systemInstruction,
-        tools: REA_AGENT_TOOL_DECLARATIONS as Parameters<
-          GoogleGenAI['interactions']['create']
-        >[0]['tools'],
-        generation_config: {
-          thinking_level: thinkingLevel,
+      const { interaction, modelUsed, usedFallbackModel } = await runInteractionWithRetry(
+        ai,
+        {
+          model: primaryModel,
+          input: sanitizedInput as Parameters<GoogleGenAI['interactions']['create']>[0]['input'],
+          system_instruction: systemInstruction,
+          tools: REA_AGENT_TOOL_DECLARATIONS as Parameters<
+            GoogleGenAI['interactions']['create']
+          >[0]['tools'],
+          generation_config: {
+            thinking_level: thinkingLevel,
+          },
+          store: false,
         },
-        store: false,
-      });
+        fallbackModel,
+        GEMINI_CALL_TIMEOUT_MS,
+      );
 
       const completed = interaction as {
         id?: string;
@@ -748,12 +838,13 @@ async function startServer() {
         ok: true,
         id: completed.id,
         status: completed.status,
-        model: REA_AI_MODEL,
+        model: modelUsed,
+        ...(usedFallbackModel ? { usedFallbackModel: true } : {}),
         steps,
         output_text: outputText,
       });
     } catch (err) {
-      const info = classifyGeminiError(err);
+      const info = classifyGeminiError(err, primaryModel);
       if (info.status === 429 && info.retryAfterSeconds) {
         res.setHeader('Retry-After', String(info.retryAfterSeconds));
       }
@@ -766,25 +857,10 @@ async function startServer() {
     }
   });
 
-  // Backward-compatible SSE endpoint for progressive word-by-word AI step delivery.
+  // Real Gemini SSE streaming endpoint for progressive AI step delivery.
   // Existing clients continue using POST /api/ai/step unchanged.
   app.post('/api/ai/step/stream', async (req, res) => {
-    const now = Date.now();
-    const clientIp = req.ip || 'unknown';
-    const windowStart = now - 60_000;
-    const recent = (rateBuckets.get(clientIp) ?? []).filter((ts) => ts > windowStart);
-    if (recent.length >= rateLimitPerMin) {
-      res.setHeader('Retry-After', '60');
-      res.status(429).json({
-        ok: false,
-        code: 'RATE_LIMITED',
-        retryAfterSeconds: 60,
-        message: 'Too many AI requests. Progress is saved — wait ~60s and tap Continue to resume.',
-      });
-      return;
-    }
-    recent.push(now);
-    rateBuckets.set(clientIp, recent);
+    if (!enforceAiRateLimit(req, res)) return;
 
     const ai = createGeminiClient();
     if (!ai) {
@@ -834,8 +910,12 @@ async function startServer() {
       : rawInput;
 
     let clientClosed = false;
-    req.on('close', () => {
-      clientClosed = true;
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        abortController.abort();
+      }
     });
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -851,55 +931,100 @@ async function startServer() {
       res.write(`event: ${event}\n${lines.join('\n')}\n\n`);
     };
 
+    const { primaryModel, fallbackModel } = resolveAiModels();
+    const streamDeadline = Date.now() + GEMINI_CALL_TIMEOUT_MS;
+    let activeStreamModel = primaryModel;
+    let emittedAnyDelta = false;
+
+    const trackedWriteEvent = (event: string, data: unknown) => {
+      if (event === 'delta') emittedAnyDelta = true;
+      writeEvent(event, data);
+    };
+
     try {
-      const interaction = await runInteractionWithRetry(ai, {
-        model: REA_AI_MODEL,
-        input: sanitizedInput as Parameters<GoogleGenAI['interactions']['create']>[0]['input'],
-        system_instruction: systemInstruction,
-        tools: REA_AGENT_TOOL_DECLARATIONS as Parameters<
-          GoogleGenAI['interactions']['create']
-        >[0]['tools'],
-        generation_config: {
-          thinking_level: thinkingLevel,
-        },
-        store: false,
-      });
+      const openAndRelay = async (targetModel: string) => {
+        const remainingMs = Math.max(250, streamDeadline - Date.now());
+        const upstream = await ai.interactions.create(
+          {
+            model: targetModel,
+            input: sanitizedInput as Parameters<GoogleGenAI['interactions']['create']>[0]['input'],
+            system_instruction: systemInstruction,
+            tools: REA_AGENT_TOOL_DECLARATIONS as Parameters<
+              GoogleGenAI['interactions']['create']
+            >[0]['tools'],
+            generation_config: {
+              thinking_level: thinkingLevel,
+            },
+            stream: true,
+            store: false,
+          },
+          { signal: abortController.signal },
+        );
 
-      const completed = interaction as {
-        id?: string;
-        status?: string;
-        steps?: unknown[];
-        output_text?: string;
+        if (upstream && typeof (upstream as AsyncIterable<unknown>)[Symbol.asyncIterator] === 'function') {
+          return await relayGeminiInteractionStream(upstream as AsyncIterable<unknown>, {
+            model: targetModel,
+            emit: trackedWriteEvent,
+            isClosed: () => clientClosed,
+            signal: abortController.signal,
+            timeoutMs: remainingMs,
+          });
+        }
+        const completed = upstream as {
+          id?: string;
+          status?: string;
+          steps?: unknown[];
+          output_text?: string;
+        };
+        const steps = Array.isArray(completed.steps)
+          ? completed.steps.filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+          : [];
+        const outputText = extractCombinedOutputText(steps, completed.output_text);
+        trackedWriteEvent('meta', { id: completed.id, status: completed.status, model: targetModel });
+        if (outputText) {
+          trackedWriteEvent('delta', { text: outputText });
+        }
+        return {
+          id: completed.id,
+          status: completed.status,
+          model: targetModel,
+          steps,
+          output_text: outputText,
+        };
       };
-      const steps = Array.isArray(completed.steps)
-        ? completed.steps.filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
-        : [];
-      const outputText = extractCombinedOutputText(steps, completed.output_text);
 
-      writeEvent('meta', {
-        id: completed.id,
-        status: completed.status,
-        model: REA_AI_MODEL,
-      });
-
-      if (outputText) {
-        const tokens = outputText.match(/(\S+\s*|\s+)/g) ?? [outputText];
-        for (const token of tokens) {
-          if (clientClosed) break;
-          writeEvent('delta', { text: token });
+      let result;
+      try {
+        result = await openAndRelay(primaryModel);
+      } catch (firstErr) {
+        if (
+          !clientClosed &&
+          !emittedAnyDelta &&
+          fallbackModel &&
+          shouldTryFallbackModel(firstErr) &&
+          streamDeadline - Date.now() > 2_000
+        ) {
+          activeStreamModel = fallbackModel;
+          result = await openAndRelay(fallbackModel);
+        } else {
+          throw firstErr;
         }
       }
 
-      writeEvent('done', {
-        ok: true,
-        id: completed.id,
-        status: completed.status,
-        model: REA_AI_MODEL,
-        steps,
-        output_text: outputText,
-      });
+      if (!clientClosed) {
+        writeEvent('done', {
+          ok: true,
+          id: result.id,
+          status: result.status,
+          model: result.model,
+          ...(activeStreamModel !== primaryModel ? { usedFallbackModel: true } : {}),
+          steps: result.steps,
+          output_text: result.output_text,
+        });
+      }
     } catch (err) {
-      const info = classifyGeminiError(err);
+      if (clientClosed) return;
+      const info = classifyGeminiError(err, activeStreamModel);
       writeEvent('error', {
         ok: false,
         status: info.status,
@@ -1012,6 +1137,8 @@ async function startServer() {
       const user = await fetchGitHubUser(tokenData.access_token);
       const sessionId = crypto.randomBytes(32).toString('hex');
       saveGitHubSession(sessionId, tokenData.access_token, user);
+      rememberOwnerSession(`gh:${user.login}`, sessionId);
+      rememberOwnerSession(`sess:${hashSessionId(sessionId)}`, sessionId);
 
       if (isAndroid) {
         const handoff = createNativeOAuthHandoff(sessionId, stateRecord.codeChallenge);
@@ -1085,6 +1212,13 @@ async function startServer() {
       return;
     }
     const sid = extractSessionId(req);
+    if (sid) {
+      const existingGh = getGitHubSession(sid);
+      if (existingGh) {
+        forgetOwnerSessionIfMatches(`gh:${existingGh.user.login}`, sid);
+      }
+      forgetOwnerSessionIfMatches(`sess:${hashSessionId(sid)}`, sid);
+    }
     deleteGitHubSession(sid);
     res.clearCookie(SESSION_COOKIE_NAME, baseCookieOptions);
     res.json({ ok: true });
@@ -2386,6 +2520,7 @@ async function startServer() {
       const user = await verifyGitProviderToken(body.provider, token);
       const sid = ensureGitSessionId(req, res);
       saveGitProviderToken(sid, body.provider, token, user);
+      rememberOwnerSession(`sess:${hashSessionId(sid)}`, sid);
       res.json({
         ok: true,
         provider: body.provider,
@@ -2414,7 +2549,17 @@ async function startServer() {
     const sid = extractSessionId(req);
     deleteGitProviderToken(sid, body.provider);
     if (body.provider === 'github' && sid) {
+      const existingGh = getGitHubSession(sid);
+      if (existingGh) {
+        forgetOwnerSessionIfMatches(`gh:${existingGh.user.login}`, sid);
+      }
       deleteGitHubSession(sid);
+    }
+    if (sid) {
+      const hasRemainingProvider = GIT_PROVIDERS.some((p) => Boolean(getGitProviderSession(sid, p)));
+      if (!hasRemainingProvider && !getGitHubSession(sid)) {
+        forgetOwnerSessionIfMatches(`sess:${hashSessionId(sid)}`, sid);
+      }
     }
     res.json({ ok: true, provider: body.provider });
   });
@@ -3029,7 +3174,10 @@ async function startServer() {
   }
 
   const httpServer = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`REA server listening on http://0.0.0.0:${PORT} (model=${REA_AI_MODEL})`);
+    const { primaryModel, fallbackModel } = resolveAiModels();
+    console.log(
+      `REA server listening on http://0.0.0.0:${PORT} (model=${primaryModel}${fallbackModel ? `, fallback=${fallbackModel}` : ''})`,
+    );
   });
 
   let shuttingDown = false;

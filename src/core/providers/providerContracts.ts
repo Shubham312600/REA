@@ -170,7 +170,11 @@ export type ReaNativePluginId =
   | 'ReaWorkspace'
   | 'ReaPackageInstaller'
   | 'ReaInstalledApps'
-  | 'ReaDiagnostics';
+  | 'ReaDiagnostics'
+  | 'ReaApkBuilder'
+  | 'ReaGoogleAuth'
+  | 'ReaShizuku'
+  | 'ReaScreenCapture';
 
 export type CapabilityState =
   | 'READY'

@@ -132,8 +132,8 @@ describe('Live Preview Repair Batch 2 — Unified Capabilities & Virtualization 
     assert.equal(caps.hostRuntime, 'android-native');
     assert.equal(caps.hostStatusBadge, 'NATIVE ANDROID');
     assert.equal(caps.androidApiLevel, 36);
-    assert.equal(caps.verifiedPluginsReady, 6);
-    assert.equal(caps.verifiedPluginsTotal, 6);
+    assert.equal(caps.verifiedPluginsReady, 10);
+    assert.equal(caps.verifiedPluginsTotal, 10);
     assert.equal(caps.canInstallApk, true);
     assert.equal(caps.canInstallSplitSet, true);
     assert.equal(caps.canLaunchInstalledPackage, true);

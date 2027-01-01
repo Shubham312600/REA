@@ -270,6 +270,105 @@ export function validateDexHeader(dexFileName: string, bytes: Uint8Array): DexHe
   };
 }
 
+export const DEFAULT_DEX_MAX_CLASSES = 1_000;
+export const DEFAULT_DEX_MAX_CODE_UNITS = 2_000;
+export const DEFAULT_DEX_MAX_INSNS_PER_METHOD = 240;
+export const DEFAULT_DEX_MAX_MEMBERS_PER_KIND = 500;
+
+export interface DexDecodeOptions {
+  /** Maximum classes indexed per DEX file (default 1000, max 10000). */
+  maxClasses?: number;
+  /** Maximum 16-bit code units scanned per method (default 2000, max 20000). */
+  maxCodeUnits?: number;
+  /** Maximum instructions emitted per method (default 240, max 2000). */
+  maxInsnsPerMethod?: number;
+  /** Maximum fields/methods per kind per class (default 500, max 2000). */
+  maxMembersPerKind?: number;
+}
+
+const IF_OPS: Record<number, { mnemonic: string; symbol: string }> = {
+  0x32: { mnemonic: 'if-eq', symbol: '==' },
+  0x33: { mnemonic: 'if-ne', symbol: '!=' },
+  0x34: { mnemonic: 'if-lt', symbol: '<' },
+  0x35: { mnemonic: 'if-ge', symbol: '>=' },
+  0x36: { mnemonic: 'if-gt', symbol: '>' },
+  0x37: { mnemonic: 'if-le', symbol: '<=' },
+};
+
+const IFZ_OPS: Record<number, { mnemonic: string; symbol: string }> = {
+  0x38: { mnemonic: 'if-eqz', symbol: '==' },
+  0x39: { mnemonic: 'if-nez', symbol: '!=' },
+  0x3a: { mnemonic: 'if-ltz', symbol: '<' },
+  0x3b: { mnemonic: 'if-gez', symbol: '>=' },
+  0x3c: { mnemonic: 'if-gtz', symbol: '>' },
+  0x3d: { mnemonic: 'if-lez', symbol: '<=' },
+};
+
+const CMP_MNEMONICS: Record<number, string> = {
+  0x2d: 'cmpl-float',
+  0x2e: 'cmpg-float',
+  0x2f: 'cmpl-double',
+  0x30: 'cmpg-double',
+  0x31: 'cmp-long',
+};
+
+const UNOP_MNEMONICS: Record<number, string> = {
+  0x7b: 'neg-int',
+  0x7c: 'not-int',
+  0x7d: 'neg-long',
+  0x7e: 'not-long',
+  0x7f: 'neg-float',
+  0x80: 'neg-double',
+  0x81: 'int-to-long',
+  0x82: 'int-to-float',
+  0x83: 'int-to-double',
+  0x84: 'long-to-int',
+  0x85: 'long-to-float',
+  0x86: 'long-to-double',
+  0x87: 'float-to-int',
+  0x88: 'float-to-long',
+  0x89: 'float-to-double',
+  0x8a: 'double-to-int',
+  0x8b: 'double-to-long',
+  0x8c: 'double-to-float',
+  0x8d: 'int-to-byte',
+  0x8e: 'int-to-char',
+  0x8f: 'int-to-short',
+};
+
+const BINOP_NAMES: readonly string[] = [
+  'add-int', 'sub-int', 'mul-int', 'div-int', 'rem-int',
+  'and-int', 'or-int', 'xor-int', 'shl-int', 'shr-int', 'ushr-int',
+  'add-long', 'sub-long', 'mul-long', 'div-long', 'rem-long',
+  'and-long', 'or-long', 'xor-long', 'shl-long', 'shr-long', 'ushr-long',
+  'add-float', 'sub-float', 'mul-float', 'div-float', 'rem-float',
+  'add-double', 'sub-double', 'mul-double', 'div-double', 'rem-double',
+];
+
+const BINOP_SYMBOLS: readonly string[] = [
+  '+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '>>>',
+  '+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '>>>',
+  '+', '-', '*', '/', '%',
+  '+', '-', '*', '/', '%',
+];
+
+const LIT_OP_NAMES: readonly string[] = [
+  'add-int', 'rsub-int', 'mul-int', 'div-int', 'rem-int', 'and-int', 'or-int', 'xor-int',
+  'shl-int', 'shr-int', 'ushr-int',
+];
+
+const LIT_OP_SYMBOLS: readonly string[] = [
+  '+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '>>>',
+];
+
+const ARRAY_ACCESS_SUFFIXES: readonly string[] = [
+  '', '-wide', '-object', '-boolean', '-byte', '-char', '-short',
+];
+
+function formatLabel(targetPc: number): string {
+  return `label_${Math.max(0, targetPc).toString(16).padStart(4, '0')}`;
+}
+
 function disassembleCodeItem(
   bytes: Uint8Array,
   view: DataView,
@@ -280,6 +379,7 @@ function disassembleCodeItem(
   fieldNames: string[],
   methodRefs?: ResolvedMethodRef[],
   callerIdPrefix = 'cs',
+  limits?: { maxCodeUnits?: number; maxInsnsPerMethod?: number },
 ): {
   smaliLines: string[];
   javaStatements: string[];
@@ -318,7 +418,15 @@ function disassembleCodeItem(
   if (insnsSize > availableWords) {
     warnings.push(`CODE_ITEM_TRUNCATED: declared ${insnsSize} code units, only ${availableWords} available.`);
   }
-  const maxWords = Math.min(insnsSize, availableWords, 600);
+  const maxCodeUnits = Math.max(
+    64,
+    Math.min(limits?.maxCodeUnits ?? DEFAULT_DEX_MAX_CODE_UNITS, 20_000),
+  );
+  const maxInsns = Math.max(
+    16,
+    Math.min(limits?.maxInsnsPerMethod ?? DEFAULT_DEX_MAX_INSNS_PER_METHOD, 2_000),
+  );
+  const maxWords = Math.min(insnsSize, availableWords, maxCodeUnits);
   if (triesSize > 0) {
     const paddingWords = insnsSize % 2 === 1 ? 1 : 0;
     const triesOff = insnsStart + (insnsSize + paddingWords) * 2;
@@ -332,13 +440,21 @@ function disassembleCodeItem(
     smaliLines.push(`    .line 1`);
   }
 
+  const branchTargets = new Set<number>();
+  const javaEntries: Array<{ pc: number; text: string }> = [];
+  let branchCount = 0;
+  let loopBackEdgeCount = 0;
+  let switchCount = 0;
+
   let pc = 0;
   let emitted = 0;
-  while (pc < maxWords && emitted < 80) {
+  while (pc < maxWords && emitted < maxInsns) {
+    const entryPc = pc;
     const pos = insnsStart + pc * 2;
     const unit = view.getUint16(pos, true);
     const op = unit & 0xff;
     const addr = pc.toString(16).padStart(4, '0');
+    const pushJava = (text: string) => javaEntries.push({ pc: entryPc, text });
 
     // Core Dalvik opcodes & pseudo-instruction payloads
     if (unit === 0x0100 && pc + 2 <= maxWords) {
@@ -346,14 +462,14 @@ function disassembleCodeItem(
       const payloadSize = view.getUint16(pos + 2, true);
       const unitLen = payloadSize * 2 + 4;
       smaliLines.push(`    @${addr}: .packed-switch-payload (${payloadSize} entries, ${unitLen} units)`);
-      javaStatements.push(`/* packed-switch table (${payloadSize} entries) */`);
+      pushJava(`/* packed-switch table (${payloadSize} entries) */`);
       pc += Math.min(unitLen, maxWords - pc);
     } else if (unit === 0x0200 && pc + 2 <= maxWords) {
       // sparse-switch-payload: ident(1) + size(1) + keys(size * 2) + targets(size * 2)
       const payloadSize = view.getUint16(pos + 2, true);
       const unitLen = payloadSize * 4 + 2;
       smaliLines.push(`    @${addr}: .sparse-switch-payload (${payloadSize} entries, ${unitLen} units)`);
-      javaStatements.push(`/* sparse-switch table (${payloadSize} entries) */`);
+      pushJava(`/* sparse-switch table (${payloadSize} entries) */`);
       pc += Math.min(unitLen, maxWords - pc);
     } else if (unit === 0x0300 && pc + 4 <= maxWords) {
       // fill-array-data-payload: ident(1) + element_width(1) + size(2) + data((size * width + 1) / 2)
@@ -362,110 +478,184 @@ function disassembleCodeItem(
       const dataUnits = elemWidth > 0 ? Math.floor((elemCount * elemWidth + 1) / 2) : 0;
       const unitLen = dataUnits + 4;
       smaliLines.push(`    @${addr}: .fill-array-data-payload (width=${elemWidth}, count=${elemCount})`);
-      javaStatements.push(`/* fill-array-data payload (${elemCount} elements) */`);
+      pushJava(`/* fill-array-data payload (${elemCount} elements) */`);
       pc += Math.min(Math.max(unitLen, 4), maxWords - pc);
     } else if (op === 0x00) {
       smaliLines.push(`    @${addr}: nop`);
       pc += 1;
+    } else if (op === 0x01 || op === 0x04 || op === 0x07) {
+      const vA = (unit >> 8) & 0xf;
+      const vB = (unit >> 12) & 0xf;
+      const mn = op === 0x01 ? 'move' : op === 0x04 ? 'move-wide' : 'move-object';
+      smaliLines.push(`    @${addr}: ${mn} v${vA}, v${vB}`);
+      pc += 1;
+    } else if ((op === 0x02 || op === 0x05 || op === 0x08) && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const vB = view.getUint16(pos + 2, true);
+      const mn = op === 0x02 ? 'move/from16' : op === 0x05 ? 'move-wide/from16' : 'move-object/from16';
+      smaliLines.push(`    @${addr}: ${mn} v${vA}, v${vB}`);
+      pc += 2;
+    } else if ((op === 0x03 || op === 0x06 || op === 0x09) && pc + 2 < maxWords) {
+      const vA = view.getUint16(pos + 2, true);
+      const vB = view.getUint16(pos + 4, true);
+      const mn = op === 0x03 ? 'move/16' : op === 0x06 ? 'move-wide/16' : 'move-object/16';
+      smaliLines.push(`    @${addr}: ${mn} v${vA}, v${vB}`);
+      pc += 3;
+    } else if (op === 0x0a || op === 0x0b || op === 0x0c) {
+      const vA = (unit >> 8) & 0xff;
+      const mn = op === 0x0a ? 'move-result' : op === 0x0b ? 'move-result-wide' : 'move-result-object';
+      smaliLines.push(`    @${addr}: ${mn} v${vA}`);
+      pc += 1;
+    } else if (op === 0x0d) {
+      const vA = (unit >> 8) & 0xff;
+      smaliLines.push(`    @${addr}: move-exception v${vA}`);
+      pushJava(`catch (Throwable v${vA}) /* exception handler */`);
+      pc += 1;
     } else if (op === 0x0e) {
       smaliLines.push(`    @${addr}: return-void`);
-      javaStatements.push('return;');
+      pushJava('return;');
       pc += 1;
     } else if (op === 0x0f || op === 0x10 || op === 0x11) {
       const vA = (unit >> 8) & 0xff;
       smaliLines.push(`    @${addr}: return v${vA}`);
-      javaStatements.push(`return v${vA};`);
+      pushJava(`return v${vA};`);
       pc += 1;
     } else if (op === 0x12) {
       const vA = (unit >> 8) & 0xf;
       let lit = (unit >> 12) & 0xf;
       if (lit >= 8) lit -= 16;
       smaliLines.push(`    @${addr}: const/4 v${vA}, ${lit}`);
-      javaStatements.push(`int v${vA} = ${lit};`);
+      pushJava(`int v${vA} = ${lit};`);
       pc += 1;
     } else if (op === 0x13 && pc + 1 < maxWords) {
       const vA = (unit >> 8) & 0xff;
       const lit = view.getInt16(pos + 2, true);
       smaliLines.push(`    @${addr}: const/16 v${vA}, ${lit}`);
-      javaStatements.push(`int v${vA} = ${lit};`);
+      pushJava(`int v${vA} = ${lit};`);
       pc += 2;
     } else if (op === 0x14 && pc + 2 < maxWords) {
       const vA = (unit >> 8) & 0xff;
       const lit = view.getInt32(pos + 2, true);
       smaliLines.push(`    @${addr}: const v${vA}, 0x${(lit >>> 0).toString(16)}`);
-      javaStatements.push(`int v${vA} = 0x${(lit >>> 0).toString(16)};`);
+      pushJava(`int v${vA} = 0x${(lit >>> 0).toString(16)};`);
       pc += 3;
+    } else if (op === 0x15 && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const hi = view.getUint16(pos + 2, true);
+      const val = (hi << 16) >>> 0;
+      smaliLines.push(`    @${addr}: const/high16 v${vA}, 0x${val.toString(16)}`);
+      pushJava(`int v${vA} = 0x${val.toString(16)};`);
+      pc += 2;
+    } else if (op === 0x16 && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const lit = view.getInt16(pos + 2, true);
+      smaliLines.push(`    @${addr}: const-wide/16 v${vA}, ${lit}L`);
+      pushJava(`long v${vA} = ${lit}L;`);
+      pc += 2;
+    } else if (op === 0x17 && pc + 2 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const lit = view.getInt32(pos + 2, true);
+      smaliLines.push(`    @${addr}: const-wide/32 v${vA}, ${lit}L`);
+      pushJava(`long v${vA} = ${lit}L;`);
+      pc += 3;
+    } else if (op === 0x18 && pc + 4 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const lo = view.getUint32(pos + 2, true);
+      const hi = view.getUint32(pos + 6, true);
+      const hex = `0x${hi.toString(16).padStart(8, '0')}${lo.toString(16).padStart(8, '0')}L`;
+      smaliLines.push(`    @${addr}: const-wide v${vA}, ${hex}`);
+      pushJava(`long v${vA} = ${hex};`);
+      pc += 5;
+    } else if (op === 0x19 && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const hi = view.getUint16(pos + 2, true);
+      const hex = `0x${hi.toString(16).padStart(4, '0')}000000000000L`;
+      smaliLines.push(`    @${addr}: const-wide/high16 v${vA}, ${hex}`);
+      pushJava(`long v${vA} = ${hex};`);
+      pc += 2;
     } else if (op === 0x1a && pc + 1 < maxWords) {
       const vA = (unit >> 8) & 0xff;
       const sIdx = view.getUint16(pos + 2, true);
       const sVal = (strings[sIdx] ?? '').replace(/\n/g, '\\n').replace(/"/g, '\\"').slice(0, 64);
       smaliLines.push(`    @${addr}: const-string v${vA}, "${sVal}"`);
-      javaStatements.push(`String v${vA} = "${sVal}";`);
+      pushJava(`String v${vA} = "${sVal}";`);
       pc += 2;
     } else if (op === 0x1b && pc + 2 < maxWords) {
       const vA = (unit >> 8) & 0xff;
       const sIdx = view.getUint32(pos + 2, true);
       const sVal = (strings[sIdx] ?? '').replace(/\n/g, '\\n').replace(/"/g, '\\"').slice(0, 64);
       smaliLines.push(`    @${addr}: const-string/jumbo v${vA}, "${sVal}"`);
-      javaStatements.push(`String v${vA} = "${sVal}";`);
+      pushJava(`String v${vA} = "${sVal}";`);
       pc += 3;
     } else if (op === 0x1c && pc + 1 < maxWords) {
       const vA = (unit >> 8) & 0xff;
       const tIdx = view.getUint16(pos + 2, true);
       const tVal = types[tIdx] ?? `type_${tIdx}`;
       smaliLines.push(`    @${addr}: const-class v${vA}, ${tVal}`);
-      javaStatements.push(`Class<?> v${vA} = ${descriptorToFqn(tVal)}.class;`);
+      pushJava(`Class<?> v${vA} = ${descriptorToFqn(tVal)}.class;`);
       pc += 2;
+    } else if (op === 0x1d || op === 0x1e) {
+      const vA = (unit >> 8) & 0xff;
+      const mn = op === 0x1d ? 'monitor-enter' : 'monitor-exit';
+      smaliLines.push(`    @${addr}: ${mn} v${vA}`);
+      pushJava(op === 0x1d ? `synchronized (v${vA}) {` : `} /* monitor-exit v${vA} */`);
+      pc += 1;
+    } else if (op === 0x1f && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const tIdx = view.getUint16(pos + 2, true);
+      const tVal = types[tIdx] ?? `type_${tIdx}`;
+      smaliLines.push(`    @${addr}: check-cast v${vA}, ${tVal}`);
+      pushJava(`v${vA} = (${descriptorToFqn(tVal)}) v${vA};`);
+      pc += 2;
+    } else if (op === 0x20 && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xf;
+      const vB = (unit >> 12) & 0xf;
+      const tIdx = view.getUint16(pos + 2, true);
+      const tVal = types[tIdx] ?? `type_${tIdx}`;
+      smaliLines.push(`    @${addr}: instance-of v${vA}, v${vB}, ${tVal}`);
+      pushJava(`boolean v${vA} = v${vB} instanceof ${descriptorToFqn(tVal)};`);
+      pc += 2;
+    } else if (op === 0x21) {
+      const vA = (unit >> 8) & 0xf;
+      const vB = (unit >> 12) & 0xf;
+      smaliLines.push(`    @${addr}: array-length v${vA}, v${vB}`);
+      pushJava(`int v${vA} = v${vB}.length;`);
+      pc += 1;
     } else if (op === 0x22 && pc + 1 < maxWords) {
       const vA = (unit >> 8) & 0xff;
       const tIdx = view.getUint16(pos + 2, true);
       const tVal = types[tIdx] ?? `type_${tIdx}`;
       smaliLines.push(`    @${addr}: new-instance v${vA}, ${tVal}`);
-      javaStatements.push(`Object v${vA} = new ${descriptorToFqn(tVal)}();`);
+      pushJava(`Object v${vA} = new ${descriptorToFqn(tVal)}();`);
       pc += 2;
-    } else if (op >= 0x52 && op <= 0x6d && pc + 1 < maxWords) {
-      const fIdx = view.getUint16(pos + 2, true);
-      const fVal = fieldNames[fIdx] ?? `field_${fIdx}`;
-      const isPut = (op >= 0x59 && op <= 0x5f) || (op >= 0x67 && op <= 0x6d);
-      smaliLines.push(`    @${addr}: ${isPut ? 'sput/iput' : 'sget/iget'} ${fVal}`);
-      javaStatements.push(isPut ? `${fVal} = /* register */;` : `/* reg */ = ${fVal};`);
+    } else if (op === 0x23 && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xf;
+      const vB = (unit >> 12) & 0xf;
+      const tIdx = view.getUint16(pos + 2, true);
+      const tVal = types[tIdx] ?? `type_${tIdx}`;
+      smaliLines.push(`    @${addr}: new-array v${vA}, v${vB}, ${tVal}`);
+      pushJava(`Object v${vA} = new ${descriptorToFqn(tVal)}[v${vB}];`);
       pc += 2;
-    } else if (op >= 0x6e && op <= 0x72 && pc + 2 < maxWords) {
-      const mIdx = view.getUint16(pos + 2, true);
-      const mVal = methodNames[mIdx] ?? `method_${mIdx}`;
-      const mn =
-        op === 0x6e
-          ? 'invoke-virtual'
-          : op === 0x6f
-          ? 'invoke-super'
-          : op === 0x70
-          ? 'invoke-direct'
-          : op === 0x71
-          ? 'invoke-static'
-          : 'invoke-interface';
-      const invokeKind: CallInvokeKind =
-        op === 0x6e
-          ? 'INVOKE_VIRTUAL'
-          : op === 0x6f
-          ? 'INVOKE_SUPER'
-          : op === 0x70
-          ? 'INVOKE_DIRECT'
-          : op === 0x71
-          ? 'INVOKE_STATIC'
-          : 'INVOKE_INTERFACE';
-      const ref = methodRefs?.[mIdx];
-      callSites.push({
-        callSiteId: `${callerIdPrefix}@${addr}`,
-        pcOffset: pc,
-        invokeKind,
-        targetClassDescriptor: ref?.classDesc ?? '',
-        targetMethodName: ref?.name ?? mVal,
-        targetDescriptor: ref?.fullDescriptor ?? mVal,
-        targetDisplayName: ref?.displayName ?? mVal,
-      });
-      smaliLines.push(`    @${addr}: ${mn} ${mVal}`);
-      javaStatements.push(`${mVal.replace(/->/, '.')}(...);`);
+    } else if ((op === 0x24 || op === 0x25) && pc + 2 < maxWords) {
+      const tIdx = view.getUint16(pos + 2, true);
+      const tVal = types[tIdx] ?? `type_${tIdx}`;
+      const mn = op === 0x24 ? 'filled-new-array' : 'filled-new-array/range';
+      smaliLines.push(`    @${addr}: ${mn} ${tVal}`);
+      pushJava(`/* ${mn} ${descriptorToFqn(tVal)} */`);
       pc += 3;
+    } else if (op === 0x26 && pc + 2 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const rel = view.getInt32(pos + 2, true);
+      const targetLabel = formatLabel(pc + rel);
+      branchTargets.add(pc + rel);
+      smaliLines.push(`    @${addr}: fill-array-data v${vA}, ${targetLabel}`);
+      pushJava(`/* fill-array-data v${vA} from ${targetLabel} */`);
+      pc += 3;
+    } else if (op === 0x27) {
+      const vA = (unit >> 8) & 0xff;
+      smaliLines.push(`    @${addr}: throw v${vA}`);
+      pushJava(`throw v${vA};`);
+      pc += 1;
     } else if (op >= 0x28 && op <= 0x2a) {
       let rel = 0;
       let width = 1;
@@ -484,44 +674,199 @@ function disassembleCodeItem(
         mnemonic = 'goto/32';
       }
       const targetPc = pc + rel;
-      const targetLabel = `label_${Math.max(0, targetPc).toString(16).padStart(4, '0')}`;
+      const targetLabel = formatLabel(targetPc);
+      branchTargets.add(targetPc);
+      branchCount += 1;
+      const isBackEdge = rel < 0;
+      if (isBackEdge) loopBackEdgeCount += 1;
       smaliLines.push(`    @${addr}: ${mnemonic} ${targetLabel} (${rel >= 0 ? '+' : ''}${rel})`);
-      javaStatements.push(`// ${mnemonic} ${targetLabel}`);
+      pushJava(`// ${mnemonic} ${targetLabel}${isBackEdge ? ' /* loop back-edge */' : ''}`);
       pc += width;
+    } else if ((op === 0x2b || op === 0x2c) && pc + 2 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const rel = view.getInt32(pos + 2, true);
+      const targetPc = pc + rel;
+      const targetLabel = formatLabel(targetPc);
+      const mn = op === 0x2b ? 'packed-switch' : 'sparse-switch';
+      branchTargets.add(targetPc);
+      switchCount += 1;
+      smaliLines.push(`    @${addr}: ${mn} v${vA}, ${targetLabel}`);
+      pushJava(`switch (v${vA}) { /* ${mn} table @${targetLabel} */ }`);
+      pc += 3;
+    } else if (op >= 0x2d && op <= 0x31 && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const vB = view.getUint8(pos + 2);
+      const vC = view.getUint8(pos + 3);
+      const mn = CMP_MNEMONICS[op] ?? 'cmp';
+      smaliLines.push(`    @${addr}: ${mn} v${vA}, v${vB}, v${vC}`);
+      pushJava(`int v${vA} = ${mn.replace(/-/g, '_')}(v${vB}, v${vC});`);
+      pc += 2;
+    } else if (op >= 0x32 && op <= 0x37 && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xf;
+      const vB = (unit >> 12) & 0xf;
+      const rel = view.getInt16(pos + 2, true);
+      const targetPc = pc + rel;
+      const targetLabel = formatLabel(targetPc);
+      const spec = IF_OPS[op]!;
+      branchTargets.add(targetPc);
+      branchCount += 1;
+      const isBackEdge = rel < 0;
+      if (isBackEdge) loopBackEdgeCount += 1;
+      smaliLines.push(`    @${addr}: ${spec.mnemonic} v${vA}, v${vB}, ${targetLabel}`);
+      pushJava(`if (v${vA} ${spec.symbol} v${vB}) goto ${targetLabel};${isBackEdge ? ' /* loop back-edge */' : ''}`);
+      pc += 2;
+    } else if (op >= 0x38 && op <= 0x3d && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const rel = view.getInt16(pos + 2, true);
+      const targetPc = pc + rel;
+      const targetLabel = formatLabel(targetPc);
+      const spec = IFZ_OPS[op]!;
+      branchTargets.add(targetPc);
+      branchCount += 1;
+      const isBackEdge = rel < 0;
+      if (isBackEdge) loopBackEdgeCount += 1;
+      smaliLines.push(`    @${addr}: ${spec.mnemonic} v${vA}, ${targetLabel}`);
+      pushJava(`if (v${vA} ${spec.symbol} 0) goto ${targetLabel};${isBackEdge ? ' /* loop back-edge */' : ''}`);
+      pc += 2;
+    } else if (op >= 0x44 && op <= 0x51 && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const vB = view.getUint8(pos + 2);
+      const vC = view.getUint8(pos + 3);
+      const isPut = op >= 0x4b;
+      const suffix = ARRAY_ACCESS_SUFFIXES[(isPut ? op - 0x4b : op - 0x44)] ?? '';
+      smaliLines.push(`    @${addr}: ${isPut ? 'aput' : 'aget'}${suffix} v${vA}, v${vB}, v${vC}`);
+      pushJava(isPut ? `v${vB}[v${vC}] = v${vA};` : `v${vA} = v${vB}[v${vC}];`);
+      pc += 2;
+    } else if (op >= 0x52 && op <= 0x6d && pc + 1 < maxWords) {
+      const fIdx = view.getUint16(pos + 2, true);
+      const fVal = fieldNames[fIdx] ?? `field_${fIdx}`;
+      const isPut = (op >= 0x59 && op <= 0x5f) || (op >= 0x67 && op <= 0x6d);
+      smaliLines.push(`    @${addr}: ${isPut ? 'sput/iput' : 'sget/iget'} ${fVal}`);
+      pushJava(isPut ? `${fVal} = /* register */;` : `/* reg */ = ${fVal};`);
+      pc += 2;
+    } else if (((op >= 0x6e && op <= 0x72) || (op >= 0x74 && op <= 0x78)) && pc + 2 < maxWords) {
+      const isRange = op >= 0x74;
+      const baseOp = isRange ? op - 6 : op;
+      const mIdx = view.getUint16(pos + 2, true);
+      const mVal = methodNames[mIdx] ?? `method_${mIdx}`;
+      const mnBase =
+        baseOp === 0x6e
+          ? 'invoke-virtual'
+          : baseOp === 0x6f
+          ? 'invoke-super'
+          : baseOp === 0x70
+          ? 'invoke-direct'
+          : baseOp === 0x71
+          ? 'invoke-static'
+          : 'invoke-interface';
+      const mn = isRange ? `${mnBase}/range` : mnBase;
+      const invokeKind: CallInvokeKind =
+        baseOp === 0x6e
+          ? 'INVOKE_VIRTUAL'
+          : baseOp === 0x6f
+          ? 'INVOKE_SUPER'
+          : baseOp === 0x70
+          ? 'INVOKE_DIRECT'
+          : baseOp === 0x71
+          ? 'INVOKE_STATIC'
+          : 'INVOKE_INTERFACE';
+      const ref = methodRefs?.[mIdx];
+      callSites.push({
+        callSiteId: `${callerIdPrefix}@${addr}`,
+        pcOffset: pc,
+        invokeKind,
+        targetClassDescriptor: ref?.classDesc ?? '',
+        targetMethodName: ref?.name ?? mVal,
+        targetDescriptor: ref?.fullDescriptor ?? mVal,
+        targetDisplayName: ref?.displayName ?? mVal,
+      });
+      smaliLines.push(`    @${addr}: ${mn} ${mVal}`);
+      pushJava(`${mVal.replace(/->/, '.')}(...);`);
+      pc += 3;
+    } else if (op >= 0x7b && op <= 0x8f) {
+      const vA = (unit >> 8) & 0xf;
+      const vB = (unit >> 12) & 0xf;
+      const mn = UNOP_MNEMONICS[op] ?? `unop_0x${op.toString(16)}`;
+      smaliLines.push(`    @${addr}: ${mn} v${vA}, v${vB}`);
+      pushJava(`v${vA} = /* ${mn} */ v${vB};`);
+      pc += 1;
+    } else if (op >= 0x90 && op <= 0xaf && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const vB = view.getUint8(pos + 2);
+      const vC = view.getUint8(pos + 3);
+      const idx = op - 0x90;
+      const mn = BINOP_NAMES[idx] ?? `binop_0x${op.toString(16)}`;
+      const sym = BINOP_SYMBOLS[idx] ?? '?';
+      smaliLines.push(`    @${addr}: ${mn} v${vA}, v${vB}, v${vC}`);
+      pushJava(`v${vA} = v${vB} ${sym} v${vC};`);
+      pc += 2;
+    } else if (op >= 0xb0 && op <= 0xcf) {
+      const vA = (unit >> 8) & 0xf;
+      const vB = (unit >> 12) & 0xf;
+      const idx = op - 0xb0;
+      const mn = `${BINOP_NAMES[idx] ?? `binop_0x${op.toString(16)}`}/2addr`;
+      const sym = BINOP_SYMBOLS[idx] ?? '?';
+      smaliLines.push(`    @${addr}: ${mn} v${vA}, v${vB}`);
+      pushJava(`v${vA} ${sym}= v${vB};`);
+      pc += 1;
+    } else if (op >= 0xd0 && op <= 0xd7 && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xf;
+      const vB = (unit >> 12) & 0xf;
+      const lit = view.getInt16(pos + 2, true);
+      const idx = op - 0xd0;
+      const mn = `${LIT_OP_NAMES[idx] ?? `lit16_0x${op.toString(16)}`}/lit16`;
+      const sym = LIT_OP_SYMBOLS[idx] ?? '?';
+      smaliLines.push(`    @${addr}: ${mn} v${vA}, v${vB}, ${lit}`);
+      pushJava(`v${vA} = v${vB} ${sym} ${lit};`);
+      pc += 2;
+    } else if (op >= 0xd8 && op <= 0xe2 && pc + 1 < maxWords) {
+      const vA = (unit >> 8) & 0xff;
+      const vB = view.getUint8(pos + 2);
+      const lit = view.getInt8(pos + 3);
+      const idx = op - 0xd8;
+      const mn = `${LIT_OP_NAMES[idx] ?? `lit8_0x${op.toString(16)}`}/lit8`;
+      const sym = LIT_OP_SYMBOLS[idx] ?? '?';
+      smaliLines.push(`    @${addr}: ${mn} v${vA}, v${vB}, ${lit}`);
+      pushJava(`v${vA} = v${vB} ${sym} ${lit};`);
+      pc += 2;
     } else if (op === 0xfa && pc + 3 < maxWords) {
       const mIdx = view.getUint16(pos + 2, true);
       const mVal = methodNames[mIdx] ?? `method_${mIdx}`;
       smaliLines.push(`    @${addr}: invoke-polymorphic ${mVal}`);
-      javaStatements.push(`/* invoke-polymorphic */ ${mVal.replace(/->/, '.')}(...);`);
+      pushJava(`/* invoke-polymorphic */ ${mVal.replace(/->/, '.')}(...);`);
       pc += 4;
     } else if (op === 0xfc && pc + 2 < maxWords) {
       const csIdx = view.getUint16(pos + 2, true);
       smaliLines.push(`    @${addr}: invoke-custom call_site_${csIdx}`);
-      javaStatements.push(`/* invoke-custom call_site_${csIdx} — see Smali */`);
+      pushJava(`/* invoke-custom call_site_${csIdx} — see Smali */`);
       pc += 3;
-    } else if (op === 0x27) {
-      const vA = (unit >> 8) & 0xff;
-      smaliLines.push(`    @${addr}: throw v${vA}`);
-      javaStatements.push(`throw v${vA};`);
-      pc += 1;
-    } else if (op === 0x0a || op === 0x0b || op === 0x0c) {
-      const vA = (unit >> 8) & 0xff;
-      smaliLines.push(`    @${addr}: move-result v${vA}`);
-      pc += 1;
-    } else if (op === 0x01 || op === 0x04 || op === 0x07) {
-      const vA = (unit >> 8) & 0xf;
-      const vB = (unit >> 12) & 0xf;
-      smaliLines.push(`    @${addr}: move v${vA}, v${vB}`);
-      pc += 1;
     } else {
       const hexOp = `0x${op.toString(16).padStart(2, '0')}`;
       unsupportedOpcodeCount++;
       unsupportedOpcodes.add(hexOp);
       smaliLines.push(`    @${addr}: op_${hexOp} ; unsupported opcode (raw=0x${unit.toString(16).padStart(4, '0')})`);
-      javaStatements.push(`/* UNSUPPORTED OPCODE ${hexOp} at @${addr} — inspect raw Smali */`);
+      pushJava(`/* UNSUPPORTED OPCODE ${hexOp} at @${addr} — inspect raw Smali */`);
       pc += 1;
     }
     emitted++;
+  }
+
+  // Emit structured control-flow summary and branch target labels in Java-like view
+  if (branchCount > 0 || switchCount > 0 || triesSize > 0) {
+    const parts: string[] = [];
+    if (branchCount > 0) parts.push(`${branchCount} branch(es)`);
+    if (loopBackEdgeCount > 0) parts.push(`${loopBackEdgeCount} loop back-edge(s)`);
+    if (switchCount > 0) parts.push(`${switchCount} switch(es)`);
+    if (triesSize > 0) parts.push(`${triesSize} try/catch region(s)`);
+    javaStatements.push(`// cfg: ${parts.join(', ')}`);
+  }
+  const emittedLabels = new Set<number>();
+  for (const entry of javaEntries) {
+    if (branchTargets.has(entry.pc) && !emittedLabels.has(entry.pc)) {
+      emittedLabels.add(entry.pc);
+      javaStatements.push(`${formatLabel(entry.pc)}:`);
+    }
+    javaStatements.push(entry.text);
   }
 
   if (unsupportedOpcodeCount > 0) {
@@ -552,7 +897,7 @@ export function parseDexFile(
   dexFileName: string,
   bytes: Uint8Array,
   mapping?: ProguardMapping | null,
-  maxClasses = 400,
+  maxClassesOrOptions: number | DexDecodeOptions = DEFAULT_DEX_MAX_CLASSES,
 ): {
   classes: DecompiledClassRecord[];
   version: string;
@@ -560,6 +905,19 @@ export function parseDexFile(
   stringCount: number;
   warnings: string[];
 } {
+  const opts: DexDecodeOptions =
+    typeof maxClassesOrOptions === 'number'
+      ? { maxClasses: maxClassesOrOptions }
+      : maxClassesOrOptions ?? {};
+  const maxClasses = Math.max(1, Math.min(opts.maxClasses ?? DEFAULT_DEX_MAX_CLASSES, 10_000));
+  const maxMembersPerKind = Math.max(
+    1,
+    Math.min(opts.maxMembersPerKind ?? DEFAULT_DEX_MAX_MEMBERS_PER_KIND, 2_000),
+  );
+  const codeLimits = {
+    maxCodeUnits: opts.maxCodeUnits,
+    maxInsnsPerMethod: opts.maxInsnsPerMethod,
+  };
   const headerCheck = validateDexHeader(dexFileName, bytes);
   const warnings: string[] = [...headerCheck.warnings];
   if (headerCheck.version === 'invalid') {
@@ -785,10 +1143,10 @@ export function parseDexFile(
 
     if (classDataOff > 0 && classDataOff < bytes.byteLength) {
       const posRef = { p: classDataOff };
-      const staticFieldsSize = Math.min(readUleb128(bytes, posRef), 200);
-      const instanceFieldsSize = Math.min(readUleb128(bytes, posRef), 200);
-      const directMethodsSize = Math.min(readUleb128(bytes, posRef), 200);
-      const virtualMethodsSize = Math.min(readUleb128(bytes, posRef), 200);
+      const staticFieldsSize = Math.min(readUleb128(bytes, posRef), maxMembersPerKind);
+      const instanceFieldsSize = Math.min(readUleb128(bytes, posRef), maxMembersPerKind);
+      const directMethodsSize = Math.min(readUleb128(bytes, posRef), maxMembersPerKind);
+      const virtualMethodsSize = Math.min(readUleb128(bytes, posRef), maxMembersPerKind);
 
       let fieldIdx = 0;
       for (let f = 0; f < staticFieldsSize + instanceFieldsSize; f++) {
@@ -847,6 +1205,7 @@ export function parseDexFile(
                 fieldNames,
                 methodRefs,
                 methodStableId,
+                codeLimits,
               )
             : {
                 smaliLines: [],
@@ -975,15 +1334,19 @@ export interface DecompilerParserHooks {
     bytes: Uint8Array,
     mappingRawText: string | null,
   ) => Promise<ReturnType<typeof parseDexFile>> | ReturnType<typeof parseDexFile>;
+  /** Optional pure-TS DEX decode cap overrides. */
+  dexOptions?: DexDecodeOptions;
+  /** Optional override for max decoded XML resource files per project (default 800, max 2000). */
+  maxDecodedXmlFiles?: number;
   /** Optional Android native build bridge for automatic Google baksmali escalation on JS limits. */
   nativeBuildBridge?: NativeApkBuildBridge;
-  /** Automatically route classes exceeding JS opcode/80-insn limits to on-device baksmali (defaults to true when bridge is provided). */
+  /** Automatically route classes exceeding JS opcode/instruction limits to on-device baksmali (defaults to true when bridge is provided). */
   autoEscalateNativeBaksmali?: boolean;
 }
 
 export const DEFAULT_ARSC_MAX_ENTRIES = 25000;
 export const DEFAULT_ARSC_MAX_PER_TYPE = 10000;
-export const DEFAULT_MAX_DECODED_XML_FILES = 400;
+export const DEFAULT_MAX_DECODED_XML_FILES = 800;
 
 /**
  * Decodes Android resources.arsc binary table (ResTable_header, global string pool, packages, types, entries).
@@ -1255,7 +1618,7 @@ export async function runDecompilation(
   parsers?: DecompilerParserHooks,
 ): Promise<DecompilerProjectData> {
   const providerId = 'builtin_pure_kotlin_dex_ts';
-  const providerVersion = '1.1.0';
+  const providerVersion = '1.2.0';
 
   const cacheKeyInput = JSON.stringify({
     extractionVersion: extraction.extractionVersion,
@@ -1334,7 +1697,7 @@ export async function runDecompilation(
     if (!dexBytes) continue;
     const parsed = await (parsers?.parseDex
       ? parsers.parseDex(cleanPath, dexBytes, mappingRawText)
-      : parseDexFile(cleanPath, dexBytes, mapping));
+      : parseDexFile(cleanPath, dexBytes, mapping, parsers?.dexOptions));
     const dexWarnings = [...parsed.warnings];
     const escalationNeed = findClassesNeedingNativeBaksmali(parsed.classes);
     if (
@@ -1424,10 +1787,14 @@ export async function runDecompilation(
   }
   const allXmlEntries = extraction.artifacts
     .filter((a) => (a.category === 'LAYOUTS' || a.category === 'RESOURCES') && a.archivePath.endsWith('.xml') && a.storedContent);
-  const xmlEntries = allXmlEntries.slice(0, DEFAULT_MAX_DECODED_XML_FILES);
-  if (allXmlEntries.length > DEFAULT_MAX_DECODED_XML_FILES) {
+  const maxXmlFiles = Math.max(
+    1,
+    Math.min(parsers?.maxDecodedXmlFiles ?? DEFAULT_MAX_DECODED_XML_FILES, 2_000),
+  );
+  const xmlEntries = allXmlEntries.slice(0, maxXmlFiles);
+  if (allXmlEntries.length > maxXmlFiles) {
     warnings.push(
-      `XML_DECODE_CAP: decoded first ${DEFAULT_MAX_DECODED_XML_FILES} of ${allXmlEntries.length} XML files to protect browser memory.`,
+      `XML_DECODE_CAP: decoded first ${maxXmlFiles} of ${allXmlEntries.length} XML files to protect browser memory.`,
     );
   }
 

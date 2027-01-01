@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   browserProvider,
   createBrowserUnavailableRegistry,
+  EXPECTED_PLUGIN_CONTRACT_VERSIONS,
   isPluginHealthStale,
   mergeSinglePluginHealth,
   performAllPluginHealthChecks,
@@ -14,13 +15,14 @@ import {
   REA_NATIVE_PLUGIN_IDS,
   summarizePluginHealth,
   type PluginProbeFn,
+  type ReaNativePluginId,
 } from '../core/providers';
 
-function makeHealthyProbe(pluginId: string, overrides: Record<string, unknown> = {}): PluginProbeFn {
+function makeHealthyProbe(pluginId: ReaNativePluginId, overrides: Record<string, unknown> = {}): PluginProbeFn {
   return async () => ({
     pluginId,
     pluginVersion: '1.1.0',
-    contractVersion: 1,
+    contractVersion: EXPECTED_PLUGIN_CONTRACT_VERSIONS[pluginId],
     state: 'READY',
     safeMessage: `${pluginId} healthy`,
     supportedOperations: ['checkHealth'],
@@ -146,5 +148,25 @@ describe('Phase 1 (P0-01): Independent Native Plugin Health & Capability Truth',
     const caps = readFileSync(join(dir, 'ReaCapabilitiesPlugin.kt'), 'utf8');
     assert.match(caps, /val verifiedSelf = JSArray\(\)\.apply\s*\{\s*put\("ReaCapabilities"\)\s*\}/);
     assert.match(caps, /put\("registeredPlugins", verifiedSelf\)/);
+
+    const screenCapture = readFileSync(join(dir, 'ReaScreenCapturePlugin.kt'), 'utf8');
+    assert.match(screenCapture, /put\("contractVersion",\s*1\)/);
+    assert.match(screenCapture, /put\("state",\s*"READY"\)/);
+    assert.match(screenCapture, /put\("supportedOperations",\s*supported\)/);
+    assert.equal(REA_NATIVE_PLUGIN_IDS.length, 10);
+    assert.equal(EXPECTED_PLUGIN_CONTRACT_VERSIONS.ReaApkBuilder, 4);
+  });
+
+  it('validates ReaApkBuilder contractVersion 4 without false mismatch errors', async () => {
+    const okHealth = await probeSinglePlugin('ReaApkBuilder', makeHealthyProbe('ReaApkBuilder'));
+    assert.equal(okHealth.state, 'READY');
+    assert.equal(okHealth.contractVersion, 4);
+
+    const mismatch = await probeSinglePlugin(
+      'ReaApkBuilder',
+      makeHealthyProbe('ReaApkBuilder', { contractVersion: 1 }),
+    );
+    assert.equal(mismatch.state, 'ERROR');
+    assert.equal(mismatch.reasonCode, 'CONTRACT_VERSION_MISMATCH');
   });
 });

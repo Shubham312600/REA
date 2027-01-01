@@ -80,7 +80,7 @@ export function derivePreviewCapabilities(
       canCaptureScreen: false,
       supportedAbis: [],
       verifiedPluginsReady: 0,
-      verifiedPluginsTotal: summary.total || 6,
+      verifiedPluginsTotal: summary.total || 10,
       limitations,
     };
   }
@@ -122,9 +122,16 @@ export function derivePreviewCapabilities(
     ...(handshake.registeredPlugins ?? []),
     ...((handshake as NativeCapabilityHandshake & { optionalLocalExecutionPlugins?: string[] }).optionalLocalExecutionPlugins ?? []),
   ];
+  const screenCaptureHealth = pluginHealth?.plugins?.ReaScreenCapture;
+  const screenCaptureBlocked =
+    screenCaptureHealth &&
+    (screenCaptureHealth.state === 'UNAVAILABLE' ||
+      screenCaptureHealth.state === 'ERROR' ||
+      screenCaptureHealth.state === 'UNSUPPORTED_PLATFORM');
   const hasScreenCapturePlugin =
     optionalRegistered.includes('ReaScreenCapture') &&
-    (device?.sdkInt ?? 0) >= 21;
+    (device?.sdkInt ?? 0) >= 21 &&
+    !screenCaptureBlocked;
 
   const nonReadyPlugins: string[] = [];
   if (pluginHealth?.plugins) {
@@ -153,7 +160,7 @@ export function derivePreviewCapabilities(
     canRequestPackageInstalls: device?.canRequestPackageInstalls,
     pluginVersion: installerHealth?.pluginVersion ?? undefined,
     verifiedPluginsReady: summary.ready,
-    verifiedPluginsTotal: summary.total || 6,
+    verifiedPluginsTotal: summary.total || 10,
     limitations:
       nonReadyPlugins.length > 0
         ? [...limitations, `Non-ready core plugin(s): ${nonReadyPlugins.join(', ')}.`]

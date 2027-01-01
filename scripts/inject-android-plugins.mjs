@@ -201,15 +201,61 @@ export function patchRootBuildGradle(content, gradleWrapperPropsText = '') {
   );
 }
 
+export const PROGUARD_MARKER = '// REA-PROGUARD-RULES-V1';
+export const REA_PROGUARD_RULES = `${PROGUARD_MARKER}
+# Capacitor core & annotated plugin methods
+-keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
+-keepclassmembers class * {
+    @com.getcapacitor.PluginMethod public *;
+    @com.getcapacitor.annotation.ActivityCallback *;
+    @com.getcapacitor.annotation.PermissionCallback *;
+}
+-keep class com.getcapacitor.** { *; }
+
+# REA native plugins, receivers, services, and JNI AAPT2 bridge
+-keep class com.aistudio.apkinspector.** { *; }
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+
+# Android build toolchain (apksig + smali/baksmali)
+-keep class com.android.apksig.** { *; }
+-keep class com.android.tools.smali.** { *; }
+-dontwarn com.android.tools.smali.**
+-dontwarn org.jf.**
+
+# Shizuku IPC & UserService binders
+-keep class rikka.shizuku.** { *; }
+-keep class moe.shizuku.** { *; }
+-keep interface rikka.shizuku.** { *; }
+
+# AndroidX Credential Manager & Google Identity
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-dontwarn androidx.credentials.**
+`;
+
+export function patchProguardRules(content = '') {
+  if (content.includes(PROGUARD_MARKER)) return content;
+  const trimmed = content.trimEnd();
+  return trimmed.length > 0 ? `${trimmed}\n\n${REA_PROGUARD_RULES}` : REA_PROGUARD_RULES;
+}
+
 export function patchAppBuildGradle(content, javaVersion = '17', options = {}) {
   const agpMajor = typeof options.agpMajor === 'number' ? options.agpMajor : 8;
   const compileSdkVersion = options.compileSdkVersion ?? null;
   const targetSdkVersion = options.targetSdkVersion ?? null;
   let updated = content;
 
-  // Capacitor 9.1.1 defaults release minifyEnabled to true with an empty proguard-rules.pro,
-  // which strips @CapacitorPlugin / Shizuku / Service classes unless explicitly disabled.
-  updated = updated.replace(/(\brelease\s*\{[\s\S]*?\bminifyEnabled\s*(?:=\s*)?)true\b/, '$1false');
+  // Keep release minifyEnabled false by default until R8 rules are verified on physical Android 12-16 devices.
+  // Set options.enableMinify = true (or REA_ENABLE_MINIFY=true) to test release shrinking with the injected ProGuard rules.
+  const enableMinify =
+    options.enableMinify !== undefined
+      ? Boolean(options.enableMinify)
+      : process.env.REA_ENABLE_MINIFY === 'true';
+  if (!enableMinify) {
+    updated = updated.replace(/(\brelease\s*\{[\s\S]*?\bminifyEnabled\s*(?:=\s*)?)true\b/, '$1false');
+  }
 
   if (agpMajor >= 9) {
     // AGP 9+ includes built-in Kotlin; legacy kotlin-android plugin breaks the build.
@@ -978,6 +1024,12 @@ export function injectAndroidPlugins(repoRoot = process.cwd(), options = {}) {
     );
   }
   writeFileSync(appGradlePath, patchedAppGradle);
+
+  // Inject safe R8/ProGuard keep rules for Capacitor plugins, native services, JNI AAPT2 bridge,
+  // apksig, smali/baksmali, Shizuku, and Google Credential Manager.
+  const proguardPath = join(appDir, 'proguard-rules.pro');
+  const existingProguard = existsSync(proguardPath) ? readFileSync(proguardPath, 'utf8') : '';
+  writeFileSync(proguardPath, patchProguardRules(existingProguard));
 
   // Register plugins inside MainActivity
   const mainJavaPath = join(appDir, 'src', 'main', 'java', packagePath, 'MainActivity.java');
