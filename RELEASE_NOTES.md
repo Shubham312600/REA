@@ -1,4 +1,16 @@
-# REA v2.2.13 (`versionCode: 290`, tag `v2.2.13`)
+# REA v2.2.14 (`versionCode: 291`, tag `v2.2.14`)
+
+- **Version:** `2.2.14` (`versionCode: 291`, tag `v2.2.14`)
+- **Release `v2.2.14` — Batch 10 (End-to-End Regression & Release Gate):**
+  - **Full-Suite Catch & Fixes (`src/features/ai/multiAgent/agentRegistry.ts`, `src/engines/testingLabEngine.ts`):** Added the missing `codespace_upload_working_copy_overlay` entry to `REA_TOOL_CATALOG` (restoring exact 65/65 1:1 parity: 48 `client_indexeddb` + 17 `server_git_proxy`), linked `TESTING_LAB_VERSION` directly to `APP_BUILD_INFO.versionName`, and updated 4 stale `2.2.4` / 5 stale `64`-tool assertions across the test suite.
+  - **Section 10 Matrix Gate (`src/engines/codespaceBatch10ReleaseGate.test.ts`):** Added an end-to-end in-process matrix test covering health-only non-completion, no-edit (`SKIPPED_NO_EDITS`), Smali-only, resource-only, manifest-only, mixed edits, missing/invalid overlay failure closure, trusted caller attribution, cross-project guard, download integrity & quota honesty, lockfile parity policy, and strict AAPT2 packaging gates.
+  - **Release Decision — `NO-GO` (external gates remain open):** In-repo engineering fixes across Batches 1–10 are complete. External gates still required before shipping a production release:
+    1. Sync `package-lock.json` (`2.2.4` → `2.2.14`) and run clean `npm ci` + git commit/tag in the real Git checkout (no `.git` or `package-lock.json` in this sandbox).
+    2. Live Codespaces run: large APK upload (> 65 MB), interrupted chunk retry, and real no-edit / Smali / resource / manifest / mixed rebuilds with independent output verification.
+    3. Build real non-stub `librea_aapt2.so` via `aapt2-ndk-build.yml` with pinned AOSP prebuilts (`REA_AAPT2_SOURCE_DIR` + `REA_AAPT2_REVISION`).
+    4. Signed Android release candidate build & physical Android 12–16 device install/launch acceptance tests.
+
+## Previous Release — REA v2.2.13 (`versionCode: 290`, tag `v2.2.13`)
 
 - **Version:** `2.2.13` (`versionCode: 290`, tag `v2.2.13`)
 - **Release `v2.2.13` — Batch 9 (Native AAPT2 Build & Packaging Verification):**

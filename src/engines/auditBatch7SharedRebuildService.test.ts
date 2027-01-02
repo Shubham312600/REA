@@ -304,8 +304,8 @@ describe('Autonomous Rebuild Audit Remediation — Batch 7 (Shared Durable Rebui
     });
     assert.equal(level4.verdict, 'ALLOW');
 
-    assert.equal(REA_AGENT_TOOL_DECLARATIONS.length, 64);
-    assert.equal(REA_TOOL_CATALOG.length, 64);
+    assert.equal(REA_AGENT_TOOL_DECLARATIONS.length, 65);
+    assert.equal(REA_TOOL_CATALOG.length, 65);
     assert.match(REA_AI_SYSTEM_INSTRUCTION, /start_apk_rebuild/);
     assert.match(REA_AI_SYSTEM_INSTRUCTION, /get_apk_rebuild_status/);
     assert.match(AGENT_REGISTRY.lead.systemInstruction, /start_apk_rebuild/);
