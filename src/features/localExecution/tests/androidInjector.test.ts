@@ -36,7 +36,9 @@ interface InjectorModule {
     accessibilityEnabled: boolean;
     screenCaptureEnabled: boolean;
     javaVersion: string;
+    aapt2Stage: { ok: boolean; code?: string };
   };
+  stageAapt2JniLibs: (repoRoot: string, sourceJniDir: string, options?: { abis?: string[] }) => { ok: boolean; code?: string };
 }
 
 const PKG_REL = join('android', 'app', 'src', 'main', 'java', 'com', 'aistudio', 'apkinspector', 'vkmqtr');
@@ -144,6 +146,71 @@ describe('Local Execution Batch 7: Reproducible Android Plugin Injector Upgrade'
       assert.equal(readFileSync(join(tempRoot, 'android', 'app', 'build.gradle'), 'utf8'), snapGradle);
       assert.equal(readFileSync(join(tempRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8'), snapManifest);
       assert.equal(readFileSync(join(pkgDir, 'MainActivity.java'), 'utf8'), snapMain);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('removes stale AAPT2 libraries when the current build has no verified bundle', async () => {
+    const mod = (await import('../../../../scripts/inject-android-plugins.mjs')) as InjectorModule;
+    const tempRoot = mkdtempSync(join(tmpdir(), 'rea-aapt2-stale-'));
+    const staleDir = join(tempRoot, 'android', 'app', 'src', 'main', 'jniLibs', 'arm64-v8a');
+    try {
+      createSyntheticAndroidProject(tempRoot);
+      mkdirSync(staleDir, { recursive: true });
+      const staleLibrary = join(staleDir, 'librea_aapt2.so');
+      writeFileSync(staleLibrary, 'stale-library-from-previous-build');
+
+      const result = mod.injectAndroidPlugins(tempRoot);
+
+      assert.equal(result.aapt2Stage.ok, false);
+      assert.equal(result.aapt2Stage.code, 'AAPT2_NOT_PACKAGED');
+      assert.equal(existsSync(staleLibrary), false);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed on malformed or string-typed AAPT2 provenance manifests', async () => {
+    const mod = (await import('../../../../scripts/inject-android-plugins.mjs')) as InjectorModule;
+    const tempRoot = mkdtempSync(join(tmpdir(), 'rea-aapt2-manifest-'));
+    const sourceDir = join(tempRoot, 'dist', 'aapt2-jniLibs');
+    try {
+      mkdirSync(sourceDir, { recursive: true });
+      const manifestPath = join(sourceDir, 'build-manifest.json');
+
+      writeFileSync(manifestPath, '{not-json');
+      assert.equal(mod.stageAapt2JniLibs(tempRoot, sourceDir).code, 'AAPT2_MANIFEST_INVALID');
+
+      writeFileSync(
+        manifestPath,
+        JSON.stringify({
+          mode: 'aosp',
+          functionalBackendLinked: 'false',
+          aapt2Revision: 'pinned-revision',
+          libraries: [],
+        }),
+      );
+      assert.equal(mod.stageAapt2JniLibs(tempRoot, sourceDir).code, 'AAPT2_BACKEND_NOT_LINKED');
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects unsupported ABI path input before touching existing staged files', async () => {
+    const mod = (await import('../../../../scripts/inject-android-plugins.mjs')) as InjectorModule;
+    const tempRoot = mkdtempSync(join(tmpdir(), 'rea-aapt2-abi-'));
+    const stagedDir = join(tempRoot, 'android', 'app', 'src', 'main', 'jniLibs', 'arm64-v8a');
+    try {
+      mkdirSync(stagedDir, { recursive: true });
+      const stagedLibrary = join(stagedDir, 'librea_aapt2.so');
+      writeFileSync(stagedLibrary, 'keep-this-file');
+      const result = mod.stageAapt2JniLibs(tempRoot, join(tempRoot, 'missing'), {
+        abis: ['../../outside'],
+      });
+      assert.equal(result.ok, false);
+      assert.equal(result.code, 'AAPT2_UNSUPPORTED_ABI');
+      assert.equal(existsSync(stagedLibrary), true);
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
