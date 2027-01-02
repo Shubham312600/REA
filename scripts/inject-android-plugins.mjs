@@ -1254,8 +1254,20 @@ export function injectAndroidPlugins(repoRoot = process.cwd(), options = {}) {
   }
   writeFileSync(manifestPath, patchedManifest);
 
+  // Stage a previously built, provenance-verified on-device AAPT2 bundle when present.
+  // A missing bundle is reported as unavailable; the injector must never label a JNI shell as functional.
+  const aapt2SourceDir = join(repoRoot, 'dist', 'aapt2-jniLibs');
+  const aapt2Stage = existsSync(aapt2SourceDir)
+    ? stageAapt2JniLibs(repoRoot, aapt2SourceDir)
+    : {
+        ok: false,
+        code: 'AAPT2_NOT_PACKAGED',
+        message: 'No verified dist/aapt2-jniLibs bundle was supplied; on-device AAPT2 remains unavailable.',
+      };
+
   return {
     copiedFiles: pluginFiles.sort(),
+    aapt2Stage,
     copiedReceivers: copiedReceivers.sort(),
     copiedServices: copiedServices.sort(),
     copiedXmlResources: copiedXmlResources.sort(),
@@ -1277,4 +1289,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   console.log(
     `Injected ${result.copiedFiles.length} native Kotlin Capacitor plugins (jvmTarget=${result.javaVersion}, shizuku=${result.shizukuEnabled}, accessibility=${result.accessibilityEnabled}, capture=${result.screenCaptureEnabled}): ${result.copiedFiles.join(', ')}`,
   );
+  if (result.aapt2Stage?.ok) {
+    console.log(`Staged verified AAPT2 JNI libraries for ${result.aapt2Stage.staged.length} ABI(s) (functionalBackendLinked=${result.aapt2Stage.functionalBackendLinked}, revision=${result.aapt2Stage.aapt2Revision}).`);
+  } else {
+    console.warn(`AAPT2 unavailable: ${result.aapt2Stage?.code || 'UNKNOWN'} — ${result.aapt2Stage?.message || 'No AAPT2 staging result.'}`);
+  }
 }
