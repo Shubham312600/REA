@@ -114,6 +114,23 @@ const TEAM_PRESETS = [
   'Plan Android 12–16 compatibility review for the active project.',
 ];
 
+let tabClientSessionId: string | null = null;
+
+function getOrCreateTabClientSessionId(): string {
+  if (tabClientSessionId) return tabClientSessionId;
+  const bytes = new Uint8Array(8);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  tabClientSessionId = `cli_${hex}`;
+  return tabClientSessionId;
+}
+
 export interface MultiAgentControlRoomProps {
   selectedProjectId: string | null;
   selectedProjectName: string | null;
@@ -145,6 +162,7 @@ export function MultiAgentControlRoom({
   if (!clientRef.current) {
     clientRef.current = new MultiAgentApiClient({
       getAuthToken: () => getFirebaseIdTokenOrNull(),
+      clientSessionId: getOrCreateTabClientSessionId(),
     });
   }
   const pollerRef = useRef<MultiAgentPollerHandle | null>(null);

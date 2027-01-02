@@ -227,7 +227,12 @@ export function evaluateTaskCompletionEvidence(input: {
     if (!calls.some((c) => c.ok)) {
       failedTools.push(toolName);
       const last = calls[calls.length - 1]!;
-      const detail = asNonEmptyString(last.error) ?? asNonEmptyString(last.summary);
+      const errText = asNonEmptyString(last.error);
+      const summaryText = asNonEmptyString(last.summary);
+      const detail =
+        errText && summaryText && errText === 'CLIENT_TOOL_TIMEOUT' && summaryText !== errText
+          ? `${errText} — ${summaryText}`
+          : errText ?? summaryText;
       reasons.push(
         `Required tool "${toolName}" did not succeed${detail ? `: ${detail}` : '.'}`,
       );

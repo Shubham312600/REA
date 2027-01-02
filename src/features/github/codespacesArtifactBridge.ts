@@ -131,9 +131,17 @@ export function sanitizeApkFileName(rawName: string, fallbackStem = 'input'): st
 }
 
 export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', copy.buffer);
+  const digestBuffer =
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+      ? bytes.buffer
+      : (() => {
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          return copy.buffer;
+        })();
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', digestBuffer);
   const out = new Uint8Array(digest);
   let hex = '';
   for (let i = 0; i < out.length; i += 1) {

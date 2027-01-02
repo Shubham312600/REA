@@ -563,7 +563,12 @@ export class MultiAgentApiClient {
     runId: string,
     signal?: AbortSignal,
     opts?: { sessionId?: string; reconnect?: boolean },
-  ): Promise<{ ok: true; runId: string; requests: PendingClientToolRequestClient[] }> {
+  ): Promise<{
+    ok: true;
+    runId: string;
+    requests: PendingClientToolRequestClient[];
+    serverNowMs?: number;
+  }> {
     const params = new URLSearchParams();
     const sid = opts?.sessionId ?? this.clientSessionId;
     if (sid) params.set('sessionId', sid);
@@ -896,13 +901,22 @@ export async function drainPendingClientTools(params: {
   maxResultRetries?: number;
   retryDelayMs?: number;
   nowMs?: () => number;
+  onRequestError?: (toolName: string, message: string) => void;
 }): Promise<DrainClientToolsOutcome> {
   const { client, runId, toolRunner, signal } = params;
   const handled = params.handledIds ?? new Set<string>();
   const nowMsFn = params.nowMs ?? (() => Date.now());
   const maxResultRetries = Math.max(0, Math.min(5, params.maxResultRetries ?? 2));
   const retryDelayMs = Math.max(0, params.retryDelayMs ?? 150);
-  const { requests } = await client.listPendingClientTools(runId, signal);
+  const listResp = await client.listPendingClientTools(runId, signal);
+  const requests = listResp.requests;
+  const serverClockOffsetMs =
+    !params.nowMs &&
+    typeof listResp.serverNowMs === 'number' &&
+    Number.isFinite(listResp.serverNowMs)
+      ? listResp.serverNowMs - nowMsFn()
+      : 0;
+  const effectiveNowMs = () => nowMsFn() + serverClockOffsetMs;
 
   let executed = 0;
   let failed = 0;
@@ -917,8 +931,8 @@ export async function drainPendingClientTools(params: {
       skipped += 1;
       continue;
     }
-    // Never silently execute expired requests
-    if (Number.isFinite(req.expiresAtMs) && nowMsFn() > req.expiresAtMs) {
+    // Never silently execute requests expired relative to the server clock
+    if (Number.isFinite(req.expiresAtMs) && effectiveNowMs() > req.expiresAtMs) {
       handled.add(req.requestId);
       skipped += 1;
       continue;
@@ -985,20 +999,39 @@ export async function drainPendingClientTools(params: {
     throw lastErr;
   };
 
-  const runSingle = async (req: PendingClientToolRequestClient) => {
+  const isReconnectableAuthMismatch = (err: unknown): boolean =>
+    err instanceof AiApiError &&
+    err.status === 403 &&
+    (err.code === 'SESSION_MISMATCH' || err.code === 'INVALID_NONCE');
+
+  const rebindNonceOnce = async (
+    currentReq: PendingClientToolRequestClient,
+  ): Promise<PendingClientToolRequestClient | null> => {
+    try {
+      const refreshed = await client.listPendingClientTools(runId, signal, { reconnect: true });
+      const found = refreshed.requests.find((r) => r.requestId === currentReq.requestId);
+      return found ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const runSingle = async (initialReq: PendingClientToolRequestClient) => {
     if (signal?.aborted) return;
+    let req = initialReq;
+    let attemptedReconnect = false;
     const sessionId =
       typeof client.getClientSessionId === 'function' ? client.getClientSessionId() : undefined;
-    const resultIdempotencyKey = `res_${req.requestId}_${req.nonce.slice(0, 8)}`;
+    let resultIdempotencyKey = `res_${req.requestId}_${req.nonce.slice(0, 8)}`;
 
-    // Acknowledge receipt before executing
+    // Acknowledge receipt before executing (with one bounded reconnect on stale session/nonce)
     if (typeof client.acknowledgeClientTool === 'function') {
-      try {
-        await client.acknowledgeClientTool(
+      const sendAck = (target: PendingClientToolRequestClient) =>
+        client.acknowledgeClientTool(
           runId,
-          req.requestId,
+          target.requestId,
           {
-            nonce: req.nonce,
+            nonce: target.nonce,
             ...(sessionId ? { sessionId } : {}),
             ...(params.activeWorkspaceId !== undefined
               ? { workspaceId: params.activeWorkspaceId }
@@ -1006,8 +1039,56 @@ export async function drainPendingClientTools(params: {
           },
           signal,
         );
+      try {
+        await sendAck(req);
       } catch (err) {
-        if (err instanceof AiApiError && (err.status === 403 || err.status === 404 || err.status === 409)) {
+        if (isReconnectableAuthMismatch(err) && !attemptedReconnect) {
+          attemptedReconnect = true;
+          const rebound = await rebindNonceOnce(req);
+          if (rebound) {
+            req = rebound;
+            resultIdempotencyKey = `res_${req.requestId}_${req.nonce.slice(0, 8)}`;
+            try {
+              await sendAck(req);
+            } catch (retryErr) {
+              if (
+                retryErr instanceof AiApiError &&
+                (retryErr.status === 403 || retryErr.status === 404 || retryErr.status === 409)
+              ) {
+                params.onRequestError?.(
+                  req.toolName,
+                  `Tool "${req.toolName}" ack rejected after reconnect (${retryErr.code}): ${retryErr.message}`,
+                );
+                skipped += 1;
+                return;
+              }
+              if (isRetryableDeliveryError(retryErr)) {
+                handled.delete(req.requestId);
+                skipped += 1;
+                return;
+              }
+            }
+          } else {
+            params.onRequestError?.(
+              req.toolName,
+              `Tool "${req.toolName}" session mismatch could not be refreshed.`,
+            );
+            skipped += 1;
+            return;
+          }
+        } else if (
+          err instanceof AiApiError &&
+          (err.status === 403 || err.status === 404 || err.status === 409)
+        ) {
+          params.onRequestError?.(
+            req.toolName,
+            `Tool "${req.toolName}" ack rejected (${err.code}): ${err.message}`,
+          );
+          skipped += 1;
+          return;
+        } else if (isRetryableDeliveryError(err)) {
+          // Allow the next poll cycle to retry transient network/5xx ack errors
+          handled.delete(req.requestId);
           skipped += 1;
           return;
         }
@@ -1019,7 +1100,12 @@ export async function drainPendingClientTools(params: {
         .reportClientToolProgress(
           runId,
           req.requestId,
-          { nonce: req.nonce, status: 'running', progressPercent: 10 },
+          {
+            nonce: req.nonce,
+            status: 'running',
+            ...(sessionId ? { sessionId } : {}),
+            progressPercent: 10,
+          },
           signal,
         )
         .catch(() => {});
@@ -1213,21 +1299,33 @@ export function startMultiAgentPoller(opts: MultiAgentPollerOptions): MultiAgent
         lastEventId = eventsResp.lastEventId;
       }
 
-      if (opts.toolRunner && snapshot.pendingClientTools.length > 0) {
-        await drainPendingClientTools({
-          client: opts.client,
-          runId: opts.runId,
-          toolRunner: opts.toolRunner,
-          handledIds: handledToolIds,
-          signal: opts.signal,
-          activeWorkspaceId: opts.activeWorkspaceId,
-          availableCapabilities: opts.availableCapabilities,
-          toolVersion: opts.toolVersion,
-          nowMs,
-        });
-      }
-
       opts.onSnapshot(snapshot, eventsResp.events);
+
+      if (opts.toolRunner && snapshot.pendingClientTools.length > 0) {
+        const hasUnhandled = snapshot.pendingClientTools.some((t) => !handledToolIds.has(t.requestId));
+        if (hasUnhandled) {
+          void drainPendingClientTools({
+            client: opts.client,
+            runId: opts.runId,
+            toolRunner: opts.toolRunner,
+            handledIds: handledToolIds,
+            signal: opts.signal,
+            activeWorkspaceId: opts.activeWorkspaceId,
+            availableCapabilities: opts.availableCapabilities,
+            toolVersion: opts.toolVersion,
+            nowMs,
+            onRequestError: (toolName, message) => {
+              if (!stopped && !opts.signal?.aborted) {
+                opts.onError?.(new Error(`${toolName}: ${message}`));
+              }
+            },
+          }).catch((err) => {
+            if (!stopped && !opts.signal?.aborted) {
+              opts.onError?.(err instanceof Error ? err : new Error(String(err)));
+            }
+          });
+        }
+      }
 
       if (isTerminalRunStatus(snapshot.run.status)) {
         stop();

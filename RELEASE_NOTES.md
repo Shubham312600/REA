@@ -1,4 +1,13 @@
-# REA v2.2.18 (`versionCode: 295`, tag `v2.2.18`)
+# REA v2.2.19 (`versionCode: 296`, tag `v2.2.19`)
+
+- **Version:** `2.2.19` (`versionCode: 296`, tag `v2.2.19`)
+- **Release `v2.2.19` — Codespace `CLIENT_TOOL_TIMEOUT` Recovery, Clock-Skew Alignment & Diagnostic Summaries:**
+  - **Session Stability & Bounded Reconnect (`src/components/ai/MultiAgentControlRoom.tsx`, `src/features/ai/multiAgent/multiAgentClient.ts`):** Reused an in-memory tab-scoped `clientSessionId` across component remounts, added a single bounded `{ reconnect: true }` recovery retry when `acknowledgeClientTool` hits `403 SESSION_MISMATCH` or `INVALID_NONCE`, stopped poisoning `handledIds` on transient 5xx/429/network ack errors, delivered `onSnapshot` immediately without stalling behind long uploads, and surfaced ack errors through `onError`.
+  - **Mobile Clock-Skew Safety & Upload Progress (`server/multiAgent/router.ts`, `src/features/ai/reaToolExecutor.ts`, `src/features/github/codespacesArtifactBridge.ts`):** Returned `serverNowMs` from `GET /runs/:runId/client-tools` so skewed phone clocks never drop valid requests, emitted progress updates for `hashing` and `init` upload phases, and avoided redundant full-APK copies during SHA-256 hashing.
+  - **Actionable Timeout Diagnostics (`server/multiAgent/toolBroker.ts`, `src/features/ai/multiAgent/completionEvidence.ts`):** Reported the exact request status (`queued`, `delivered`, `acknowledged`, `running`), progress percentage, and progress message on `CLIENT_TOOL_TIMEOUT`, and preserved that summary in completion-gate blocking errors.
+  - Release decision remains **`NO-GO`** pending external live-device/AAPT2/Codespaces acceptance gates.
+
+## Previous Release — REA v2.2.18 (`versionCode: 295`, tag `v2.2.18`)
 
 - **Version:** `2.2.18` (`versionCode: 295`, tag `v2.2.18`)
 - **Release `v2.2.18` — Upload Keepalive Heartbeat & Outdated Codespace Worker Detection:**

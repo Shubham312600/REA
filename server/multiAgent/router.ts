@@ -812,7 +812,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       caller.ownerId,
       { sessionId, reconnect },
     );
-    res.json({ ok: true, runId, requests });
+    res.json({ ok: true, runId, requests, serverNowMs: Date.now() });
   });
 
   // POST /runs/:runId/client-tools/:requestId/ack — acknowledge before execution

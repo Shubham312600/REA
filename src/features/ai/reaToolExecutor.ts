@@ -2702,7 +2702,15 @@ export async function executeReaTool(
           signal: ctx.signal,
           getAuthToken: ctx.getAuthToken,
           onProgress: (p) => {
-            if (p.phase === 'uploading' && p.totalChunks) {
+            if (p.phase === 'hashing') {
+              const msg = `Hashing ${fileName} (${Math.round(archiveBytes.byteLength / (1024 * 1024))} MiB)…`;
+              ctx.onToolProgress?.(msg);
+              ctx.onToolProgressDetail?.({ message: msg, percent: 12 });
+            } else if (p.phase === 'init') {
+              const msg = `Initializing upload for ${fileName}…`;
+              ctx.onToolProgress?.(msg);
+              ctx.onToolProgressDetail?.({ message: msg, percent: 15 });
+            } else if (p.phase === 'uploading' && p.totalChunks) {
               const msg = `Uploading chunk ${p.chunkIndex}/${p.totalChunks} (${p.percent}%)…`;
               ctx.onToolProgress?.(msg);
               ctx.onToolProgressDetail?.({ message: msg, percent: p.percent });

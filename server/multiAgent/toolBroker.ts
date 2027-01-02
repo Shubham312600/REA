@@ -888,12 +888,17 @@ export class CentralToolBroker {
         clearTimeout(activeWaiter.timer);
         const nextDelayMs = Math.max(500, Math.min(activeWaiter.idleTimeoutMs, remainingMs));
         activeWaiter.timer = setTimeout(() => {
+          const summary = this.buildClientToolTimeoutSummary(
+            input.requestId,
+            activeWaiter.idleTimeoutMs,
+            true,
+          );
           this.clientWaiters.delete(input.requestId);
           this.pendingClient.delete(input.requestId);
           void this.store.updateToolRequestStatus(input.requestId, 'expired', new Date().toISOString());
           activeWaiter.resolve({
             ok: false,
-            summary: `Timed out waiting for browser workstation tool execution (${Math.round(activeWaiter.idleTimeoutMs / 1000)}s idle).`,
+            summary,
             result: null,
             evidenceId: null,
             timedOut: true,
@@ -997,12 +1002,13 @@ export class CentralToolBroker {
     const effectiveInitialMs = Math.max(500, Math.min(clampedMs, deadlineMs - Date.now()));
     return new Promise<ClientToolWaitOutcome>((resolve) => {
       const timer = setTimeout(() => {
+        const summary = this.buildClientToolTimeoutSummary(requestId, clampedMs, false);
         this.clientWaiters.delete(requestId);
         this.pendingClient.delete(requestId);
         void this.store.updateToolRequestStatus(requestId, 'expired', new Date().toISOString());
         resolve({
           ok: false,
-          summary: `Timed out waiting for browser workstation tool execution (${Math.round(clampedMs / 1000)}s).`,
+          summary,
           result: null,
           evidenceId: null,
           timedOut: true,
@@ -1016,6 +1022,31 @@ export class CentralToolBroker {
         deadlineMs,
       });
     });
+  }
+
+  private buildClientToolTimeoutSummary(
+    requestId: string,
+    timeoutMs: number,
+    isIdle: boolean,
+  ): string {
+    const secs = Math.round(timeoutMs / 1000);
+    const rec = this.pendingClient.get(requestId);
+    const label = rec?.toolName ? `"${rec.toolName}"` : 'tool';
+    const status = rec?.status ?? 'queued';
+    const idleSuffix = isIdle ? ' idle' : '';
+    if (status === 'queued') {
+      return `Timed out waiting for browser workstation to poll ${label} (${secs}s${idleSuffix}; status: queued — keep the Team AI screen open with the APK imported).`;
+    }
+    if (status === 'delivered') {
+      return `Timed out waiting for browser workstation to acknowledge ${label} (${secs}s${idleSuffix}; status: delivered — check for a stale tab, SESSION_MISMATCH, or device clock skew).`;
+    }
+    const pct =
+      typeof rec?.progressPercent === 'number' && Number.isFinite(rec.progressPercent)
+        ? ` at ${Math.round(rec.progressPercent)}%`
+        : '';
+    const msg = rec?.progressMessage ? ` (${rec.progressMessage.slice(0, 140)})` : '';
+    const hb = rec?.lastHeartbeatAt ? `, last heartbeat ${rec.lastHeartbeatAt}` : '';
+    return `Timed out waiting for browser workstation to finish ${label} (${secs}s${idleSuffix}; status: ${status}${pct}${msg}${hb}).`;
   }
 
   /**
