@@ -23,8 +23,9 @@ Because the generated `android/` directory is not committed to git, `scripts/inj
 - `src/aapt2_jni.cpp` — Exception-contained JNI boundary with array-length caps, pending exception checks, UTF-8 sanitization, and bounded JSON response size.
 - `kotlin/ReaAapt2Bridge.kt` — Kotlin JNI bridge reporting layered readiness (`NOT_PACKAGED` .. `LOCAL_RESOURCE_TOOLCHAIN_READY`) and gating compile/link on verified self-test state.
 
-## Verification Status (`v2.1.38`, `versionCode: 265`)
-- **Source, Contracts & Injection Logic:** Verified by Node/TypeScript unit tests (`src/engines/aapt2Batch1ContractsAndSafety.test.ts`, `src/engines/batch7NativeFoundation.test.ts`, etc.).
-- **AOSP AAPT2 Native Compilation (`librea_aapt2.so`):** **NOT BUILT in this container** (requires pinned AOSP source, embedding adapter, Android NDK, CMake, and Ninja).
-- **Kotlin Compilation & APK Packaging:** Runs inside `.github/workflows/android-apk.yml` (Java 21 + Android SDK). **Not executed in this container.**
-- **Physical Device Acceptance:** **`NO-GO`** pending real Android 12–16 device/emulator and 16 KB page-size runtime verification.
+## Verification Status (`v2.2.21`, `versionCode: 298`)
+- **Source & contract status:** The AAPT2 C++/JNI and Kotlin bridge sources are present. Their presence alone does not establish a working resource compiler.
+- **AOSP AAPT2 native backend:** **NOT VERIFIED / NOT RELEASE-READY.** A functional build requires the pinned AOSP static archives and `include/aapt2_embed.h` adapter supplied through `REA_AAPT2_SOURCE_DIR`; the default manual workflow runs a stub-check unless explicitly configured for real AOSP prebuilts.
+- **JNI packaging:** The injector now stages `dist/aapt2-jniLibs` only when a provenance manifest and ABI/checksum/alignment checks pass. Without that bundle, it reports `AAPT2_NOT_PACKAGED` and continues without claiming local resource compilation is available.
+- **Kotlin compilation & APK packaging:** CI builds the Android project and verifies the APK structure/signature. That does not prove that a functional AOSP AAPT2 backend is embedded.
+- **Acceptance:** **`NO-GO`** until real AOSP compile + link self-tests pass on supported Android ABIs, the exact release APK is installed/launched, and 16 KB page-size/device checks pass.
