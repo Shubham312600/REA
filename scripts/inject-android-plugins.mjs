@@ -507,9 +507,18 @@ export function verifyAapt2Elf16KbAlignment(elfBytes, minAlignBytes = 16384) {
  */
 export function stageAapt2JniLibs(repoRoot = process.cwd(), sourceJniDir, options = {}) {
   const allowStub = Boolean(options.allowStub);
-  const abis = Array.isArray(options.abis) && options.abis.length > 0
+  const requestedAbis = Array.isArray(options.abis) && options.abis.length > 0
     ? options.abis
     : SUPPORTED_AAPT2_ABIS;
+  const invalidAbi = requestedAbis.find((abi) => !SUPPORTED_AAPT2_ABIS.includes(abi));
+  if (invalidAbi) {
+    return {
+      ok: false,
+      code: 'AAPT2_UNSUPPORTED_ABI',
+      message: `Unsupported AAPT2 ABI requested for staging: ${String(invalidAbi)}`,
+    };
+  }
+  const abis = [...new Set(requestedAbis)];
 
   // Remove only REA's generated AAPT2 library files before validating a new bundle.
   // This prevents a previous successful build from silently surviving a later
@@ -536,15 +545,32 @@ export function stageAapt2JniLibs(repoRoot = process.cwd(), sourceJniDir, option
     };
   }
 
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  if (!manifest.functionalBackendLinked && !allowStub) {
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'AAPT2_MANIFEST_INVALID',
+      message: `Could not parse build-manifest.json: ${error instanceof Error ? error.message : 'invalid JSON'}`,
+    };
+  }
+  if (!manifest || typeof manifest !== 'object' || !Array.isArray(manifest.libraries)) {
+    return {
+      ok: false,
+      code: 'AAPT2_MANIFEST_INVALID',
+      message: 'AAPT2 build manifest must be an object with a libraries array.',
+    };
+  }
+  const functionalBackendLinked = manifest.functionalBackendLinked === true && manifest.mode === 'aosp';
+  if (!functionalBackendLinked && !allowStub) {
     return {
       ok: false,
       code: 'AAPT2_BACKEND_NOT_LINKED',
-      message: `Refusing to stage non-functional AAPT2 bundle (mode=${manifest.mode || 'unknown'}). Link real AOSP prebuilts before packaging.`,
+      message: `Refusing to stage non-functional AAPT2 bundle (mode=${manifest.mode || 'unknown'}).`,
     };
   }
-  if (manifest.functionalBackendLinked && (!manifest.aapt2Revision || manifest.aapt2Revision === 'unset')) {
+  if (functionalBackendLinked && (!manifest.aapt2Revision || manifest.aapt2Revision === 'unset')) {
     return {
       ok: false,
       code: 'AAPT2_REVISION_MISMATCH',
@@ -602,7 +628,7 @@ export function stageAapt2JniLibs(repoRoot = process.cwd(), sourceJniDir, option
   return {
     ok: true,
     mode: manifest.mode,
-    functionalBackendLinked: Boolean(manifest.functionalBackendLinked),
+    functionalBackendLinked,
     aapt2Revision: manifest.aapt2Revision,
     staged,
   };
