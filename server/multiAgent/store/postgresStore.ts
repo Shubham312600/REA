@@ -6,6 +6,7 @@ import {
   desc,
   eq,
   gt,
+  gte,
   inArray,
   isNull,
   lt,
@@ -1840,12 +1841,19 @@ export class PostgresMultiAgentStore implements MultiAgentStore {
     }
   }
 
-  async countToolRequests(runId: string, taskId?: string): Promise<number> {
+  async countToolRequests(runId: string, taskId?: string, sinceIso?: string): Promise<number> {
     try {
-      const condition =
-        taskId === undefined
-          ? eq(aiToolRequests.runId, runId)
-          : and(eq(aiToolRequests.runId, runId), eq(aiToolRequests.taskId, taskId));
+      const clauses = [eq(aiToolRequests.runId, runId)];
+      if (taskId !== undefined) {
+        clauses.push(eq(aiToolRequests.taskId, taskId));
+      }
+      if (sinceIso) {
+        const sinceDate = toDate(sinceIso);
+        if (sinceDate) {
+          clauses.push(gte(aiToolRequests.createdAt, sinceDate));
+        }
+      }
+      const condition = clauses.length === 1 ? clauses[0]! : and(...clauses);
       const [row] = await this.db.select({ value: count() }).from(aiToolRequests).where(condition);
       return Number(row?.value ?? 0);
     } catch (error) {

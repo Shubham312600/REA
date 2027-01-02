@@ -1,4 +1,12 @@
-# REA v2.2.20 (`versionCode: 297`, tag `v2.2.20`)
+# REA v2.2.21 (`versionCode: 298`, tag `v2.2.21`)
+
+- **Version:** `2.2.21` (`versionCode: 298`, tag `v2.2.21`)
+- **Release `v2.2.21` — Per-Attempt Tool Budget Reset on Retry:**
+  - **Per-Attempt Task Budget (`server/multiAgent/store/types.ts`, `memoryStore.ts`, `postgresStore.ts`, `server/multiAgent/toolBroker.ts`):** Added optional `sinceIso` filtering to `countToolRequests` and scoped per-task tool-call budget checks on retried tasks (`attemptCount > 1`) to the current attempt's `queuedAt` timestamp, so prior failed attempts no longer permanently brick Retry with `Task reached max tool calls (40)`.
+  - **Expanded Default Budgets (`src/features/ai/multiAgent/agentRegistry.ts`):** Raised `DEFAULT_RUN_BUDGET.maxToolCallsPerTask` from `40` to `60` and `maxToolCallsPerRun` from `200` to `300` to cover full compile, align, sign, and verify pipelines comfortably.
+  - Release decision remains **`NO-GO`** pending external live-device/AAPT2/Codespaces acceptance gates.
+
+## Previous Release — REA v2.2.20 (`versionCode: 297`, tag `v2.2.20`)
 
 - **Version:** `2.2.20` (`versionCode: 297`, tag `v2.2.20`)
 - **Release `v2.2.20` — Outdated Codespace Worker Fail-Fast & Startup Verification:**

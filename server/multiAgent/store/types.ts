@@ -488,7 +488,7 @@ export interface MultiAgentStore {
   attachEvidenceToToolReceipt(requestId: string, evidenceId: string): Promise<void>;
   getToolReceipt(requestId: string): Promise<ToolReceiptRecord | null>;
   listToolReceipts(runId: string): Promise<ToolReceiptRecord[]>;
-  countToolRequests(runId: string, taskId?: string): Promise<number>;
+  countToolRequests(runId: string, taskId?: string, sinceIso?: string): Promise<number>;
   cancelToolRequestsForRun(runId: string, nowIso: string): Promise<number>;
   expireStaleToolRequests(nowIso: string): Promise<number>;
 

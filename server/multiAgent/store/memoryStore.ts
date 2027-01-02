@@ -879,14 +879,22 @@ export class InMemoryMultiAgentStore implements MultiAgentStore {
     return out.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   }
 
-  async countToolRequests(runId: string, taskId?: string): Promise<number> {
+  async countToolRequests(runId: string, taskId?: string, sinceIso?: string): Promise<number> {
     const ids = this.toolRequestsByRun.get(runId);
     if (!ids) return 0;
-    if (taskId === undefined) return ids.size;
+    const sinceMs = sinceIso ? Date.parse(sinceIso) : Number.NaN;
+    const filterByTime = Number.isFinite(sinceMs);
+    if (taskId === undefined && !filterByTime) return ids.size;
     let count = 0;
     for (const id of ids) {
       const rec = this.toolRequests.get(id);
-      if (rec && rec.taskId === taskId) count += 1;
+      if (!rec) continue;
+      if (taskId !== undefined && rec.taskId !== taskId) continue;
+      if (filterByTime) {
+        const createdMs = Date.parse(rec.createdAt);
+        if (Number.isFinite(createdMs) && createdMs < sinceMs) continue;
+      }
+      count += 1;
     }
     return count;
   }

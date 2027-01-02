@@ -243,16 +243,20 @@ export class CentralToolBroker {
       };
     }
 
-    // Store-derived tool-call budget guards (survive server restarts)
+    // Store-derived tool-call budget guards (survive server restarts).
+    // On retried tasks, scope the per-task budget to the current attempt's queuedAt
+    // so previous failed attempts do not permanently exhaust maxToolCallsPerTask.
+    const taskBudgetSinceIso =
+      task.attemptCount > 1 && task.timing?.queuedAt ? task.timing.queuedAt : undefined;
     const [taskCount, runCount] = await Promise.all([
-      this.store.countToolRequests(run.id, task.taskId),
+      this.store.countToolRequests(run.id, task.taskId, taskBudgetSinceIso),
       this.store.countToolRequests(run.id),
     ]);
     if (taskCount >= run.budget.maxToolCallsPerTask) {
       return {
         status: 'DENIED',
         code: 'TASK_TOOL_BUDGET_EXCEEDED',
-        reason: `Task "${task.taskId}" reached max tool calls (${run.budget.maxToolCallsPerTask}).`,
+        reason: `Task "${task.taskId}" reached max tool calls (${run.budget.maxToolCallsPerTask}) for this attempt.`,
       };
     }
     if (runCount >= run.budget.maxToolCallsPerRun) {
