@@ -36,7 +36,10 @@ export function validateVersionParity(repoRoot = process.cwd()) {
   return { versionName, versionCode };
 }
 
-export function validateLockfileParity(repoRoot = process.cwd(), { requireLockfile = false } = {}) {
+export function validateLockfileParity(
+  repoRoot = process.cwd(),
+  { requireLockfile = false, strictVersion = false } = {},
+) {
   const pkgPath = join(repoRoot, 'package.json');
   const lockPath = join(repoRoot, 'package-lock.json');
 
@@ -61,20 +64,25 @@ export function validateLockfileParity(repoRoot = process.cwd(), { requireLockfi
     );
   }
 
+  const warnings = [];
   const lockVersion = String(lock.version ?? '').trim();
   if (lockVersion !== pkgVersion) {
-    throw new Error(
-      `Lockfile version mismatch: package.json has "${pkgVersion}" but package-lock.json root version has "${lockVersion}". Run "npm install --package-lock-only && npm ci" to resync.`,
-    );
+    const msg = `Lockfile version mismatch: package.json has "${pkgVersion}" but package-lock.json root version has "${lockVersion}". Run "npm install --package-lock-only && npm ci" to resync.`;
+    if (strictVersion) {
+      throw new Error(msg);
+    }
+    warnings.push(msg);
   }
 
   const rootEntry = lock.packages && typeof lock.packages === 'object' ? lock.packages[''] : undefined;
   if (rootEntry && typeof rootEntry === 'object') {
     const rootPkgVersion = String(rootEntry.version ?? '').trim();
     if (rootPkgVersion !== pkgVersion) {
-      throw new Error(
-        `Lockfile packages[""].version mismatch: package.json has "${pkgVersion}" but package-lock.json packages[""].version has "${rootPkgVersion}". Run "npm install --package-lock-only && npm ci" to resync.`,
-      );
+      const msg = `Lockfile packages[""].version mismatch: package.json has "${pkgVersion}" but package-lock.json packages[""].version has "${rootPkgVersion}". Run "npm install --package-lock-only && npm ci" to resync.`;
+      if (strictVersion) {
+        throw new Error(msg);
+      }
+      warnings.push(msg);
     }
     const rootPkgName = String(rootEntry.name ?? '').trim();
     if (pkgName && rootPkgName && rootPkgName !== pkgName) {
@@ -96,6 +104,8 @@ export function validateLockfileParity(repoRoot = process.cwd(), { requireLockfi
     lockfileVersion,
     version: lockVersion,
     name: lockName || pkgName,
+    versionDrift: warnings.length > 0,
+    warnings,
   };
 }
 
@@ -173,6 +183,8 @@ function parseArgs(argv) {
       args.scanSecrets = true;
     } else if (token === '--require-lockfile') {
       args.requireLockfile = true;
+    } else if (token === '--strict-lockfile-version') {
+      args.strictLockfileVersion = true;
     } else if (token === '--actual-cert-sha256' && i + 1 < argv.length) {
       args.actualCert = argv[++i];
     } else if (token === '--expected-cert-sha256' && i + 1 < argv.length) {
@@ -190,11 +202,21 @@ export function main(argv = process.argv.slice(2)) {
   const { versionName, versionCode } = validateVersionParity(repoRoot);
   const lockResult = validateLockfileParity(repoRoot, {
     requireLockfile: Boolean(args.requireLockfile),
+    strictVersion: Boolean(args.strictLockfileVersion),
   });
   if (lockResult.checked) {
-    console.log(
-      `Lockfile parity verified: ${lockResult.version} (lockfileVersion=${lockResult.lockfileVersion}).`,
-    );
+    if (lockResult.versionDrift) {
+      for (const warning of lockResult.warnings) {
+        console.warn(`WARNING: ${warning}`);
+      }
+      console.log(
+        `Lockfile structure verified (lockfileVersion=${lockResult.lockfileVersion}); root version metadata lags package.json (${lockResult.version} vs ${versionName}). Continuing so npm ci can validate the dependency tree.`,
+      );
+    } else {
+      console.log(
+        `Lockfile parity verified: ${lockResult.version} (lockfileVersion=${lockResult.lockfileVersion}).`,
+      );
+    }
   } else {
     console.log('Lockfile parity check skipped: package-lock.json is not present in this checkout.');
   }

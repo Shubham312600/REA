@@ -1,4 +1,12 @@
-# REA v2.2.14 (`versionCode: 291`, tag `v2.2.14`)
+# REA v2.2.15 (`versionCode: 292`, tag `v2.2.15`)
+
+- **Version:** `2.2.15` (`versionCode: 292`, tag `v2.2.15`)
+- **Release `v2.2.15` — CI & Public Android Release Fix:**
+  - **Lockfile Root-Version Warning Mode (`scripts/verify-release-policy.mjs`):** Fixed `CI / Web Verification` (#148) and `Public Android Release` failing immediately on `Lockfile version mismatch` (`package.json` `2.2.14` vs `package-lock.json` `2.2.4`). `validateLockfileParity()` now warns on root `version` metadata lag by default (allowing `npm ci` to validate the full dependency tree), while still failing hard on missing lockfile (`--require-lockfile`), `lockfileVersion < 2`, package `name` mismatch, or `--strict-lockfile-version`.
+  - **Dynamic Version Parity in Remaining CI Tests (`src/engines/apkBuildBatch6DocsAndReleaseGate.test.ts`, `src/engines/batch10CompanionAndLab.test.ts`):** Updated the last two hardcoded `2.2.4` / `281` version assertions that would have failed `npm run test` on GitHub CI (where `package-lock.json` exists).
+  - Release decision remains **`NO-GO`** pending external live-device/AAPT2/Codespaces acceptance gates.
+
+## Previous Release — REA v2.2.14 (`versionCode: 291`, tag `v2.2.14`)
 
 - **Version:** `2.2.14` (`versionCode: 291`, tag `v2.2.14`)
 - **Release `v2.2.14` — Batch 10 (End-to-End Regression & Release Gate):**

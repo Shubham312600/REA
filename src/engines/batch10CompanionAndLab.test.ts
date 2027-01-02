@@ -8,7 +8,7 @@ import {
   verifyPairingResponse,
 } from '../features/companion/companionProtocol';
 import { runReadOnlySqliteInspectQuery } from './advancedInspectionEngine';
-import { TESTING_LAB_DISCLAIMER, runTestingLabSuite } from './testingLabEngine';
+import { TESTING_LAB_DISCLAIMER, TESTING_LAB_VERSION, runTestingLabSuite } from './testingLabEngine';
 
 function makeCompanionEvent(sessionId: string, overrides: Partial<RuntimeEvent> = {}): RuntimeEvent {
   return {
@@ -288,7 +288,7 @@ describe('Phase 9 (P0-06, P2-01, P2-02): Companion Protocol, Read-Only SQLite & 
     const report = await runTestingLabSuite();
     assert.equal(report.disclaimer, TESTING_LAB_DISCLAIMER);
     assert.equal(report.evidenceType, 'TEST_FIXTURE');
-    assert.equal(report.runnerVersion, '2.2.4');
+    assert.equal(report.runnerVersion, TESTING_LAB_VERSION);
     assert.ok(report.results.length >= 14);
     assert.equal(report.passedCount, report.results.length);
     assert.equal(report.failedCount, 0);

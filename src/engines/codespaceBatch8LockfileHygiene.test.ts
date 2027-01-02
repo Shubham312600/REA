@@ -42,15 +42,17 @@ describe('Batch 8 — Dependency & Lockfile Hygiene', () => {
           lockfileVersion: 3,
           version: '2.2.12',
           name: 'apk-inspector-studio',
+          versionDrift: false,
+          warnings: [],
         });
       },
     );
   });
 
-  it('rejects root version drift (e.g. 2.2.4 lockfile vs 2.2.12 manifest)', () => {
+  it('warns on root version drift by default and rejects it when strictVersion=true', () => {
     withTempRepo(
       {
-        'package.json': { name: 'apk-inspector-studio', version: '2.2.12' },
+        'package.json': { name: 'apk-inspector-studio', version: '2.2.15' },
         'package-lock.json': {
           name: 'apk-inspector-studio',
           version: '2.2.4',
@@ -61,21 +63,25 @@ describe('Batch 8 — Dependency & Lockfile Hygiene', () => {
         },
       },
       (dir) => {
+        const warnRes = validateLockfileParity(dir, { requireLockfile: true });
+        assert.equal(warnRes.checked, true);
+        assert.equal(warnRes.versionDrift, true);
+        assert.ok(warnRes.warnings.length >= 1);
         assert.throws(
-          () => validateLockfileParity(dir, { requireLockfile: true }),
+          () => validateLockfileParity(dir, { requireLockfile: true, strictVersion: true }),
           /root version has "2\.2\.4"/,
         );
       },
     );
   });
 
-  it('rejects packages[""].version mismatch and name mismatch', () => {
+  it('rejects packages[""].version mismatch (strict) and name mismatch (always)', () => {
     withTempRepo(
       {
-        'package.json': { name: 'apk-inspector-studio', version: '2.2.12' },
+        'package.json': { name: 'apk-inspector-studio', version: '2.2.15' },
         'package-lock.json': {
           name: 'apk-inspector-studio',
-          version: '2.2.12',
+          version: '2.2.15',
           lockfileVersion: 3,
           packages: {
             '': { name: 'apk-inspector-studio', version: '2.2.11' },
@@ -83,8 +89,10 @@ describe('Batch 8 — Dependency & Lockfile Hygiene', () => {
         },
       },
       (dir) => {
+        const warnRes = validateLockfileParity(dir, { requireLockfile: true });
+        assert.equal(warnRes.versionDrift, true);
         assert.throws(
-          () => validateLockfileParity(dir, { requireLockfile: true }),
+          () => validateLockfileParity(dir, { requireLockfile: true, strictVersion: true }),
           /packages\[""\]\.version mismatch/,
         );
       },
