@@ -403,10 +403,14 @@ export function createMultiAgentServerToolExecutor(
             };
           }
           const health = await worker.probeHealth(workerUrl);
+          const outdatedNote =
+            health.deployed && health.apktoolUsesSystemAapt === false
+              ? ' WARNING: Codespace worker container is outdated (missing --aapt fix for noexec /tmp). Run "git pull && bash scripts/start-codespace-worker.sh" inside your Codespace to rebuild it.'
+              : '';
           return {
             ok: true,
             summary: health.deployed
-              ? `Codespace rebuild worker is online with tools: ${health.tools.join(', ') || 'ready'}.`
+              ? `Codespace rebuild worker is online with tools: ${health.tools.join(', ') || 'ready'}.${outdatedNote}`
               : 'Codespace rebuild worker responded, but Android build tools are not deployed yet.',
             sourceReference: 'worker:/health',
             result: { health },

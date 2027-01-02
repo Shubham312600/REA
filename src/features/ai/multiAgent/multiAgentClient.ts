@@ -1055,9 +1055,35 @@ export async function drainPendingClientTools(params: {
         )
         .catch(() => {});
     };
+    const keepaliveIntervalMs = Math.max(10_000, 20_000);
+    const keepaliveTimer =
+      typeof client.reportClientToolProgress === 'function'
+        ? setInterval(() => {
+            if (signal?.aborted) return;
+            const now = nowMsFn();
+            if (now - lastHeartbeatSentMs < keepaliveIntervalMs - 2_000) return;
+            lastHeartbeatSentMs = now;
+            void client
+              .reportClientToolProgress(
+                runId,
+                req.requestId,
+                {
+                  nonce: req.nonce,
+                  status: 'running',
+                  ...(sessionId ? { sessionId } : {}),
+                  progressPercent: lastHeartbeatPct,
+                  message: `Still running ${req.toolName}…`,
+                },
+                signal,
+              )
+              .catch(() => {});
+          }, keepaliveIntervalMs)
+        : null;
     try {
       const outcome = await toolRunner(req.toolName, req.arguments, signal, emitProgress);
       const durationMs = Math.max(0, nowMsFn() - startedMs);
+
+      if (keepaliveTimer !== null) clearInterval(keepaliveTimer);
 
       if (typeof client.reportClientToolProgress === 'function') {
         await client
@@ -1104,6 +1130,8 @@ export async function drainPendingClientTools(params: {
         submittedAt: new Date(nowMsFn()).toISOString(),
       });
       failed += 1;
+    } finally {
+      if (keepaliveTimer !== null) clearInterval(keepaliveTimer);
     }
   };
 

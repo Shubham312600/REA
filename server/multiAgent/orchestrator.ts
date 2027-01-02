@@ -1669,9 +1669,10 @@ export class MultiAgentOrchestrator {
         } else if (brokerRes.status === 'PENDING_CLIENT_EXECUTION') {
           const isTransferTool =
             toolName === 'codespace_upload_active_apk' ||
+            toolName === 'codespace_upload_working_copy_overlay' ||
             toolName === 'codespace_download_artifact';
           const effectiveTimeoutMs = isTransferTool
-            ? Math.min(600_000, Math.max(180_000, clientToolTimeoutMs))
+            ? Math.min(600_000, Math.max(300_000, clientToolTimeoutMs))
             : clientToolTimeoutMs;
           const waited = await this.toolBroker.waitForClientToolResult(
             brokerRes.requestId,

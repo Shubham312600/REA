@@ -51,6 +51,8 @@ export interface WorkerHealthSummary {
   operations: string[];
   artifactTransferEnabled: boolean;
   signingProfilesConfigured: boolean;
+  apktoolUsesSystemAapt?: boolean;
+  workerRevision?: string | null;
 }
 
 export interface WorkerStageRequest {
@@ -226,6 +228,11 @@ export async function probeCodespaceWorkerHealth(
       : [],
     artifactTransferEnabled: Boolean(json.artifactTransferEnabled),
     signingProfilesConfigured: Boolean(json.signingProfilesConfigured),
+    apktoolUsesSystemAapt: Boolean(json.apktoolUsesSystemAapt),
+    workerRevision:
+      typeof json.workerRevision === 'string'
+        ? redactPotentialSecrets(json.workerRevision).slice(0, 64)
+        : null,
   };
 }
 
@@ -316,10 +323,18 @@ export async function runCodespaceWorkerStage(
     );
   }
   if (!res.ok || json.ok === false) {
+    const rawWorkerMsg =
+      typeof json.message === 'string' ? json.message : `Worker stage "${req.stage}" failed (HTTP ${res.status}).`;
+    const isOldNoexecFailure =
+      /brut_util_Jar_.*\.tmp|could not exec:/i.test(rawWorkerMsg) &&
+      !/--aapt|OUTDATED WORKER CONTAINER/i.test(rawWorkerMsg);
+    const enrichedMsg = isOldNoexecFailure
+      ? `${rawWorkerMsg} [OUTDATED WORKER CONTAINER: Your Codespace Docker worker is running an old image without --aapt. Run "git pull && bash scripts/start-codespace-worker.sh" inside your Codespace to rebuild and restart it.]`
+      : rawWorkerMsg;
     throw new CodespaceWorkerError(
       'WORKER_ERROR',
       res.status >= 400 && res.status < 600 ? res.status : 502,
-      typeof json.message === 'string' ? json.message : `Worker stage "${req.stage}" failed (HTTP ${res.status}).`,
+      enrichedMsg,
     );
   }
 

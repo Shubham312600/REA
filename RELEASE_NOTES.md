@@ -1,4 +1,12 @@
-# REA v2.2.17 (`versionCode: 294`, tag `v2.2.17`)
+# REA v2.2.18 (`versionCode: 295`, tag `v2.2.18`)
+
+- **Version:** `2.2.18` (`versionCode: 295`, tag `v2.2.18`)
+- **Release `v2.2.18` — Upload Keepalive Heartbeat & Outdated Codespace Worker Detection:**
+  - **Upload Idle-Timeout Fix (`src/features/ai/multiAgent/multiAgentClient.ts`, `server/multiAgent/orchestrator.ts`):** Added a 20-second keepalive heartbeat timer (always cleared in `finally`) while `drainPendingClientTools` executes long-running tools so hashing and slow mobile chunk uploads never hit idle `CLIENT_TOOL_TIMEOUT`, included `codespace_upload_working_copy_overlay` in transfer tools, and raised the transfer timeout floor from 3 to 5 minutes (capped at 10 minutes).
+  - **Outdated Codespace Worker Detection (`server/rebuild/hostServer.ts`, `server/codespaceWorkerClient.ts`, `src/features/github/codespacesClient.ts`, `server/multiAgent/serverToolExecutor.ts`, `src/features/ai/reaToolExecutor.ts`):** Exposed `apktoolUsesSystemAapt: true` and `workerRevision: '2.2.18'` on `/health`, surfaced an immediate warning on `codespace_worker_health` when an older Codespace container is still running without `--aapt`, and appended an unmistakable `[OUTDATED WORKER CONTAINER: ...]` hint inside `runCodespaceWorkerStage()` whenever an older container fails with `brut_util_Jar_*.tmp` / `could not exec:`.
+  - Release decision remains **`NO-GO`** pending external live-device/AAPT2/Codespaces acceptance gates.
+
+## Previous Release — REA v2.2.17 (`versionCode: 294`, tag `v2.2.17`)
 
 - **Version:** `2.2.17` (`versionCode: 294`, tag `v2.2.17`)
 - **Release `v2.2.17` — Team AI Instant Retry Activation Fix:**

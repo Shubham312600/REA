@@ -319,6 +319,8 @@ export interface CodespaceWorkerHealthSummary {
   operations: string[];
   artifactTransferEnabled: boolean;
   signingProfilesConfigured: boolean;
+  apktoolUsesSystemAapt?: boolean;
+  workerRevision?: string | null;
 }
 
 export interface CodespaceWorkerStageResult {

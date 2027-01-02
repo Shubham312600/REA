@@ -404,6 +404,8 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
           operations: [...REBUILD_OPERATIONS],
           artifactTransferEnabled: Boolean(artifactStore),
           chunkedOverlayTransferEnabled: Boolean(artifactStore),
+          apktoolUsesSystemAapt: true,
+          workerRevision: '2.2.18',
           durableQueueEnabled: queue.isDurable(),
           jobRunnerEnabled: Boolean(runner),
           workerId: runner?.workerId ?? null,
