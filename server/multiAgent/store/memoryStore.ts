@@ -285,6 +285,9 @@ export class InMemoryMultiAgentStore implements MultiAgentStore {
       taskId: existing.taskId,
       updatedAt: cleanPatch.updatedAt ?? new Date().toISOString(),
     };
+    if ('lastError' in patch && patch.lastError === undefined) {
+      delete updated.lastError;
+    }
     runTasks.set(taskId, updated);
     return redactForPersistence(updated);
   }

@@ -731,7 +731,7 @@ export class MultiAgentOrchestrator {
     const updated = await this.store.updateRun(run.id, {
       status: tx.status,
       updatedAt: nowIso,
-      completedAt: isTerminalRunStatus(tx.status) ? nowIso : run.completedAt,
+      completedAt: isTerminalRunStatus(tx.status) ? nowIso : null,
     });
     await this.store.appendEvent({
       id: this.nextId('evt'),
@@ -2394,13 +2394,39 @@ export class MultiAgentOrchestrator {
     if (task.status !== 'FAILED') {
       return { ok: false as const, reason: `Only FAILED tasks can be retried (current: ${task.status}).` };
     }
-    const nextMaxAttempts = Math.min(5, Math.max(task.maxAttempts, task.attemptCount + 1));
+    if (run.status === 'CANCELLED' || run.status === 'COMPLETED') {
+      return { ok: false as const, reason: `Cannot retry task on a ${run.status} run.` };
+    }
+    const nextMaxAttempts = Math.min(20, Math.max(task.maxAttempts, task.attemptCount + 1));
     const updated = await this.store.updateTask(run.id, task.taskId, {
       status: 'READY',
       maxAttempts: nextMaxAttempts,
+      timeoutAt: null,
       lastError: undefined,
       updatedAt: nowIso,
+      timing: {
+        ...task.timing,
+        queuedAt: nowIso,
+        completedAt: null,
+      },
     });
+    if (this.getWorkforceFlags().effective.workforce_v2_enabled) {
+      this.allocator.transitionTaskStatus({
+        ownerId: run.ownerId,
+        taskId: this.workforceTaskId(run.id, task.taskId),
+        nextStatus: 'READY',
+        nowIso,
+      });
+    }
+    let refreshedRun: RunRecord = run;
+    if (
+      run.status === 'PARTIAL' ||
+      run.status === 'FAILED' ||
+      run.status === 'PAUSED' ||
+      run.status === 'WAITING_FOR_APPROVAL'
+    ) {
+      refreshedRun = await this.setRunStatus(run, 'EXECUTING', nowIso);
+    }
     await this.recordAudit({
       ownerId: run.ownerId,
       projectId: run.projectId,
@@ -2412,10 +2438,10 @@ export class MultiAgentOrchestrator {
       action: 'task_retried',
       target: task.taskId,
       outcome: 'ok',
-      summary: `Retried failed task "${task.title}" (${task.assignedAgent}).`,
+      summary: `Retried failed task "${task.title}" (${task.assignedAgent}) and activated run (${refreshedRun.status}).`,
       nowIso,
     });
-    return { ok: true as const, task: updated! };
+    return { ok: true as const, task: updated!, run: refreshedRun };
   }
 
   async resumeAndExecute(input: { ownerId: string; runId: string; nowIso?: string }) {

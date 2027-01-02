@@ -246,6 +246,17 @@ jobs:
           # Verify runtime dependencies (fflate) resolve inside the image and overlayMaterializer works on a real ZIP fixture + rejects invalid input cleanly
           docker exec rea-worker-ci tsx server/rebuild/smokeOverlayFixture.ts
 
+          # Verify apktool wrapper injects --aapt and system aapt2 resides outside noexec /tmp and /home/rea/workspace
+          docker exec rea-worker-ci sh -eu -c '
+            AAPT2_PATH="$(command -v aapt2)"
+            case "$AAPT2_PATH" in
+              /tmp/*|/home/rea/workspace/*) echo "ERROR: aapt2 resides on noexec mount: $AAPT2_PATH" >&2; exit 1 ;;
+            esac
+            test -x "$AAPT2_PATH"
+            grep -q -- "--aapt" /usr/local/bin/apktool
+            sh -n /usr/local/bin/apktool
+          '
+
           STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:4100/v1/rebuild/stage -H 'Content-Type: application/json' -d '{}')"
           test "$STATUS" = "401"
 

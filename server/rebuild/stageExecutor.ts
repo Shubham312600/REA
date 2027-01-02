@@ -13,7 +13,9 @@
 
 import { execFile } from 'node:child_process';
 import {
+  accessSync,
   closeSync,
+  constants,
   copyFileSync,
   existsSync,
   fsyncSync,
@@ -116,7 +118,61 @@ export interface ParsedApksignerVerify {
 }
 
 function redactOutput(text: string): string {
-  return text.replace(SECRET_REDACT_RE, '$1=[REDACTED]').trim().slice(0, 600);
+  return text.replace(SECRET_REDACT_RE, '$1=[REDACTED]').trim().slice(0, 1200);
+}
+
+/**
+ * Resolves a tool binary (e.g. bare `aapt2`) to its absolute executable path on disk.
+ * Apktool 2.10.0 checks `new File(aaptPath)` relative to cwd, so passing an absolute
+ * path avoids silently falling back to extracting `/tmp/brut_util_Jar_*.tmp` on `noexec` `/tmp`.
+ */
+export function resolveAbsoluteExecutablePath(
+  binary: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const trimmed = binary.trim();
+  if (!trimmed) return binary;
+  if (path.isAbsolute(trimmed)) return trimmed;
+
+  const isExecFile = (candidate: string): boolean => {
+    try {
+      if (!existsSync(candidate) || !statSync(candidate).isFile()) return false;
+      accessSync(candidate, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const pathEnv = env.PATH ?? '';
+  for (const dir of pathEnv.split(path.delimiter)) {
+    const cleanDir = dir.trim();
+    if (!cleanDir) continue;
+    const candidate = path.join(cleanDir, trimmed);
+    if (isExecFile(candidate)) return path.resolve(candidate);
+  }
+
+  if (trimmed === 'aapt2') {
+    const sdkRoot = (env.ANDROID_HOME ?? env.ANDROID_SDK_ROOT ?? '').trim();
+    if (sdkRoot) {
+      const buildToolsDir = path.join(sdkRoot, 'build-tools');
+      if (existsSync(buildToolsDir)) {
+        try {
+          const versions = readdirSync(buildToolsDir).sort((a, b) =>
+            b.localeCompare(a, undefined, { numeric: true }),
+          );
+          for (const ver of versions) {
+            const candidate = path.join(buildToolsDir, ver, 'aapt2');
+            if (isExecFile(candidate)) return path.resolve(candidate);
+          }
+        } catch {
+          // Ignore unreadable build-tools directory and fall through.
+        }
+      }
+    }
+  }
+
+  return trimmed;
 }
 
 /**
@@ -787,7 +843,8 @@ export function createHostStageExecutor(
           const aapt2 = toolByName.get('aapt2');
           const apktoolBuildArgs = ['b', '-q', '--frame-path', frameDir];
           if (aapt2?.available) {
-            apktoolBuildArgs.push('--aapt', aapt2.binary);
+            const resolvedAapt2 = resolveAbsoluteExecutablePath(aapt2.binary, envSource);
+            apktoolBuildArgs.push('--aapt', resolvedAapt2);
           }
           apktoolBuildArgs.push(stagingDir, '-o', outApk);
           const res = await runExec(
@@ -1472,13 +1529,17 @@ export function createHostStageExecutor(
       const rawStderr = typeof e?.stderr === 'string' ? e.stderr.trim() : '';
       const rawStdout = typeof e?.stdout === 'string' ? e.stdout.trim() : '';
       const tailSource = rawStderr || rawStdout;
-      const tail = tailSource ? tailSource.slice(-450) : '';
-      const combined = tail ? `${rawMsg.slice(0, 140)} | ${tail}` : rawMsg;
+      const tail = tailSource ? tailSource.slice(-820) : '';
+      const baseCombined = tail ? `${rawMsg.slice(0, 220)} | ${tail}` : rawMsg;
+      const noexecHint =
+        /brut_util_Jar_.*\.tmp|could not exec:/i.test(baseCombined)
+          ? ' [Hint: Rebuild/restart the Codespace rebuild worker (docker compose up -d --build) so apktool uses system aapt2 via --aapt instead of /tmp under noexec.]'
+          : '';
       return {
         ok: false,
         code: 'STAGE_EXECUTION_FAILED',
         status: 500,
-        message: redactOutput(combined || `Host stage ${params.stage} failed.`),
+        message: redactOutput(`${baseCombined}${noexecHint}` || `Host stage ${params.stage} failed.`),
       };
     }
   };

@@ -1,4 +1,21 @@
-# REA v2.2.15 (`versionCode: 292`, tag `v2.2.15`)
+# REA v2.2.17 (`versionCode: 294`, tag `v2.2.17`)
+
+- **Version:** `2.2.17` (`versionCode: 294`, tag `v2.2.17`)
+- **Release `v2.2.17` — Team AI Instant Retry Activation Fix:**
+  - **Run Reopening & Immediate Execution (`src/features/ai/multiAgent/stateMachine.ts`, `server/multiAgent/orchestrator.ts`, `server/multiAgent/router.ts`):** Allowed `PARTIAL` and `FAILED` runs (keeping `COMPLETED` and `CANCELLED` immutable) to transition back to `EXECUTING` inside `retryTask()`, cleared stale `completedAt`/`lastError`/`timeoutAt`/`timing.completedAt`, raised the manual retry ceiling from `5` to `20`, synced workforce task state to `READY`, woke durable workers immediately (`wakeNow: true`), and queued an immediate follow-up run (`pendingReruns`) when an in-process execution was still finishing.
+  - **Live Poller Restart & Instant UI Feedback (`src/components/ai/MultiAgentControlRoom.tsx`, `src/features/ai/multiAgent/multiAgentClient.ts`):** Restarted `startMultiAgentPoller` via `pollRestartNonce` on Retry click (fixing the silent no-op `pollOnce()` on stopped terminal pollers), optimistically flipped the run to `EXECUTING` and task to `READY`, returned from `summary` to `tasks`, and updated the notification to `Retrying task now…`.
+  - Release decision remains **`NO-GO`** pending external live-device/AAPT2/Codespaces acceptance gates.
+
+## Previous Release — REA v2.2.16 (`versionCode: 293`, tag `v2.2.16`)
+
+- **Version:** `2.2.16` (`versionCode: 293`, tag `v2.2.16`)
+- **Release `v2.2.16` — Codespace `PACKAGE_APK` (`apktool` `noexec` `/tmp` & Error Truncation Fix):**
+  - **Absolute `aapt2` Resolution (`server/rebuild/stageExecutor.ts`):** Added `resolveAbsoluteExecutablePath()` so bare `aapt2` resolves to its absolute executable path (via `PATH` or `ANDROID_HOME/build-tools/*/aapt2`) before passing `--aapt` to `apktool b`, preventing Apktool 2.10.0 from falling back to extracting `/tmp/brut_util_Jar_*.tmp` under hardened `noexec` `/tmp` mounts.
+  - **Hardened Docker Wrapper & CI Smoke Check (`server/rebuild/Dockerfile`, `.github/workflows/ci.yml`):** Updated `/usr/local/bin/apktool` to auto-inject `--aapt "$(command -v aapt2)"` on `b`/`build` invocations when `-a`/`--aapt` is absent, keeping `/tmp` hardened with `noexec,nosuid,nodev`, and added a CI check confirming `aapt2` resides outside `/tmp` and `/home/rea/workspace`.
+  - **Error Tail Preservation (`server/rebuild/stageExecutor.ts`, `server/codespaceWorkerClient.ts`):** Raised error caps from `320`/`600` to `1200` chars (with secret redaction intact) so `apktool` stderr root causes are no longer chopped off mid-command, and added an actionable container rebuild hint when `brut_util_Jar_*.tmp` / `could not exec:` appears.
+  - Release decision remains **`NO-GO`** pending external live-device/AAPT2/Codespaces acceptance gates.
+
+## Previous Release — REA v2.2.15 (`versionCode: 292`, tag `v2.2.15`)
 
 - **Version:** `2.2.15` (`versionCode: 292`, tag `v2.2.15`)
 - **Release `v2.2.15` — CI & Public Android Release Fix:**

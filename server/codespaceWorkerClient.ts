@@ -95,7 +95,7 @@ export class CodespaceWorkerError extends Error {
   readonly status: number;
 
   constructor(code: WorkerClientErrorCode, status: number, message: string) {
-    super(redactPotentialSecrets(message).slice(0, 320));
+    super(redactPotentialSecrets(message).slice(0, 1200));
     this.name = 'CodespaceWorkerError';
     this.code = code;
     this.status = status;

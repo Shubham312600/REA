@@ -76,8 +76,8 @@ export const RUN_TRANSITIONS: Record<RunStatus, readonly RunStatus[]> = {
   ],
   FINALIZING: ['COMPLETED', 'PARTIAL', 'PAUSED', 'CANCELLED', 'FAILED'],
   COMPLETED: [],
-  PARTIAL: [],
-  FAILED: [],
+  PARTIAL: ['EXECUTING'],
+  FAILED: ['EXECUTING'],
   CANCELLED: [],
 };
 

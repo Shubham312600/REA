@@ -171,6 +171,7 @@ export function MultiAgentControlRoom({
   const [healthRetryNonce, setHealthRetryNonce] = useState(0);
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [pollRestartNonce, setPollRestartNonce] = useState(0);
   const [snapshot, setSnapshot] = useState<MultiAgentRunSnapshot | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [launching, setLaunching] = useState(false);
@@ -447,7 +448,7 @@ export function MultiAgentControlRoom({
     return () => {
       handle.stop();
     };
-  }, [activeRunId]);
+  }, [activeRunId, pollRestartNonce]);
 
   const agentCards = useMemo(
     () => computeLiveAgentCards(snapshot?.tasks ?? [], nowMs),
@@ -572,9 +573,38 @@ export function MultiAgentControlRoom({
     setBusyAction(`retry:${taskId}`);
     setErrorBanner(null);
     try {
-      await clientRef.current!.retryTask(activeRunId, taskId, true);
-      await pollerRef.current?.pollOnce();
-      onShowSnackbar('Task queued for retry.');
+      const resp = await clientRef.current!.retryTask(activeRunId, taskId, true);
+      const nextRunStatus = resp.run?.status ?? 'EXECUTING';
+      setSnapshot((prev) => {
+        if (!prev || prev.run.id !== activeRunId) return prev;
+        return {
+          ...prev,
+          run: resp.run
+            ? { ...prev.run, ...resp.run, status: nextRunStatus, completedAt: null }
+            : { ...prev.run, status: nextRunStatus, completedAt: null },
+          tasks: prev.tasks.map((t) =>
+            t.taskId === taskId
+              ? { ...t, ...resp.task, status: resp.task.status, lastError: undefined }
+              : t,
+          ),
+        };
+      });
+      setRuns((prev) =>
+        prev.map((r) =>
+          r.id === activeRunId
+            ? resp.run
+              ? { ...r, ...resp.run, status: nextRunStatus, completedAt: null }
+              : { ...r, status: nextRunStatus, completedAt: null }
+            : r,
+        ),
+      );
+      if (activeTab === 'summary') {
+        setActiveTab('tasks');
+      }
+      // Terminal runs call poller.stop(); bump nonce so a fresh poller starts immediately
+      // and drains any client-side/Codespace tool calls requested during the retry.
+      setPollRestartNonce((n) => n + 1);
+      onShowSnackbar('Retrying task now…');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Task retry failed.');
     } finally {

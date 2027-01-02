@@ -316,6 +316,8 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     return caller;
   }
 
+  const pendingReruns = new Set<string>();
+
   function kickBackgroundExecution(
     ownerId: string,
     runId: string,
@@ -329,6 +331,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
           ownerId,
           workspaceId,
           jobType: mode === 'resume' ? 'resume_run' : 'execute_run',
+          wakeNow: true,
         })
         .catch((err) => {
           console.error(
@@ -338,7 +341,10 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
         });
       return;
     }
-    if (activeExecutions.has(runId)) return;
+    if (activeExecutions.has(runId)) {
+      pendingReruns.add(runId);
+      return;
+    }
     activeExecutions.add(runId);
     const job =
       mode === 'resume'
@@ -350,6 +356,9 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
       })
       .finally(() => {
         activeExecutions.delete(runId);
+        if (pendingReruns.delete(runId)) {
+          kickBackgroundExecution(ownerId, runId, 'execute', workspaceId);
+        }
       });
   }
 
@@ -777,7 +786,7 @@ export function createMultiAgentRouter(options: MultiAgentRouterOptions): expres
     if (body.autoExecute !== false) {
       kickBackgroundExecution(caller.ownerId, runId, 'execute');
     }
-    res.json({ ok: true, task: result.task });
+    res.json({ ok: true, task: result.task, run: result.run });
   });
 
   // GET /runs/:runId/client-tools — durable pending IndexedDB/Android tool calls

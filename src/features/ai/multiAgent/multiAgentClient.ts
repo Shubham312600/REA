@@ -551,7 +551,7 @@ export class MultiAgentApiClient {
     taskId: string,
     autoExecute = true,
     signal?: AbortSignal,
-  ): Promise<{ ok: true; task: TaskRecord }> {
+  ): Promise<{ ok: true; task: TaskRecord; run?: RunRecord }> {
     return this.requestJson(`/api/ai/runs/${encodeURIComponent(runId)}/retry-task`, {
       method: 'POST',
       body: { taskId, autoExecute },

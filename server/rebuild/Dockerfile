@@ -69,7 +69,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && curl -fsSL "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar" -o /opt/apktool.jar \
     && echo "${APKTOOL_SHA256}  /opt/apktool.jar" | sha256sum -c - \
     && APKTOOL_DIGEST="$(sha256sum /opt/apktool.jar | awk '{print $1}')" \
-    && printf '#!/bin/sh\nexec java -jar /opt/apktool.jar "$@"\n' > /usr/local/bin/apktool \
+    && printf '%s\n' \
+         '#!/bin/sh' \
+         'if [ "${1:-}" = "b" ] || [ "${1:-}" = "build" ]; then' \
+         '  has_aapt=0' \
+         '  for arg in "$@"; do' \
+         '    case "$arg" in' \
+         '      -a|--aapt|--aapt=*) has_aapt=1; break ;;' \
+         '    esac' \
+         '  done' \
+         '  if [ "$has_aapt" -eq 0 ] && command -v aapt2 >/dev/null 2>&1; then' \
+         '    cmd="$1"' \
+         '    shift' \
+         '    exec java -jar /opt/apktool.jar "$cmd" --aapt "$(command -v aapt2)" "$@"' \
+         '  fi' \
+         'fi' \
+         'exec java -jar /opt/apktool.jar "$@"' \
+       > /usr/local/bin/apktool \
     && if [ "${REQUIRE_SMALI_CHECKSUMS}" = "true" ] && { [ -z "${BAKSMALI_SHA256}" ] || [ -z "${SMALI_SHA256}" ] || [ -z "${SMALI_DEXLIB2_SHA256}" ] || [ -z "${SMALI_UTIL_SHA256}" ]; }; then \
          echo "ERROR: REQUIRE_SMALI_CHECKSUMS=true requires non-empty SHA-256 digests for all smali ${SMALI_VERSION} JARs." >&2; exit 1; \
        fi \
