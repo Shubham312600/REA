@@ -38,7 +38,7 @@ services:
       - key: SQL_SSL
         value: "true"
       - key: SQL_SSL_REJECT_UNAUTHORIZED
-        value: "false"
+        value: "true"
       - key: GEMINI_API_KEY
         sync: false
       # Optional dedicated per-agent Gemini API keys (fall back to GEMINI_API_KEY)
