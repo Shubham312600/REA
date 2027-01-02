@@ -2595,14 +2595,23 @@ export async function executeReaTool(
             data: { code: res.code, error: safeError, status: res.status },
           };
         }
-        const outdatedNote =
-          res.data.deployed && res.data.apktoolUsesSystemAapt === false
-            ? ' WARNING: Codespace worker container is outdated (missing --aapt fix for noexec /tmp). Run "git pull && bash scripts/start-codespace-worker.sh" inside your Codespace to rebuild it.'
-            : '';
+        if (res.data.deployed && res.data.apktoolUsesSystemAapt === false) {
+          return {
+            ok: false,
+            summary:
+              'Codespace rebuild worker container is outdated (missing --aapt fix for noexec /tmp). Run "git pull && bash scripts/start-codespace-worker.sh" inside your Codespace to rebuild and restart it before compiling.',
+            data: {
+              code: 'OUTDATED_WORKER_CONTAINER',
+              health: res.data,
+              error:
+                'Run "git pull && bash scripts/start-codespace-worker.sh" inside your Codespace to rebuild the Docker worker image with --aapt support.',
+            },
+          };
+        }
         return {
           ok: true,
           summary: res.data.deployed
-            ? `Codespace rebuild worker is online with tools: ${res.data.tools.join(', ') || 'ready'}.${outdatedNote}`
+            ? `Codespace rebuild worker is online with tools: ${res.data.tools.join(', ') || 'ready'}.`
             : 'Codespace rebuild worker responded, but Android build tools are not deployed yet.',
           data: { health: res.data },
         };

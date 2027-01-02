@@ -1,4 +1,12 @@
-# REA v2.2.19 (`versionCode: 296`, tag `v2.2.19`)
+# REA v2.2.20 (`versionCode: 297`, tag `v2.2.20`)
+
+- **Version:** `2.2.20` (`versionCode: 297`, tag `v2.2.20`)
+- **Release `v2.2.20` — Outdated Codespace Worker Fail-Fast & Startup Verification:**
+  - **Fail-Fast Health Gate (`server/multiAgent/serverToolExecutor.ts`, `src/features/ai/reaToolExecutor.ts`):** Returned `ok: false` with `OUTDATED_WORKER_CONTAINER` from `codespace_worker_health` whenever a deployed Codespace worker reports `apktoolUsesSystemAapt: false`, preventing wasted APK upload and `DECODE_AND_STAGE` steps before `PACKAGE_APK` fails on `noexec` `/tmp`.
+  - **Forced Container Recreate & Health Assertion (`scripts/start-codespace-worker.sh`):** Added `--force-recreate` to `docker compose up -d --build`, verified `"apktoolUsesSystemAapt":true` on `http://127.0.0.1:4100/health` after startup (failing loudly if an old container still answers), and printed a reminder when a new ephemeral session token is generated.
+  - Release decision remains **`NO-GO`** pending external live-device/AAPT2/Codespaces acceptance gates.
+
+## Previous Release — REA v2.2.19 (`versionCode: 296`, tag `v2.2.19`)
 
 - **Version:** `2.2.19` (`versionCode: 296`, tag `v2.2.19`)
 - **Release `v2.2.19` — Codespace `CLIENT_TOOL_TIMEOUT` Recovery, Clock-Skew Alignment & Diagnostic Summaries:**

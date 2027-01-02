@@ -91,4 +91,16 @@ describe('Codespace upload keepalive timeout & outdated worker container detecti
     assert.match(orchCode, /codespace_upload_working_copy_overlay/);
     assert.match(orchCode, /Math\.max\(300_000, clientToolTimeoutMs\)/);
   });
+
+  it('fails fast on outdated worker containers in health probes and verifies startup script recreates cleanly', () => {
+    const startScript = fs.readFileSync('scripts/start-codespace-worker.sh', 'utf8');
+    assert.match(startScript, /up -d --build --force-recreate/);
+    assert.match(startScript, /"apktoolUsesSystemAapt":true/);
+
+    const serverToolExec = fs.readFileSync('server/multiAgent/serverToolExecutor.ts', 'utf8');
+    assert.match(serverToolExec, /error:\s*'OUTDATED_WORKER_CONTAINER'/);
+
+    const clientToolExec = fs.readFileSync('src/features/ai/reaToolExecutor.ts', 'utf8');
+    assert.match(clientToolExec, /code:\s*'OUTDATED_WORKER_CONTAINER'/);
+  });
 });

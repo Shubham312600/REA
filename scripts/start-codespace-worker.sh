@@ -32,7 +32,12 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
-export REA_REBUILD_BEARER_TOKEN="${REA_REBUILD_BEARER_TOKEN:-$(openssl rand -hex 32)}"
+GENERATED_EPHEMERAL_TOKEN=0
+if [[ -z "${REA_REBUILD_BEARER_TOKEN:-}" ]]; then
+  REA_REBUILD_BEARER_TOKEN="$(openssl rand -hex 32)"
+  GENERATED_EPHEMERAL_TOKEN=1
+fi
+export REA_REBUILD_BEARER_TOKEN
 
 SIGNING_ENABLED=0
 if [[ -n "${REA_SIGNING_KEYSTORE_HOST_PATH:-}" ]]; then
@@ -67,9 +72,9 @@ fi
 
 echo "Starting REA Batch 8 Host Rebuild Worker (3072m container RAM limit)..."
 if [[ "$SIGNING_ENABLED" -eq 1 ]]; then
-  docker compose -f server/rebuild/docker-compose.yml -f server/rebuild/docker-compose.signing.yml up -d --build
+  docker compose -f server/rebuild/docker-compose.yml -f server/rebuild/docker-compose.signing.yml up -d --build --force-recreate
 else
-  docker compose -f server/rebuild/docker-compose.yml up -d --build
+  docker compose -f server/rebuild/docker-compose.yml up -d --build --force-recreate
 fi
 
 echo "Waiting for /health ..."
@@ -86,9 +91,15 @@ if [[ ! -s /tmp/rea-health.json ]]; then
   exit 1
 fi
 
-cat /tmp/rea-health.json
+HEALTH_BODY="$(cat /tmp/rea-health.json)"
 rm -f /tmp/rea-health.json
+echo "$HEALTH_BODY"
 echo ""
+if [[ "$HEALTH_BODY" != *'"apktoolUsesSystemAapt":true'* ]]; then
+  echo "ERROR: Worker on port 4100 is still missing apktoolUsesSystemAapt:true (--aapt fix for noexec /tmp)." >&2
+  echo "       Run 'git pull', then 'docker compose -f server/rebuild/docker-compose.yml down && bash scripts/start-codespace-worker.sh'." >&2
+  exit 1
+fi
 if [[ -n "${REA_REBUILD_ALLOWED_ORIGIN}" ]]; then
   echo "Allowed Origin : ${REA_REBUILD_ALLOWED_ORIGIN}"
 else
@@ -104,6 +115,9 @@ if [[ "$AUTO_MODE" -eq 1 ]]; then
   echo "Worker started automatically in --auto mode with allowlisted stages only."
 else
   echo "Session Token  : ${REA_REBUILD_BEARER_TOKEN}"
+  if [[ "$GENERATED_EPHEMERAL_TOKEN" -eq 1 ]]; then
+    echo "NOTE: A new ephemeral Session Token was generated — update REA_REBUILD_BEARER_TOKEN in your backend/Build Studio if it changed."
+  fi
   echo ""
   echo "Next steps in GitHub Codespaces:"
   echo "1. Open the Ports panel, verify port 4100 is forwarded, and copy its HTTPS URL."
