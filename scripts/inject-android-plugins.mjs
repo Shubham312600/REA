@@ -1,6 +1,7 @@
 import {
   copyFileSync,
   existsSync,
+  rmSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -510,6 +511,14 @@ export function stageAapt2JniLibs(repoRoot = process.cwd(), sourceJniDir, option
     ? options.abis
     : SUPPORTED_AAPT2_ABIS;
 
+  // Remove only REA's generated AAPT2 library files before validating a new bundle.
+  // This prevents a previous successful build from silently surviving a later
+  // missing/corrupt bundle and being packaged as if it matched the current source.
+  const destBase = join(repoRoot, 'android', 'app', 'src', 'main', 'jniLibs');
+  for (const abi of abis) {
+    rmSync(join(destBase, abi, 'librea_aapt2.so'), { force: true });
+  }
+
   if (!sourceJniDir || !existsSync(sourceJniDir)) {
     return {
       ok: false,
@@ -576,7 +585,6 @@ export function stageAapt2JniLibs(repoRoot = process.cwd(), sourceJniDir, option
     verified.push({ abi, soPath, bytes, sha256, minAlignmentBytes: alignRes.minAlignmentBytes });
   }
 
-  const destBase = join(repoRoot, 'android', 'app', 'src', 'main', 'jniLibs');
   const staged = [];
   for (const item of verified) {
     const destDir = join(destBase, item.abi);
@@ -1257,13 +1265,7 @@ export function injectAndroidPlugins(repoRoot = process.cwd(), options = {}) {
   // Stage a previously built, provenance-verified on-device AAPT2 bundle when present.
   // A missing bundle is reported as unavailable; the injector must never label a JNI shell as functional.
   const aapt2SourceDir = join(repoRoot, 'dist', 'aapt2-jniLibs');
-  const aapt2Stage = existsSync(aapt2SourceDir)
-    ? stageAapt2JniLibs(repoRoot, aapt2SourceDir)
-    : {
-        ok: false,
-        code: 'AAPT2_NOT_PACKAGED',
-        message: 'No verified dist/aapt2-jniLibs bundle was supplied; on-device AAPT2 remains unavailable.',
-      };
+  const aapt2Stage = stageAapt2JniLibs(repoRoot, aapt2SourceDir);
 
   return {
     copiedFiles: pluginFiles.sort(),
