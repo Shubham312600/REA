@@ -27,13 +27,16 @@ jobs:
           node-version: '24'
 
       - name: Verify release policy & no committed signing files
-        run: node scripts/verify-release-policy.mjs --scan-secrets
+        run: node scripts/verify-release-policy.mjs --scan-secrets --require-lockfile
 
       - name: Install dependencies (frozen lockfile)
         run: npm ci
 
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Server typecheck
+        run: npm run typecheck:server
 
       - name: Lint
         run: npm run lint

@@ -39,15 +39,24 @@ jobs:
         shell: bash
         env:
           AOSP_DIR: ${{ vars.REA_AAPT2_SOURCE_DIR || '' }}
+          AOSP_REV: ${{ inputs.aapt2_revision || vars.REA_AAPT2_REVISION || '' }}
           STUB_CHECK: ${{ inputs.stub_check_only }}
         run: |
           if [[ -z "$AOSP_DIR" && "$STUB_CHECK" != "true" ]]; then
             echo "ERROR: External AOSP gate blocked — REA_AAPT2_SOURCE_DIR is not configured and stub_check_only is false." >&2
             exit 1
           fi
+          if [[ -n "$AOSP_DIR" && ! -d "$AOSP_DIR" ]]; then
+            echo "ERROR: External AOSP gate blocked — REA_AAPT2_SOURCE_DIR='$AOSP_DIR' does not exist or is not a directory." >&2
+            exit 1
+          fi
           if [[ -n "$AOSP_DIR" && -d "$AOSP_DIR" ]]; then
+            if [[ -z "$AOSP_REV" || "$AOSP_REV" == "unset" ]]; then
+              echo "ERROR: External AOSP gate blocked — pinned aapt2_revision / REA_AAPT2_REVISION is required for real AOSP builds." >&2
+              exit 1
+            fi
             echo "mode=aosp" >> "$GITHUB_OUTPUT"
-            echo "AOSP prebuilts found at $AOSP_DIR."
+            echo "AOSP prebuilts found at $AOSP_DIR (revision=$AOSP_REV)."
           else
             echo "mode=stub-check" >> "$GITHUB_OUTPUT"
             echo "AOSP prebuilts not supplied; running JNI boundary compile check only (external gate remains open)."
@@ -109,6 +118,30 @@ jobs:
             fi
           fi
           ./scripts/build-aapt2-ndk.sh --out-dir dist/aapt2-jniLibs "${EXTRA_ARGS[@]}"
+
+      - name: Verify built AAPT2 artifacts, checksums & provenance manifest
+        shell: bash
+        env:
+          MODE: ${{ steps.gate.outputs.mode }}
+        run: |
+          set -euo pipefail
+          test -s dist/aapt2-jniLibs/librea_aapt2.sha256
+          test -s dist/aapt2-jniLibs/build-manifest.json
+          (cd dist/aapt2-jniLibs && sha256sum -c librea_aapt2.sha256)
+          node -e "
+            const fs = require('node:fs');
+            const assert = require('node:assert/strict');
+            const m = JSON.parse(fs.readFileSync('dist/aapt2-jniLibs/build-manifest.json', 'utf8'));
+            const mode = process.env.MODE;
+            assert.equal(m.mode, mode);
+            assert.equal(m.functionalBackendLinked, mode === 'aosp');
+            assert.deepEqual(m.supportedAbis, ['arm64-v8a', 'armeabi-v7a', 'x86_64']);
+            assert.equal(m.libraries.length, 3);
+            for (const lib of m.libraries) {
+              assert.ok(lib.minPtLoadAlignBytes >= 16384, lib.abi + ' alignment below 16 KiB');
+              assert.match(lib.sha256, /^[a-f0-9]{64}$/);
+            }
+          "
 
       - name: Upload AAPT2 NDK artifact (with truthful mode label)
         uses: actions/upload-artifact@v4

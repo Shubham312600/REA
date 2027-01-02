@@ -155,6 +155,7 @@ export interface SharedApkRebuildRecord {
   hasManifestEdits: boolean;
   hasSmaliEdits: boolean;
   overlayArtifactId?: string | null;
+  overlayManifestSha256?: string | null;
   edits?: SharedRebuildEditEntry[];
   transformations?: SharedRebuildTransformationEntry[];
   allowUnsignedOutput?: boolean;
@@ -203,6 +204,7 @@ export interface StartApkRebuildInput {
   hasManifestEdits?: boolean;
   hasSmaliEdits?: boolean;
   overlayArtifactId?: string | null;
+  overlayManifestSha256?: string | null;
   edits?: SharedRebuildEditEntry[];
   transformations?: SharedRebuildTransformationEntry[];
   allowUnsignedOutput?: boolean;
@@ -421,6 +423,7 @@ function deriveDeterministicIdempotencyKey(input: {
   revisionIds: readonly string[];
   signingProfileId: string | null;
   overlayArtifactId: string | null;
+  overlayManifestSha256?: string | null;
   allowUnsignedOutput: boolean;
   transformationsDigest: string;
   splitEntriesDigest: string;
@@ -434,6 +437,7 @@ function deriveDeterministicIdempotencyKey(input: {
     revisionIds: [...input.revisionIds].sort(),
     signingProfileId: input.signingProfileId ?? '',
     overlayArtifactId: input.overlayArtifactId ?? '',
+    overlayManifestSha256: input.overlayManifestSha256 ?? '',
     allowUnsignedOutput: input.allowUnsignedOutput,
     transformationsDigest: input.transformationsDigest,
     splitEntriesDigest: input.splitEntriesDigest,
@@ -646,6 +650,19 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
       };
     }
 
+    const overlayManifestSha256 =
+      typeof rawInput.overlayManifestSha256 === 'string' && rawInput.overlayManifestSha256.trim()
+        ? rawInput.overlayManifestSha256.trim().toLowerCase()
+        : null;
+    if (overlayManifestSha256 && !/^[a-f0-9]{64}$/.test(overlayManifestSha256)) {
+      return {
+        ok: false,
+        code: 'INVALID_OVERLAY_DIGEST',
+        status: 400,
+        message: 'overlayManifestSha256 must be a 64-character lowercase hex SHA-256 digest.',
+      };
+    }
+
     const allowUnsignedOutput = rawInput.allowUnsignedOutput === true;
     const smaliDirRelativePath =
       typeof rawInput.smaliDirRelativePath === 'string' && rawInput.smaliDirRelativePath.trim()
@@ -729,6 +746,7 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
             revisionIds,
             signingProfileId,
             overlayArtifactId,
+            overlayManifestSha256,
             allowUnsignedOutput,
             transformationsDigest,
             splitEntriesDigest,
@@ -779,6 +797,7 @@ export function createSharedApkRebuildService(options: SharedApkRebuildServiceOp
       hasManifestEdits,
       hasSmaliEdits,
       ...(overlayArtifactId ? { overlayArtifactId } : {}),
+      ...(overlayManifestSha256 ? { overlayManifestSha256 } : {}),
       ...(validatedEdits.length > 0 ? { edits: validatedEdits } : {}),
       ...(validatedTransforms.length > 0 ? { transformations: validatedTransforms } : {}),
       allowUnsignedOutput,

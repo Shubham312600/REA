@@ -1,3 +1,8 @@
+import {
+  planCodespaceRebuildStages,
+  type RebuildEditFlags,
+} from './rebuildRoutingPolicy.ts';
+
 export const LEVEL_4_COMPILE_TASK_ID = 'task_dev_compile' as const;
 
 export const LEVEL_4_COMPILE_REQUIRED_TOOLS = [
@@ -42,6 +47,7 @@ export interface TaskCompletionEvidenceResult {
   failedTools: string[];
   missingStages: string[];
   failedStages: string[];
+  skippedStages?: string[];
   missingArtifacts: string[];
   reasons: string[];
 }
@@ -111,7 +117,11 @@ function declaresNativeCompileOnly(requiredTools?: readonly string[]): boolean {
 function resolveCompileExecutionMode(
   requiredTools: readonly string[] | undefined,
   executions: readonly ObservedToolExecution[],
+  recordedExecutionMode?: 'codespace' | 'native_jvm',
 ): 'codespace' | 'native_jvm' {
+  // An explicitly recorded execution mode (or native-only requiredTools declaration)
+  // must NEVER be overridden by a healthy codespace_worker_health probe.
+  if (recordedExecutionMode) return recordedExecutionMode;
   if (declaresNativeCompileOnly(requiredTools)) return 'native_jvm';
   const hasNativeExecution = executions.some((e) => NATIVE_COMPILE_TOOL_SET.has(e.toolName));
   const hasCodespacePipelineExecution = executions.some((e) =>
@@ -164,10 +174,14 @@ export function evaluateTaskCompletionEvidence(input: {
   taskId: string;
   requiredTools?: readonly string[];
   executions: readonly ObservedToolExecution[];
+  executionMode?: 'codespace' | 'native_jvm';
+  requiredStages?: readonly string[];
+  skippedStages?: readonly string[];
+  editFlags?: RebuildEditFlags;
 }): TaskCompletionEvidenceResult {
   const isCompileTask = input.taskId === LEVEL_4_COMPILE_TASK_ID;
   const executionMode = isCompileTask
-    ? resolveCompileExecutionMode(input.requiredTools, input.executions)
+    ? resolveCompileExecutionMode(input.requiredTools, input.executions, input.executionMode)
     : undefined;
   const requiredTools =
     isCompileTask && executionMode === 'native_jvm'
@@ -445,7 +459,31 @@ export function evaluateTaskCompletionEvidence(input: {
       }
     }
 
-    for (const stage of LEVEL_4_COMPILE_REQUIRED_STAGES) {
+    const stagePlan = input.editFlags ? planCodespaceRebuildStages(input.editFlags) : null;
+    const requiredStageList = Array.isArray(input.requiredStages) && input.requiredStages.length > 0
+      ? Array.from(
+          new Set(
+            input.requiredStages
+              .map((s) => asNonEmptyString(s)?.toUpperCase() ?? null)
+              .filter((s): s is string => s !== null),
+          ),
+        )
+      : stagePlan
+        ? stagePlan.requiredStages
+        : [...LEVEL_4_COMPILE_REQUIRED_STAGES];
+    const skippedStageList = Array.isArray(input.skippedStages)
+      ? Array.from(
+          new Set(
+            input.skippedStages
+              .map((s) => asNonEmptyString(s)?.toUpperCase() ?? null)
+              .filter((s): s is string => s !== null),
+          ),
+        )
+      : stagePlan
+        ? stagePlan.skippedStages.map((s) => s.stage)
+        : [];
+
+    for (const stage of requiredStageList) {
       const attempted = stageAnyByName.get(stage) ?? [];
       const succeeded = stageOkByName.get(stage) ?? [];
       if (attempted.length === 0) {
@@ -461,13 +499,17 @@ export function evaluateTaskCompletionEvidence(input: {
       }
     }
 
-    // If APPLY_EDITS was attempted, fail if every attempt failed
-    const applyAttempted = stageAnyByName.get('APPLY_EDITS') ?? [];
-    const applySucceeded = stageOkByName.get('APPLY_EDITS') ?? [];
-    if (applyAttempted.length > 0 && applySucceeded.length === 0) {
-      failedStages.push('APPLY_EDITS');
-      reasons.push('Optional rebuild stage "APPLY_EDITS" was attempted but never succeeded.');
+    // If APPLY_EDITS was optional (not already checked above) and attempted, fail if every attempt failed
+    if (!requiredStageList.includes('APPLY_EDITS')) {
+      const applyAttempted = stageAnyByName.get('APPLY_EDITS') ?? [];
+      const applySucceeded = stageOkByName.get('APPLY_EDITS') ?? [];
+      if (applyAttempted.length > 0 && applySucceeded.length === 0) {
+        failedStages.push('APPLY_EDITS');
+        reasons.push('Optional rebuild stage "APPLY_EDITS" was attempted but never succeeded.');
+      }
     }
+    var resolvedSkippedStages: string[] | undefined =
+      skippedStageList.length > 0 ? skippedStageList : undefined;
 
     // 4. SIGN_APK output must confirm independent verification, registered artifactId, SHA-256, signer cert SHA-256, and schemes
     const signOkCalls = stageOkByName.get('SIGN_APK') ?? [];
@@ -569,6 +611,11 @@ export function evaluateTaskCompletionEvidence(input: {
     }
   }
 
+  const skippedStagesOut =
+    isCompileTask && executionMode === 'codespace' && typeof resolvedSkippedStages !== 'undefined'
+      ? resolvedSkippedStages
+      : undefined;
+
   return {
     ok:
       missingTools.length === 0 &&
@@ -582,6 +629,7 @@ export function evaluateTaskCompletionEvidence(input: {
     failedTools,
     missingStages,
     failedStages,
+    ...(skippedStagesOut ? { skippedStages: skippedStagesOut } : {}),
     missingArtifacts,
     reasons,
   };

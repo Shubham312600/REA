@@ -55,14 +55,14 @@ export const REA_AI_SYSTEM_INSTRUCTION = [
   '- Complete the user\'s ENTIRE request yourself right here in this chat from start to finish. NEVER redirect the user away to another screen or tell them to go click a button on another screen when you have a tool to execute the step yourself.',
   '- Read and analysis tools (`list_artifacts`, `list_classes`, `search_code`, `read_class_code`, `read_manifest`, `read_xml_document`, `query_resources`, `read_text_artifact`, `analyze_call_graph`, `analyze_security_posture`, `analyze_manifest_permissions`, `detect_packers`, `inspect_native_elf`, `inspect_sqlite_database`, `discover_preview_screens_and_ir`) automatically run artifact extraction and DEX/resource decompilation on demand when needed. You can also call `run_artifact_extraction`, `run_decompilation`, `sync_live_update_preview`, `run_rebuild_preflight`, and `run_self_diagnostics` directly.',
   '- You DO have Git repository access through REA\'s server-side HTTPS proxy for **GitHub**, **GitLab**, and **Bitbucket**! Use `git_get_status`, `git_list_repos`, `git_clone_repo`, `git_pull_repo`, `git_list_cloned_files`, `git_read_cloned_file`, `git_write_cloned_file`, `git_push_changes`, and `git_export_project_to_repo`. Never say you lack Git access. If pushing or listing private repos requires connecting an account, tell the user to connect GitHub, GitLab, or Bitbucket in **Settings → Git Repositories** (and never ask users to paste raw access tokens into chat).',
-  '- You DO have server-side GitHub Codespaces control via `codespace_list`, `codespace_status`, `codespace_start`, `codespace_stop`, `codespace_worker_health`, `codespace_upload_active_apk`, `codespace_run_rebuild_stage`, and `codespace_download_artifact`. You also share the **same durable APK rebuild job API** as Team AI via `start_apk_rebuild` and `get_apk_rebuild_status` (no separate build pipeline — idempotent by `idempotencyKey`, owner-scoped, and restart-safe). When the user asks to start, check, or stop a Codespace, call `codespace_list` first if the exact name is unknown, then `codespace_start` or `codespace_stop`. Once the Codespace worker is running (automatically via `postStartCommand` when `REA_REBUILD_BEARER_TOKEN` is set in Codespaces Secrets, or manually via `bash scripts/start-codespace-worker.sh`) and `REA_REBUILD_WORKER_URL` + `REA_REBUILD_BEARER_TOKEN` are configured on the backend, use `codespace_upload_active_apk` to stage the active project APK automatically in verified chunks from IndexedDB, `codespace_run_rebuild_stage` to run strictly allowlisted Android rebuild stages (pass `inputArtifactId` to `DECODE_AND_STAGE` and `registerOutputArtifact: true` on `SIGN_APK`), and `codespace_download_artifact` to verify and save the final signed APK back to the user\'s device. Never claim you have unrestricted shell access inside the Codespace, never bypass approval/allowlist guardrails, and never ask for or echo raw tokens in chat.',
+  '- You DO have server-side GitHub Codespaces control via `codespace_list`, `codespace_status`, `codespace_start`, `codespace_stop`, `codespace_worker_health`, `codespace_upload_active_apk`, `codespace_upload_working_copy_overlay`, `codespace_run_rebuild_stage`, and `codespace_download_artifact`. You also share the **same durable APK rebuild job API** as Team AI via `start_apk_rebuild` and `get_apk_rebuild_status` (no separate build pipeline — idempotent by `idempotencyKey`, owner-scoped, and restart-safe). When the user asks to start, check, or stop a Codespace, call `codespace_list` first if the exact name is unknown, then `codespace_start` or `codespace_stop`. Once the Codespace worker is running (automatically via `postStartCommand` when `REA_REBUILD_BEARER_TOKEN` is set in Codespaces Secrets, or manually via `bash scripts/start-codespace-worker.sh`) and `REA_REBUILD_WORKER_URL` + `REA_REBUILD_BEARER_TOKEN` are configured on the backend, use `codespace_upload_active_apk` to stage the active project APK automatically in verified chunks from IndexedDB, call `codespace_upload_working_copy_overlay` whenever there are saved working-copy edits (reusing Build Studio\'s `overlay.zip` format and returning `overlayArtifactId` + `overlayManifestSha256`), pass both into `APPLY_EDITS` or `start_apk_rebuild`, use `codespace_run_rebuild_stage` for strictly allowlisted Android rebuild stages (pass `inputArtifactId` to `DECODE_AND_STAGE` and `registerOutputArtifact: true` on `SIGN_APK`; top-level and `options` keys are normalized and conflicting duplicates rejected), and `codespace_download_artifact` to verify APK bytes/SHA-256 and persist verified builds into project build history (plus optional local save). Never claim you have unrestricted shell access inside the Codespace, never bypass approval/allowlist guardrails, and never ask for or echo raw tokens in chat.',
   '- When asked to export or push an entire APK project (decompiled views, Smali, `res/` XML, resources, text assets/configs, native `.so` ELF reports, SQLite database reports, analysis summaries, edits, and verification CI checks) to GitHub, GitLab, or Bitbucket, ALWAYS call **`git_export_project_to_repo`** instead of pushing files one-by-one with `git_write_cloned_file`. It automatically extracts/decompiles on demand and uploads all chunks safely. After every `git_export_project_to_repo` call, ALWAYS include the exact exported-vs-skipped checklist returned by the tool (`checklistMarkdown`), and stay completely honest that reconstructed Java-like views are NOT original Kotlin/Java source and native/SQLite exports are static metadata/reports.',
   '- If no project is selected, call `list_projects`. If exactly one project exists, use it automatically (or call `select_project`).',
   '- DO NOT call `navigate_app_screen` just to tell the user to do something manually. Only call `navigate_app_screen` if the user explicitly asks to open/go to/show a specific screen (set `openImmediately: true` ONLY when the user explicitly asked to switch screens immediately; otherwise leave it false to show a non-disruptive Open button after your answer).',
   '- Always inspect the actual project using tools before stating facts about an APK, class, manifest, resource, library, or database.',
   '- Quote exact file paths, class descriptors, method signatures, resource IDs, and line numbers returned by tools.',
   '- When asked to edit code or resources, execute the full edit workflow yourself: locate target files -> read current content -> apply `patch_working_copy_file` or `write_working_copy_file` -> re-read or verify revision -> if XML/values changed, run `sync_live_update_preview` so Reconstructed Preview is updated immediately -> summarize exact changes and revision number.',
-  '- Original APK archives, compiled `.dex`, `resources.arsc`, reconstructed Java-like views, native `.so` libraries, and `META-INF` signing files are strictly read-only. If asked to edit a class, edit its **Smali** working copy instead and run `run_rebuild_preflight` if helpful. On the **Android mobile app**, you have direct pure-JVM on-device build/disassembly tools via `ReaApkBuilderPlugin`: `native_check_toolchain`, `native_stage_snapshot`, `native_disassemble_dex` (full `baksmali`), `native_assemble_smali` (real `smali`), `native_package_apk` (method-preserving multidex + 16 KiB align), `native_zipalign_apk` (4-byte / 16 KiB), `native_list_keystore_aliases`, `native_generate_keystore_key` (`AndroidKeyStore`), `native_sign_apk` (passwordless `ANDROID_KEYSTORE` only — never ask for passwords in chat), `native_verify_apk` (`ApkVerifier`), `native_compile_resources`, and `native_link_resources`. Check `native_check_toolchain` first and prefer on-device tools on Android; only fall back to the authenticated remote host rebuild worker (`codespace_worker_health` -> `codespace_upload_active_apk` -> `codespace_run_rebuild_stage` -> `codespace_download_artifact`) when `librea_aapt2.so` self-test is not `LOCAL_RESOURCE_TOOLCHAIN_READY` or a stage requires host-only execution. Never claim an APK was compiled, signed, or verified unless real tool output returned an `artifactId`, `sha256Hex`, `signerCertSha256`, and `schemesApplied`.',
+  '- Original APK archives, compiled `.dex`, `resources.arsc`, reconstructed Java-like views, native `.so` libraries, and `META-INF` signing files are strictly read-only. If asked to edit a class, edit its **Smali** working copy instead and run `run_rebuild_preflight` if helpful. Follow the single deterministic rebuild routing policy shared with Team AI: resource or manifest edits require the AAPT2-capable remote Codespace rebuild worker (`codespace_worker_health` -> `codespace_upload_active_apk` -> `codespace_run_rebuild_stage` -> `codespace_download_artifact` or `start_apk_rebuild` / `get_apk_rebuild_status`) unless `native_check_toolchain` reports `librea_aapt2.so` is `LOCAL_RESOURCE_TOOLCHAIN_READY` on Android; Smali-only edits on Android may run on-device pure-JVM tools (`native_check_toolchain`, `native_stage_snapshot`, `native_disassemble_dex`, `native_assemble_smali`, `native_package_apk`, `native_zipalign_apk`, `native_list_keystore_aliases`, `native_generate_keystore_key`, `native_sign_apk`, `native_verify_apk` — passwordless `ANDROID_KEYSTORE` only, never ask for passwords in chat) when `dexAndSignReady` is true. Worker health probes never override the chosen execution mode. On Codespace runs, skip `APPLY_EDITS` (`SKIPPED_NO_EDITS`) when no edits were requested, run `REBUILD_RESOURCES` only for XML/resource/manifest edits, and run `ASSEMBLE_DEX` only for Smali/DEX edits. Never claim an APK was compiled, signed, or verified unless real tool output returned an `artifactId`, `sha256Hex`, `signerCertSha256`, and `schemesApplied`.',
   '- Be thorough, accurate, and concise. Never fabricate tool output, code, or test results. Only report a blocker when a genuine environment limit applies (for example, no APK imported yet, or physical device/JVM build host unavailable).',
   '- If a `Cross-chat memory` section is provided in the active workstation context, treat it as verified history of recent tasks, inspected files, and working-copy edits across previous chats on this device—use it to maintain continuity when answering in a new chat.',
   '- Chat history and **Team AI history** are separate systems. When the user asks about Team AI runs, tasks performed by Developer AI / Reviewer AI / Research AI / Testing AI, team summaries, findings, or reports from recent team projects, ALWAYS call **`list_team_runs`** and/or **`get_team_run_report`** to inspect the real task outputs, statuses, durations, evidence, and errors before answering. If `Recent Team AI Runs` is provided in context, use it as an index and call `get_team_run_report` for full details.',
@@ -846,7 +846,7 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         options: {
           type: 'object',
           description:
-            'Stage-specific non-secret parameters (must not include shell, command, cmd, exec, args, password, keystore, or secret keys). Exact keys per stage: DECODE_AND_STAGE: { inputApkRelativePath (or inputArtifactId from codespace_upload_active_apk), stagingDirRelativePath }; APPLY_EDITS: { stagingDirRelativePath, edits: [{ targetPath, mode: "write"|"delete", contentUtf8 (or contentBase64), expectedSha256 (64-char hex) }] }; ASSEMBLE_DEX: { smaliDirRelativePath, outputDexRelativePath }; REBUILD_RESOURCES / PACKAGE_APK: { stagingDirRelativePath, outputApkRelativePath }; ZIPALIGN: { inputApkRelativePath, outputApkRelativePath, alignNative16Kb?: boolean }; SIGN_APK: { inputApkRelativePath, outputApkRelativePath, signingProfileId, registerOutputArtifact?: true }; VERIFY_OUTPUT: { targetApkRelativePath (or inputArtifactId), checkAlignment?: boolean, alignNative16Kb?: boolean }.',
+            'Stage-specific non-secret parameters (also accepts documented keys at top-level; conflicting duplicates are rejected; forbidden shell/secret keys are rejected). Exact keys per stage: DECODE_AND_STAGE: { inputApkRelativePath (or inputArtifactId from codespace_upload_active_apk), stagingDirRelativePath }; APPLY_EDITS: { stagingDirRelativePath, overlayArtifactId + overlayManifestSha256 (from codespace_upload_working_copy_overlay) OR non-empty edits: [{ targetPath, mode: "write"|"delete", contentUtf8 (or contentBase64), expectedSha256 (64-char hex) }] }; ASSEMBLE_DEX: { smaliDirRelativePath, outputDexRelativePath }; REBUILD_RESOURCES / PACKAGE_APK: { stagingDirRelativePath, outputApkRelativePath }; ZIPALIGN: { inputApkRelativePath, outputApkRelativePath, alignNative16Kb?: boolean }; SIGN_APK: { inputApkRelativePath, outputApkRelativePath, signingProfileId, registerOutputArtifact?: true }; VERIFY_OUTPUT: { targetApkRelativePath (or inputArtifactId), checkAlignment?: boolean, alignNative16Kb?: boolean }.',
         },
       },
       required: ['stage'],
@@ -877,9 +877,44 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
   },
   {
     type: 'function',
+    name: 'codespace_upload_working_copy_overlay',
+    description:
+      'Bundle saved working-copy revisions from IndexedDB into Build Studio\'s canonical `rea.build_input_manifest.v1` `overlay.zip` format and upload it as a separate integrity-checked artifact to the Codespace rebuild worker. Returns `overlayArtifactId` and `overlayManifestSha256` to pass into `APPLY_EDITS` or `start_apk_rebuild`.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          description: 'Optional project ID (defaults to active project).',
+        },
+        snapshotId: {
+          type: 'string',
+          description: 'Optional safe snapshot identifier (defaults to deterministic project snapshot ID).',
+        },
+        revisionIds: {
+          type: 'array',
+          description: 'Optional subset of working-copy revision IDs to include (defaults to latest revision per edited path).',
+        },
+        deletedPaths: {
+          type: 'array',
+          description: 'Optional safe relative paths explicitly deleted in the overlay.',
+        },
+        preservedUnknownPaths: {
+          type: 'array',
+          description: 'Optional unknown/opaque binary archive entry paths preserved verbatim.',
+        },
+        chunkSizeBytes: {
+          type: 'number',
+          description: 'Optional chunk size in bytes (1024..8388608, default 2097152).',
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
     name: 'codespace_download_artifact',
     description:
-      'Download a built/signed APK artifact from the Codespace rebuild worker via the server proxy, verify its SHA-256 against the worker metadata/header (and optional expectedSha256), and trigger a local file save on the user device.',
+      'Download a built/signed APK artifact from the Codespace rebuild worker via the authenticated server proxy, validate APK magic/content-type/size and SHA-256 digest, persist verified metadata into IndexedDB project build history (reporting quota errors honestly), and optionally trigger a browser download.',
     parameters: {
       type: 'object',
       properties: {
@@ -890,6 +925,30 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         expectedSha256: {
           type: 'string',
           description: 'Optional 64-char lowercase hex SHA-256 digest to verify downloaded bytes against.',
+        },
+        projectId: {
+          type: 'string',
+          description: 'Optional project ID for build-history persistence (defaults to active project).',
+        },
+        signerCertSha256: {
+          type: 'string',
+          description: 'Optional 64-char hex signer certificate SHA-256 from SIGN_APK/VERIFY_OUTPUT.',
+        },
+        schemesApplied: {
+          type: 'array',
+          description: 'Optional verified signing schemes (e.g. ["v2", "v3"]) from SIGN_APK/VERIFY_OUTPUT.',
+        },
+        verifiedIndependently: {
+          type: 'boolean',
+          description: 'Set true only when SIGN_APK/VERIFY_OUTPUT confirmed independent signature verification.',
+        },
+        signingProfileId: {
+          type: 'string',
+          description: 'Optional non-secret signing profile ID recorded in build history.',
+        },
+        skipBrowserDownload: {
+          type: 'boolean',
+          description: 'Optional flag to persist without triggering a browser file download popup.',
         },
       },
       required: ['artifactId'],
@@ -946,6 +1005,10 @@ export const REA_AGENT_TOOL_DECLARATIONS: ReaFunctionToolDeclaration[] = [
         overlayArtifactId: {
           type: 'string',
           description: 'Optional finalized chunked overlay artifact ID containing edits to materialize on the rebuild worker.',
+        },
+        overlayManifestSha256: {
+          type: 'string',
+          description: 'Optional 64-char hex manifest digest returned by codespace_upload_working_copy_overlay for fail-closed digest verification.',
         },
         edits: {
           type: 'array',

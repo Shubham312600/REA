@@ -1,4 +1,5 @@
 import { resolveAiApiUrl } from '../ai/reaAgentClient';
+import { redactPotentialSecrets } from '../ai/reaAgentTools';
 import { getStoredNativeSessionToken } from './githubClient';
 
 export interface CodespaceSummary {
@@ -57,19 +58,23 @@ function buildHeaders(
   return headers;
 }
 
+export async function resolveCodespaceAuthToken(
+  getAuthToken?: CodespaceAuthTokenProvider,
+): Promise<string | null> {
+  if (!getAuthToken) return null;
+  try {
+    const raw = await getAuthToken();
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function resolveCodespaceAuthHeaders(
   extra?: Record<string, string>,
   getAuthToken?: CodespaceAuthTokenProvider,
 ): Promise<Record<string, string>> {
-  let dynamicToken: string | null = null;
-  if (getAuthToken) {
-    try {
-      const raw = await getAuthToken();
-      dynamicToken = typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
-    } catch {
-      dynamicToken = null;
-    }
-  }
+  const dynamicToken = await resolveCodespaceAuthToken(getAuthToken);
   return buildHeaders(extra, dynamicToken);
 }
 
@@ -122,7 +127,7 @@ export function classifyCodespacesFetchError(
   return {
     ok: false,
     code: 'NETWORK_ERROR',
-    message: detail,
+    message: redactPotentialSecrets(detail),
     status: 0,
   };
 }
@@ -200,7 +205,10 @@ async function callCodespacesApi<T>(
     return {
       ok: false,
       code: typeof json.code === 'string' ? json.code : `HTTP_${res.status}`,
-      message: typeof json.message === 'string' ? json.message : `Codespaces request failed (HTTP ${res.status}).`,
+      message:
+        typeof json.message === 'string'
+          ? redactPotentialSecrets(json.message)
+          : `Codespaces request failed (HTTP ${res.status}).`,
       status: res.status,
     };
   }
@@ -220,6 +228,7 @@ async function callCodespacesApi<T>(
 
 export async function listCodespacesClient(
   repoFullName?: string,
+  authToken?: string | null,
 ): Promise<CodespacesApiResult<CodespaceSummary[]> | CodespacesApiFailure> {
   const trimmed = (repoFullName ?? '').trim();
   if (trimmed && !REPO_FULL_NAME_RE.test(trimmed)) {
@@ -235,11 +244,13 @@ export async function listCodespacesClient(
     `/api/github/codespaces${qs}`,
     { method: 'GET' },
     (json) => (Array.isArray(json.codespaces) ? (json.codespaces as CodespaceSummary[]) : []),
+    authToken,
   );
 }
 
 export async function getCodespaceStatusClient(
   codespaceName: string,
+  authToken?: string | null,
 ): Promise<CodespacesApiResult<CodespaceSummary> | CodespacesApiFailure> {
   const trimmed = codespaceName.trim();
   if (!CODESPACE_NAME_RE.test(trimmed)) {
@@ -254,11 +265,13 @@ export async function getCodespaceStatusClient(
     `/api/github/codespaces/${encodeURIComponent(trimmed)}`,
     { method: 'GET' },
     (json) => json.codespace as CodespaceSummary,
+    authToken,
   );
 }
 
 export async function startCodespaceClient(
   codespaceName: string,
+  authToken?: string | null,
 ): Promise<CodespacesApiResult<CodespaceSummary> | CodespacesApiFailure> {
   const trimmed = codespaceName.trim();
   if (!CODESPACE_NAME_RE.test(trimmed)) {
@@ -273,11 +286,13 @@ export async function startCodespaceClient(
     `/api/github/codespaces/${encodeURIComponent(trimmed)}/start`,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     (json) => json.codespace as CodespaceSummary,
+    authToken,
   );
 }
 
 export async function stopCodespaceClient(
   codespaceName: string,
+  authToken?: string | null,
 ): Promise<CodespacesApiResult<CodespaceSummary> | CodespacesApiFailure> {
   const trimmed = codespaceName.trim();
   if (!CODESPACE_NAME_RE.test(trimmed)) {
@@ -292,6 +307,7 @@ export async function stopCodespaceClient(
     `/api/github/codespaces/${encodeURIComponent(trimmed)}/stop`,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     (json) => json.codespace as CodespaceSummary,
+    authToken,
   );
 }
 
@@ -329,7 +345,9 @@ export interface CodespaceWorkerQuietStatus {
   tools: string[];
 }
 
-export async function getCodespaceWorkerStatusClient(): Promise<CodespaceWorkerQuietStatus> {
+export async function getCodespaceWorkerStatusClient(
+  authToken?: string | null,
+): Promise<CodespaceWorkerQuietStatus> {
   const res = await callCodespacesApi(
     '/api/github/codespaces/worker/status',
     { method: 'GET' },
@@ -341,6 +359,7 @@ export async function getCodespaceWorkerStatusClient(): Promise<CodespaceWorkerQ
         ? json.tools.filter((t): t is string => typeof t === 'string').slice(0, 32)
         : [],
     }),
+    authToken,
   );
   if (!res.ok) {
     return { configured: false, online: false, deployed: false, tools: [] };
@@ -348,13 +367,14 @@ export async function getCodespaceWorkerStatusClient(): Promise<CodespaceWorkerQ
   return res.data;
 }
 
-export async function getCodespaceWorkerHealthClient(): Promise<
-  CodespacesApiResult<CodespaceWorkerHealthSummary> | CodespacesApiFailure
-> {
+export async function getCodespaceWorkerHealthClient(
+  authToken?: string | null,
+): Promise<CodespacesApiResult<CodespaceWorkerHealthSummary> | CodespacesApiFailure> {
   return callCodespacesApi(
     '/api/github/codespaces/worker/health',
     { method: 'GET' },
     (json) => json.health as CodespaceWorkerHealthSummary,
+    authToken,
   );
 }
 
@@ -363,6 +383,8 @@ export async function runCodespaceWorkerStageClient(params: {
   projectId: string;
   sourceApkSha256: string;
   options?: Record<string, unknown>;
+  authToken?: string | null;
+  signal?: AbortSignal;
 }): Promise<CodespacesApiResult<CodespaceWorkerStageResult> | CodespacesApiFailure> {
   const stage = params.stage.trim().toUpperCase();
   if (!ALLOWED_WORKER_STAGES.has(stage)) {
@@ -384,6 +406,7 @@ export async function runCodespaceWorkerStageClient(params: {
         sourceApkSha256: params.sourceApkSha256.trim(),
         options: params.options ?? {},
       }),
+      signal: params.signal,
     },
     (json) => ({
       stage: typeof json.stage === 'string' ? json.stage : stage,
@@ -393,6 +416,7 @@ export async function runCodespaceWorkerStageClient(params: {
           ? (json.output as Record<string, unknown>)
           : undefined,
     }),
+    params.authToken,
   );
 }
 

@@ -526,6 +526,7 @@ export function createMultiAgentServerToolExecutor(
               ...(asTrimmedString(args['idempotencyKey']) ? { idempotencyKey: asTrimmedString(args['idempotencyKey']) } : {}),
               ...(asTrimmedString(args['signingProfileId']) ? { signingProfileId: asTrimmedString(args['signingProfileId']) } : {}),
               ...(asTrimmedString(args['overlayArtifactId']) ? { overlayArtifactId: asTrimmedString(args['overlayArtifactId']) } : {}),
+              ...(asTrimmedString(args['overlayManifestSha256']) ? { overlayManifestSha256: asTrimmedString(args['overlayManifestSha256']) } : {}),
               ...(asTrimmedString(args['smaliDirRelativePath']) ? { smaliDirRelativePath: asTrimmedString(args['smaliDirRelativePath']) } : {}),
               ...(args['allowUnsignedOutput'] === true ? { allowUnsignedOutput: true } : {}),
               ...(Array.isArray(args['edits']) ? { edits: args['edits'] as Array<Record<string, unknown>> } : {}),

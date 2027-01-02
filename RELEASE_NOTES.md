@@ -1,4 +1,51 @@
-# REA v2.2.8 (`versionCode: 285`, tag `v2.2.8`)
+# REA v2.2.13 (`versionCode: 290`, tag `v2.2.13`)
+
+- **Version:** `2.2.13` (`versionCode: 290`, tag `v2.2.13`)
+- **Release `v2.2.13` — Batch 9 (Native AAPT2 Build & Packaging Verification):**
+  - **CMake AOSP Input Validation (`native/android/aapt2/CMakeLists.txt`):** Required pinned `REA_AAPT2_REVISION`, required `include/aapt2_embed.h` (matching `src/aapt2_runner.cpp`), and verified `lib/<ABI>/lib{aapt2_embed,androidfw,base,ziparchive,protobuf-lite,expat}.a` exist before linking.
+  - **Build Script & Provenance Manifest (`scripts/build-aapt2-ndk.sh`):** Fixed the cwd-relative `import('./scripts/inject-android-plugins.mjs')` bug using `pathToFileURL`, added strict shared-lib + 16 KiB `PT_LOAD` checks per ABI, required pinned `REA_AAPT2_REVISION` for real AOSP builds, and emitted `build-manifest.json` (with `mode`, `functionalBackendLinked`, `aapt2Revision`, per-ABI SHA-256, ELF machine, and `minPtLoadAlignBytes`).
+  - **CI Gate Hardening (`.github/workflows/aapt2-ndk-build.yml`):** Rejected non-empty missing `REA_AAPT2_SOURCE_DIR` paths instead of falling back to `stub-check`, required pinned `REA_AAPT2_REVISION` in `aosp` mode, and verified `sha256sum -c librea_aapt2.sha256` plus `build-manifest.json` invariants before artifact upload.
+  - **Packaging Integrity Helper (`scripts/inject-android-plugins.mjs`):** Added strict shared-lib validation (`strictSharedLib`), ELF32/ELF64 `PT_LOAD` 16 KiB alignment verification (`verifyAapt2Elf16KbAlignment`), and fail-closed `stageAapt2JniLibs()` (refusing `stub-check` bundles by default with `AAPT2_BACKEND_NOT_LINKED`).
+  - **External Gate Still Open:** No pinned AOSP static prebuilts (`REA_AAPT2_SOURCE_DIR`) or Android NDK r27c are installed in this sandbox; real `librea_aapt2.so` compilation and on-device JNI/resource compile-link verification still require running the GitHub Actions workflow with real AOSP prebuilts. Release decision remains **`NO-GO`** pending Batch 10 and external release gates.
+
+## Previous Release — REA v2.2.12 (`versionCode: 289`, tag `v2.2.12`)
+
+- **Version:** `2.2.12` (`versionCode: 289`, tag `v2.2.12`)
+- **Release `v2.2.12` — Batch 8 (Dependency & Lockfile Hygiene):**
+  - **Lockfile Parity Gate (`scripts/verify-release-policy.mjs`):** Added `validateLockfileParity()` and `--require-lockfile` to enforce `lockfileVersion >= 2`, `package.json` vs `package-lock.json` root `version`/`name`, and `packages[''].version`/`name` parity with actionable remediation (`npm install --package-lock-only && npm ci`).
+  - **CI Verification Hardening (`.github/workflows/ci.yml`):** Enabled `--require-lockfile` on the release-policy step and added `npm run typecheck:server` to the `Web Verification` job while keeping strict `npm ci` frozen-lockfile installs across all workflows, `render.yaml`, and `server/rebuild/Dockerfile`.
+  - **Runtime Engine Contract (`package.json`):** Declared `"engines": { "node": ">=22.0.0", "npm": ">=10.0.0" }` (compatible with local Node 22 and CI Node 24) and added `"verify:policy": "node scripts/verify-release-policy.mjs --scan-secrets"`.
+  - **Git Checkout Sync Required:** This AI Studio sandbox does not contain `.git` or `package-lock.json` (on GitHub `main`, `package-lock.json` sits at `2.2.4`). In your real Git checkout, run `npm install --package-lock-only && npm ci` (and optionally `npm audit --omit=dev`), verify `git status` shows only the updated `package-lock.json`, and commit the synced lockfile with `v2.2.12`.
+  - Release decision remains **`NO-GO`** pending Batches 9–10 and external release gates.
+
+## Previous Release — REA v2.2.11 (`versionCode: 288`, tag `v2.2.11`)
+
+- **Version:** `2.2.11` (`versionCode: 288`, tag `v2.2.11`)
+- **Release `v2.2.11` — Batch 7 (Working-Copy Overlay & Artifact Persistence):**
+  - **Working-Copy Overlay Bridge (`src/features/ai/codespaceToolHelpers.ts`, `src/features/ai/reaAgentTools.ts`, `src/features/ai/reaToolExecutor.ts`, `src/features/ai/multiAgent/toolPolicy.ts`, `src/features/ai/multiAgent/agentRegistry.ts`):** Added `codespace_upload_working_copy_overlay` reusing Build Studio's canonical `rea.build_input_manifest.v1` `overlay.zip` packer (`buildOverlayBundleFromRevisions`) and authenticated chunked upload, returning `overlayArtifactId` + `overlayManifestSha256` separately from the source APK.
+  - **Digest Pinning & Cross-Project Guard (`server/rebuild/contracts.ts`, `server/rebuild/jobQueue.ts`, `server/rebuild/jobRunner.ts`, `server/rebuild/hostServer.ts`, `server/multiAgent/sharedApkRebuildService.ts`, `server/multiAgent/rebuildDispatcher.ts`, `server/multiAgent/serverToolExecutor.ts`):** Validated, hashed into deterministic idempotency keys, stored, and forwarded `overlayManifestSha256` into `materializeOverlayBundleAtomic`, and rejected cross-project `overlayArtifactId` references on `/v1/rebuild/stage`.
+  - **Stage Argument Normalization & Verified Download Persistence (`src/features/ai/codespaceToolHelpers.ts`, `src/features/ai/reaToolExecutor.ts`):** Normalized top-level and nested `options` keys in `codespace_run_rebuild_stage` (rejecting conflicting duplicates, forbidden shell/secret keys, invalid digests/booleans, and empty `APPLY_EDITS`), validated downloaded APK magic/size/content-type, persisted verified builds to IndexedDB project build history (gating install-queue readiness on verification + persistence), and surfaced storage quota errors honestly.
+  - Release decision remains **`NO-GO`** pending Batches 8–10 and external release gates.
+
+## Previous Release — REA v2.2.10 (`versionCode: 287`, tag `v2.2.10`)
+
+- **Version:** `2.2.10` (`versionCode: 287`, tag `v2.2.10`)
+- **Release `v2.2.10` — Batch 6 (Single Routing Policy & Conditional Stage Planning):**
+  - **Shared Deterministic Routing Policy (`src/features/ai/multiAgent/rebuildRoutingPolicy.ts`):** Added browser- and Node-safe `inferEditFlagsFromRequestText`, `resolveRebuildRoute`, `planCodespaceRebuildStages`, and `formatStagePlanSummary` so resource/manifest edits require AAPT2-capable Codespace execution unless `librea_aapt2.so` is verified ready, Smali-only edits on Android may route to on-device pure-JVM tools when `dexAndSignReady` is true, and explicit overrides report honest blockers when incompatible.
+  - **Conditional Stage Execution & Non-Override Gate (`src/features/ai/multiAgent/completionEvidence.ts`, `server/multiAgent/orchestrator.ts`):** Stopped healthy `codespace_worker_health` probes from overriding an explicit `executionMode`, stopped unconditional `APPLY_EDITS` planning on no-edit rebuilds (`SKIPPED_NO_EDITS`), explicitly required `REBUILD_RESOURCES` for XML/resource/manifest edits and `ASSEMBLE_DEX` for Smali/DEX edits, and updated `task_dev_compile` auto-continue nudges to follow the computed stage plan.
+  - **Unified Agent Instructions (`src/features/ai/multiAgent/agentRegistry.ts`, `src/features/ai/reaAgentTools.ts`):** Aligned Lead AI, Developer AI, and Chat AI system prompts to the single deterministic routing policy and conditional stage rules.
+  - Release decision remains **`NO-GO`** pending Batches 7–10 and external release gates.
+
+## Previous Release — REA v2.2.9 (`versionCode: 286`, tag `v2.2.9`)
+
+- **Version:** `2.2.9` (`versionCode: 286`, tag `v2.2.9`)
+- **Release `v2.2.9` — Batch 5 (Unified Authentication & Caller Attribution):**
+  - **Complete Auth Token Forwarding (`src/features/github/codespacesClient.ts`, `src/features/ai/reaToolExecutor.ts`, `src/screens/AiScreen.tsx`):** Added shared `resolveCodespaceAuthToken()` and forwarded caller `authToken` across `listCodespacesClient`, `getCodespaceStatusClient`, `startCodespaceClient`, `stopCodespaceClient`, `getCodespaceWorkerStatusClient`, `getCodespaceWorkerHealthClient`, and `runCodespaceWorkerStageClient` (plus `AbortSignal` forwarding on stage execution), and wired Firebase ID token forwarding into Chat AI's `toolContext` in `AiScreen.tsx`.
+  - **Trusted Caller Attribution (`src/features/ai/reaToolExecutor.ts`, `src/components/ai/MultiAgentControlRoom.tsx`, `src/features/ai/reaAgentClient.ts`):** Added trusted runtime `caller?: 'chat_ai' | 'team_ai'` on `ReaToolExecutionContext`, set `'team_ai'` in `MultiAgentControlRoom` and `'chat_ai'` in `reaAgentClient` / `AiScreen`, and stopped `start_apk_rebuild` from hardcoding `'chat_ai'` or trusting model-supplied `initiatedBy`.
+  - **Error Redaction (`server.ts`, `src/features/github/codespacesClient.ts`, `src/features/ai/reaToolExecutor.ts`):** Passed `CodespaceWorkerError`, API failure messages, and tool error payloads through `redactPotentialSecrets` while keeping `401` auth failures distinct from `403` tenant mismatches.
+  - Release decision remains **`NO-GO`** pending Batches 6–10 and external release gates.
+
+## Previous Release — REA v2.2.8 (`versionCode: 285`, tag `v2.2.8`)
 
 - **Version:** `2.2.8` (`versionCode: 285`, tag `v2.2.8`)
 - **Release `v2.2.8` — Team AI ↔ Codespaces Batch 4 (Origin/Backend Defaults & End-to-End Regression Gate):**

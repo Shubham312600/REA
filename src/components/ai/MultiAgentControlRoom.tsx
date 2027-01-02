@@ -391,6 +391,7 @@ export function MultiAgentControlRoom({
             ...toolContextRef.current,
             activeProjectIdRef,
             signal,
+            caller: 'team_ai',
             getAuthToken: async () => (await getFirebaseIdTokenOrNull()) ?? client.getSessionToken(),
             onToolProgress: (msg) => onProgress?.(msg),
             onToolProgressDetail: (detail) => onProgress?.(detail.message, detail.percent),

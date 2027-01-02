@@ -811,6 +811,7 @@ export async function runReaAgentTurn(params: RunAgentTurnParams): Promise<RunAg
           ...params.toolContext,
           activeProjectIdRef,
           signal: params.signal,
+          caller: 'chat_ai',
           onToolProgress: (statusText) => {
             trace.summary = statusText;
             emitProgress();

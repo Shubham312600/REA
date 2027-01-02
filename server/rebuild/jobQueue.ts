@@ -345,6 +345,19 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
       };
     }
 
+    const rawOverlayManifestSha256 =
+      typeof s.overlayManifestSha256 === 'string' && s.overlayManifestSha256.trim()
+        ? s.overlayManifestSha256.trim().toLowerCase()
+        : undefined;
+    if (rawOverlayManifestSha256 && !/^[a-f0-9]{64}$/.test(rawOverlayManifestSha256)) {
+      return {
+        ok: false,
+        code: 'INVALID_OVERLAY_DIGEST',
+        status: 400,
+        message: 'overlayManifestSha256 must be a 64-character lowercase hex SHA-256 digest.',
+      };
+    }
+
     const rawEdits = Array.isArray(s.edits)
       ? s.edits.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
       : undefined;
@@ -561,6 +574,7 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
         correlationId: rawCorrelationId,
         callbackUrl: validatedCallbackUrl,
         overlayArtifactId: rawOverlayArtifactId,
+        ...(rawOverlayManifestSha256 ? { overlayManifestSha256: rawOverlayManifestSha256 } : {}),
         edits: rawEdits,
         allowUnsignedOutput,
         ...(validatedSplitEntries ? { splitEntries: validatedSplitEntries } : {}),
@@ -632,6 +646,7 @@ export function createRebuildJobQueue(options: RebuildQueueOptions = {}) {
       correlationId: sub.correlationId ?? null,
       callbackUrl: sub.callbackUrl ?? null,
       overlayArtifactId: sub.overlayArtifactId ?? null,
+      ...(sub.overlayManifestSha256 ? { overlayManifestSha256: sub.overlayManifestSha256 } : {}),
       ...(sub.edits && sub.edits.length > 0 ? { edits: sub.edits } : {}),
       allowUnsignedOutput: sub.allowUnsignedOutput === true,
       ...(sub.splitEntries && sub.splitEntries.length > 0 ? { splitEntries: sub.splitEntries } : {}),

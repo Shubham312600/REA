@@ -61,6 +61,18 @@ if [[ -z "${REA_AAPT2_SOURCE_DIR:-}" && "$STUB_CHECK" != "true" ]]; then
   exit 2
 fi
 
+if [[ -n "${REA_AAPT2_SOURCE_DIR:-}" && ( -z "$AAPT2_REV" || "$AAPT2_REV" == "unset" ) ]]; then
+  echo "ERROR: REA_AAPT2_REVISION must be set to a pinned AOSP commit or tag when linking REA_AAPT2_SOURCE_DIR." >&2
+  exit 2
+fi
+
+BUILD_MODE="aosp"
+FUNCTIONAL_BACKEND="true"
+if [[ -z "${REA_AAPT2_SOURCE_DIR:-}" && "$STUB_CHECK" == "true" ]]; then
+  BUILD_MODE="stub-check"
+  FUNCTIONAL_BACKEND="false"
+fi
+
 if ! command -v cmake >/dev/null 2>&1; then
   echo "ERROR: cmake (>= 3.22.1) is required." >&2
   exit 1
@@ -124,14 +136,18 @@ for ABI in "${SUPPORTED_ABIS[@]}"; do
 
   node -e "
     const fs = require('node:fs');
-    const path = require('node:path');
-    import('./scripts/inject-android-plugins.mjs').then(({ verifyAapt2ElfAbi }) => {
-      const bytes = fs.readFileSync(process.argv[1]);
-      const res = verifyAapt2ElfAbi(bytes, process.argv[2]);
-      if (!res.ok) { console.error(res.code + ': ' + res.message); process.exit(1); }
-      console.log('Verified ELF ABI:', res.abi, 'machine=' + res.machine);
-    });
-  " "${OUT_DIR}/${ABI}/librea_aapt2.so" "$ABI"
+    const { pathToFileURL } = require('node:url');
+    import(pathToFileURL(process.argv[3]).href)
+      .then(({ verifyAapt2ElfAbi, verifyAapt2Elf16KbAlignment }) => {
+        const bytes = fs.readFileSync(process.argv[1]);
+        const abiRes = verifyAapt2ElfAbi(bytes, process.argv[2], { strictSharedLib: true });
+        if (!abiRes.ok) { console.error(abiRes.code + ': ' + abiRes.message); process.exit(1); }
+        const alignRes = verifyAapt2Elf16KbAlignment(bytes);
+        if (!alignRes.ok) { console.error(alignRes.code + ': ' + alignRes.message); process.exit(1); }
+        console.log('Verified ELF shared lib ABI=' + abiRes.abi + ' machine=' + abiRes.machine + ' minPtLoadAlign=' + alignRes.minAlignmentBytes);
+      })
+      .catch((err) => { console.error(err); process.exit(1); });
+  " "${OUT_DIR}/${ABI}/librea_aapt2.so" "$ABI" "${ROOT_DIR}/scripts/inject-android-plugins.mjs"
 done
 
 if [[ -n "$ANDROID_JAR_INPUT" ]]; then
@@ -146,10 +162,61 @@ if [[ -n "$ANDROID_JAR_INPUT" ]]; then
   echo "Staged android.jar framework fixture at ${FIXTURE_DIR}/android.jar"
 fi
 
-echo "==> Generating SHA-256 checksums in ${OUT_DIR}"
+echo "==> Generating SHA-256 checksums and provenance manifest in ${OUT_DIR}"
 (
   cd "$OUT_DIR"
   find . -type f -name 'librea_aapt2.so' | sort | xargs sha256sum > librea_aapt2.sha256
 )
 
-echo "Done. Built ABIs: ${SUPPORTED_ABIS[*]} (stubCheck=${STUB_CHECK})."
+node -e "
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const crypto = require('node:crypto');
+  const { pathToFileURL } = require('node:url');
+  const [outDir, mode, functionalStr, rev, minSdkStr, helperPath, ...abis] = process.argv.slice(1);
+  import(pathToFileURL(helperPath).href)
+    .then(({ verifyAapt2ElfAbi, verifyAapt2Elf16KbAlignment }) => {
+      const libraries = abis.map((abi) => {
+        const rel = abi + '/librea_aapt2.so';
+        const full = path.join(outDir, rel);
+        const bytes = fs.readFileSync(full);
+        const abiRes = verifyAapt2ElfAbi(bytes, abi, { strictSharedLib: true });
+        if (!abiRes.ok) throw new Error(abiRes.code + ': ' + abiRes.message);
+        const alignRes = verifyAapt2Elf16KbAlignment(bytes);
+        if (!alignRes.ok) throw new Error(alignRes.code + ': ' + alignRes.message);
+        return {
+          abi,
+          relativePath: rel,
+          byteSize: bytes.byteLength,
+          sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+          elfMachine: abiRes.machine,
+          minPtLoadAlignBytes: alignRes.minAlignmentBytes,
+        };
+      });
+      const jarPath = path.join(outDir, 'framework', 'android.jar');
+      const androidJar = fs.existsSync(jarPath)
+        ? (() => {
+            const jarBytes = fs.readFileSync(jarPath);
+            return {
+              relativePath: 'framework/android.jar',
+              byteSize: jarBytes.byteLength,
+              sha256: crypto.createHash('sha256').update(jarBytes).digest('hex'),
+            };
+          })()
+        : null;
+      const manifest = {
+        schemaVersion: 1,
+        mode,
+        functionalBackendLinked: functionalStr === 'true',
+        aapt2Revision: rev,
+        minSdk: Number(minSdkStr),
+        supportedAbis: abis,
+        libraries,
+        androidJar,
+      };
+      fs.writeFileSync(path.join(outDir, 'build-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+    })
+    .catch((err) => { console.error(err); process.exit(1); });
+" "$OUT_DIR" "$BUILD_MODE" "$FUNCTIONAL_BACKEND" "$AAPT2_REV" "$MIN_SDK" "${ROOT_DIR}/scripts/inject-android-plugins.mjs" "${SUPPORTED_ABIS[@]}"
+
+echo "Done. Built ABIs: ${SUPPORTED_ABIS[*]} (mode=${BUILD_MODE}, functionalBackendLinked=${FUNCTIONAL_BACKEND}, stubCheck=${STUB_CHECK})."

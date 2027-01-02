@@ -6,6 +6,7 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -375,14 +376,17 @@ dependencies {
  * via `native/android/aapt2/CMakeLists.txt`) is NOT published on Google Maven and must
  * be built and placed per supported ABI under `jniLibs/<abi>/librea_aapt2.so`.
  */
-export function verifyAapt2ElfAbi(elfBytes, expectedAbi) {
-  const EXPECTED_MACHINE = {
-    'arm64-v8a': 183, // EM_AARCH64
-    'armeabi-v7a': 40, // EM_ARM
-    'x86_64': 62, // EM_X86_64
+export const SUPPORTED_AAPT2_ABIS = ['arm64-v8a', 'armeabi-v7a', 'x86_64'];
+
+export function verifyAapt2ElfAbi(elfBytes, expectedAbi, options = {}) {
+  const strictSharedLib = Boolean(options && options.strictSharedLib);
+  const ABI_SPEC = {
+    'arm64-v8a': { machine: 183, elfClass: 2 }, // EM_AARCH64, ELFCLASS64
+    'armeabi-v7a': { machine: 40, elfClass: 1 }, // EM_ARM, ELFCLASS32
+    'x86_64': { machine: 62, elfClass: 2 }, // EM_X86_64, ELFCLASS64
   };
-  const expectedMachine = EXPECTED_MACHINE[expectedAbi];
-  if (!expectedMachine) {
+  const spec = ABI_SPEC[expectedAbi];
+  if (!spec) {
     return { ok: false, code: 'AAPT2_UNSUPPORTED_ABI', message: `Unsupported ABI: ${expectedAbi}` };
   }
   if (!elfBytes || elfBytes.length < 20) {
@@ -396,15 +400,204 @@ export function verifyAapt2ElfAbi(elfBytes, expectedAbi) {
   ) {
     return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: 'Missing ELF magic header.' };
   }
+  if (strictSharedLib) {
+    const elfClass = elfBytes[4];
+    const elfData = elfBytes[5];
+    const elfType = elfBytes[16] | (elfBytes[17] << 8);
+    if (elfData !== 1) {
+      return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: `Expected little-endian ELF (EI_DATA=1), got ${elfData}.` };
+    }
+    if (elfClass !== spec.elfClass) {
+      return { ok: false, code: 'AAPT2_UNSUPPORTED_ABI', message: `ELF class (${elfClass}) does not match expected ${expectedAbi} class (${spec.elfClass}).` };
+    }
+    if (elfType !== 3) {
+      return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: `Expected ELF shared library (ET_DYN=3), got e_type=${elfType}.` };
+    }
+  }
   const machine = elfBytes[18] | (elfBytes[19] << 8);
-  if (machine !== expectedMachine) {
+  if (machine !== spec.machine) {
     return {
       ok: false,
       code: 'AAPT2_UNSUPPORTED_ABI',
-      message: `ELF e_machine (${machine}) does not match expected ${expectedAbi} (${expectedMachine}).`,
+      message: `ELF e_machine (${machine}) does not match expected ${expectedAbi} (${spec.machine}).`,
     };
   }
   return { ok: true, abi: expectedAbi, machine };
+}
+
+/**
+ * Parses ELF32/ELF64 program headers and verifies every PT_LOAD segment is aligned
+ * to at least 16 KiB (16384 bytes) for Android 15+ 16 KB page-size compatibility.
+ */
+export function verifyAapt2Elf16KbAlignment(elfBytes, minAlignBytes = 16384) {
+  if (!elfBytes || elfBytes.length < 52) {
+    return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: 'ELF file too short to inspect program headers.' };
+  }
+  if (
+    elfBytes[0] !== 0x7f ||
+    elfBytes[1] !== 0x45 ||
+    elfBytes[2] !== 0x4c ||
+    elfBytes[3] !== 0x46
+  ) {
+    return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: 'Missing ELF magic header.' };
+  }
+  const elfClass = elfBytes[4];
+  const elfData = elfBytes[5];
+  if (elfData !== 1) {
+    return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: `Unsupported ELF endianness (EI_DATA=${elfData}).` };
+  }
+  const view = new DataView(elfBytes.buffer, elfBytes.byteOffset, elfBytes.byteLength);
+  let phoff;
+  let phentsize;
+  let phnum;
+  if (elfClass === 2) {
+    if (elfBytes.length < 64) {
+      return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: 'Truncated ELF64 header.' };
+    }
+    const phoffBig = view.getBigUint64(32, true);
+    if (phoffBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+      return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: 'Invalid ELF64 program header offset.' };
+    }
+    phoff = Number(phoffBig);
+    phentsize = view.getUint16(54, true);
+    phnum = view.getUint16(56, true);
+  } else if (elfClass === 1) {
+    phoff = view.getUint32(28, true);
+    phentsize = view.getUint16(42, true);
+    phnum = view.getUint16(44, true);
+  } else {
+    return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: `Unsupported ELF class (${elfClass}).` };
+  }
+
+  if (phnum === 0 || phentsize === 0 || phoff + phnum * phentsize > elfBytes.length) {
+    return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: 'Invalid or truncated ELF program header table.' };
+  }
+
+  const alignments = [];
+  for (let i = 0; i < phnum; i++) {
+    const off = phoff + i * phentsize;
+    const pType = view.getUint32(off, true);
+    if (pType !== 1) continue; // PT_LOAD
+    const pAlign = elfClass === 2 ? Number(view.getBigUint64(off + 48, true)) : view.getUint32(off + 28, true);
+    alignments.push(pAlign);
+    if (!Number.isFinite(pAlign) || pAlign < minAlignBytes) {
+      return {
+        ok: false,
+        code: 'AAPT2_ALIGNMENT_INVALID',
+        message: `PT_LOAD segment ${i} alignment (${pAlign}) is below required ${minAlignBytes} bytes (16 KiB).`,
+      };
+    }
+  }
+  if (alignments.length === 0) {
+    return { ok: false, code: 'AAPT2_LIBRARY_LOAD_FAILED', message: 'No PT_LOAD segments found in ELF shared library.' };
+  }
+  return {
+    ok: true,
+    minAlignmentBytes: Math.min(...alignments),
+    loadSegmentCount: alignments.length,
+  };
+}
+
+/**
+ * Validates and stages verified `librea_aapt2.so` artifacts into
+ * `android/app/src/main/jniLibs/<abi>/librea_aapt2.so`.
+ * Refuses stub-check bundles by default so an unlinked JNI shell can never
+ * be packaged as a functional on-device resource compiler.
+ */
+export function stageAapt2JniLibs(repoRoot = process.cwd(), sourceJniDir, options = {}) {
+  const allowStub = Boolean(options.allowStub);
+  const abis = Array.isArray(options.abis) && options.abis.length > 0
+    ? options.abis
+    : SUPPORTED_AAPT2_ABIS;
+
+  if (!sourceJniDir || !existsSync(sourceJniDir)) {
+    return {
+      ok: false,
+      code: 'AAPT2_NOT_PACKAGED',
+      message: `AAPT2 jniLibs directory not found: ${sourceJniDir || '(unset)'}`,
+    };
+  }
+
+  const manifestPath = join(sourceJniDir, 'build-manifest.json');
+  if (!existsSync(manifestPath)) {
+    return {
+      ok: false,
+      code: 'AAPT2_MANIFEST_MISSING',
+      message: 'Missing build-manifest.json provenance file in AAPT2 jniLibs directory.',
+    };
+  }
+
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  if (!manifest.functionalBackendLinked && !allowStub) {
+    return {
+      ok: false,
+      code: 'AAPT2_BACKEND_NOT_LINKED',
+      message: `Refusing to stage non-functional AAPT2 bundle (mode=${manifest.mode || 'unknown'}). Link real AOSP prebuilts before packaging.`,
+    };
+  }
+  if (manifest.functionalBackendLinked && (!manifest.aapt2Revision || manifest.aapt2Revision === 'unset')) {
+    return {
+      ok: false,
+      code: 'AAPT2_REVISION_MISMATCH',
+      message: 'Functional AAPT2 bundle is missing a pinned aapt2Revision in build-manifest.json.',
+    };
+  }
+
+  const byAbi = new Map();
+  for (const entry of Array.isArray(manifest.libraries) ? manifest.libraries : []) {
+    byAbi.set(entry.abi, entry);
+  }
+
+  const verified = [];
+  for (const abi of abis) {
+    const soPath = join(sourceJniDir, abi, 'librea_aapt2.so');
+    if (!existsSync(soPath)) {
+      return {
+        ok: false,
+        code: 'AAPT2_NOT_PACKAGED',
+        message: `Missing librea_aapt2.so for required ABI ${abi}.`,
+      };
+    }
+    const bytes = readFileSync(soPath);
+    const abiRes = verifyAapt2ElfAbi(bytes, abi, { strictSharedLib: true });
+    if (!abiRes.ok) return abiRes;
+    const alignRes = verifyAapt2Elf16KbAlignment(bytes);
+    if (!alignRes.ok) return alignRes;
+
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const meta = byAbi.get(abi);
+    if (!meta || meta.sha256 !== sha256) {
+      return {
+        ok: false,
+        code: 'AAPT2_CHECKSUM_MISMATCH',
+        message: `SHA-256 mismatch for ${abi}/librea_aapt2.so against build-manifest.json.`,
+      };
+    }
+    verified.push({ abi, soPath, bytes, sha256, minAlignmentBytes: alignRes.minAlignmentBytes });
+  }
+
+  const destBase = join(repoRoot, 'android', 'app', 'src', 'main', 'jniLibs');
+  const staged = [];
+  for (const item of verified) {
+    const destDir = join(destBase, item.abi);
+    mkdirSync(destDir, { recursive: true });
+    const destPath = join(destDir, 'librea_aapt2.so');
+    writeFileSync(destPath, item.bytes);
+    staged.push({
+      abi: item.abi,
+      destPath,
+      sha256: item.sha256,
+      minAlignmentBytes: item.minAlignmentBytes,
+    });
+  }
+
+  return {
+    ok: true,
+    mode: manifest.mode,
+    functionalBackendLinked: Boolean(manifest.functionalBackendLinked),
+    aapt2Revision: manifest.aapt2Revision,
+    staged,
+  };
 }
 export function patchAppApkBuildDependencies(content, options = {}) {
   const apksigVersion = resolveApksigVersion(options.apksigVersion);

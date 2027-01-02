@@ -20,3 +20,5 @@ export * from './specialistRegistry.ts';
 export * from './hierarchicalTaskGraph.ts';
 export * from './warRoomClient.ts';
 export * from './completionEvidence.ts';
+export * from './rebuildRoutingPolicy.ts';
+

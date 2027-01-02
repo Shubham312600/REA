@@ -250,6 +250,9 @@ export function createRebuildJobRunner(options: RebuildJobRunnerOptions) {
             return;
           }
           applyPayload.overlayArtifactRelativePath = resolvedOverlay.data.relativePath;
+          if (job.overlayManifestSha256 && job.overlayManifestSha256.trim()) {
+            applyPayload.overlayManifestSha256 = job.overlayManifestSha256.trim().toLowerCase();
+          }
         } else if (hasInlineEdits) {
           applyPayload.edits = job.edits;
         }

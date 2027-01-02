@@ -75,6 +75,7 @@ import {
   getCodespaceWorkerHealthClient,
   listCodespacesClient,
   resolveCodespaceAuthHeaders,
+  resolveCodespaceAuthToken,
   runCodespaceWorkerStageClient,
   startCodespaceClient,
   stopCodespaceClient,
@@ -104,6 +105,13 @@ import {
   createNativeApkBuildBridge,
   type NativeApkBuildBridge,
 } from '../apkBuild/nativeApkBuildBridge';
+import {
+  normalizeAndValidateStageArgs,
+  persistVerifiedApkToBuildHistory,
+  uploadWorkingCopyOverlayToCodespace,
+  validateDownloadedApkBytes,
+} from './codespaceToolHelpers';
+import type { BuildPersistenceStore } from '../apkBuild/buildPersistenceStore';
 import { REA_EDITABLE_FORMATS, redactPotentialSecrets, truncateToolText } from './reaAgentTools';
 
 export interface ReaToolExecutionContext {
@@ -130,6 +138,10 @@ export interface ReaToolExecutionContext {
   signal?: AbortSignal;
   /** Optional caller auth token provider (Firebase ID token or in-memory Team AI session token). */
   getAuthToken?: CodespaceAuthTokenProvider;
+  /** Optional build persistence store override for build-history writes on APK download. */
+  buildPersistence?: BuildPersistenceStore;
+  /** Trusted runtime caller identity for rebuild attribution (never read from model tool args). */
+  caller?: 'chat_ai' | 'team_ai';
   /** Optional live Multi-Agent Team backend hooks so Chat AI can fetch fresh server runs/reports. */
   teamRunProvider?: {
     listRuns?: () => Promise<RunRecord[]>;
@@ -2460,12 +2472,14 @@ export async function executeReaTool(
 
       case 'codespace_list': {
         const repoFilter = asString(args.repo).trim() || undefined;
-        const res = await listCodespacesClient(repoFilter);
+        const authToken = await resolveCodespaceAuthToken(ctx.getAuthToken);
+        const res = await listCodespacesClient(repoFilter, authToken);
         if (!res.ok) {
+          const safeError = redactPotentialSecrets(res.message);
           return {
             ok: false,
             summary: `Could not list GitHub Codespaces (${res.code}).`,
-            data: { code: res.code, error: res.message, status: res.status },
+            data: { code: res.code, error: safeError, status: res.status },
           };
         }
         return {
@@ -2491,12 +2505,14 @@ export async function executeReaTool(
             data: { error: 'Provide the exact Codespace name from codespace_list.' },
           };
         }
-        const res = await getCodespaceStatusClient(codespaceName);
+        const authToken = await resolveCodespaceAuthToken(ctx.getAuthToken);
+        const res = await getCodespaceStatusClient(codespaceName, authToken);
         if (!res.ok) {
+          const safeError = redactPotentialSecrets(res.message);
           return {
             ok: false,
             summary: `Could not fetch status for "${codespaceName}" (${res.code}).`,
-            data: { code: res.code, error: res.message, status: res.status },
+            data: { code: res.code, error: safeError, status: res.status },
           };
         }
         return {
@@ -2516,12 +2532,14 @@ export async function executeReaTool(
           };
         }
         ctx.onToolProgress?.(`Starting Codespace ${codespaceName}…`);
-        const res = await startCodespaceClient(codespaceName);
+        const authToken = await resolveCodespaceAuthToken(ctx.getAuthToken);
+        const res = await startCodespaceClient(codespaceName, authToken);
         if (!res.ok) {
+          const safeError = redactPotentialSecrets(res.message);
           return {
             ok: false,
             summary: `Could not start Codespace "${codespaceName}" (${res.code}).`,
-            data: { code: res.code, error: res.message, status: res.status },
+            data: { code: res.code, error: safeError, status: res.status },
           };
         }
         ctx.recordActivity('AI Started Codespace', `${res.data.name} → ${res.data.state}`);
@@ -2548,12 +2566,14 @@ export async function executeReaTool(
           };
         }
         ctx.onToolProgress?.(`Stopping Codespace ${codespaceName}…`);
-        const res = await stopCodespaceClient(codespaceName);
+        const authToken = await resolveCodespaceAuthToken(ctx.getAuthToken);
+        const res = await stopCodespaceClient(codespaceName, authToken);
         if (!res.ok) {
+          const safeError = redactPotentialSecrets(res.message);
           return {
             ok: false,
             summary: `Could not stop Codespace "${codespaceName}" (${res.code}).`,
-            data: { code: res.code, error: res.message, status: res.status },
+            data: { code: res.code, error: safeError, status: res.status },
           };
         }
         ctx.recordActivity('AI Stopped Codespace', `${res.data.name} → ${res.data.state}`);
@@ -2565,12 +2585,14 @@ export async function executeReaTool(
       }
 
       case 'codespace_worker_health': {
-        const res = await getCodespaceWorkerHealthClient();
+        const authToken = await resolveCodespaceAuthToken(ctx.getAuthToken);
+        const res = await getCodespaceWorkerHealthClient(authToken);
         if (!res.ok) {
+          const safeError = redactPotentialSecrets(res.message);
           return {
             ok: false,
             summary: `Could not reach Codespace rebuild worker (${res.code}).`,
-            data: { code: res.code, error: res.message, status: res.status },
+            data: { code: res.code, error: safeError, status: res.status },
           };
         }
         return {
@@ -2583,18 +2605,20 @@ export async function executeReaTool(
       }
 
       case 'codespace_run_rebuild_stage': {
-        const stage = asString(args.stage).trim().toUpperCase();
-        if (!stage) {
+        const rawStageCheck = asString(args.stage).trim().toUpperCase();
+        if (!rawStageCheck) {
           return {
             ok: false,
             summary: 'Missing rebuild stage.',
-            data: { error: 'Provide an allowlisted stage name (for example DECODE_AND_STAGE or VERIFY_OUTPUT).' },
+            data: { code: 'INVALID_STAGE', error: 'Provide an allowlisted stage name (for example DECODE_AND_STAGE or VERIFY_OUTPUT).' },
           };
         }
         const project = resolveProject(ctx, args.projectId);
         const projectId = asString(args.projectId).trim() || project?.id || '';
         const sourceApkSha256 =
-          asString(args.sourceApkSha256).trim() || project?.fileMetadata.sha256Hex || '';
+          asString(args.sourceApkSha256).trim().toLowerCase() ||
+          project?.fileMetadata.sha256Hex?.toLowerCase() ||
+          '';
         if (!projectId || !/^[a-f0-9]{64}$/.test(sourceApkSha256)) {
           return {
             ok: false,
@@ -2604,22 +2628,31 @@ export async function executeReaTool(
             },
           };
         }
-        const stageOptions =
-          args.options && typeof args.options === 'object' && !Array.isArray(args.options)
-            ? (args.options as Record<string, unknown>)
-            : {};
+        const normalizedStage = normalizeAndValidateStageArgs(rawStageCheck, args);
+        if (!normalizedStage.ok) {
+          return {
+            ok: false,
+            summary: `Invalid rebuild stage request (${normalizedStage.code}): ${normalizedStage.message}`,
+            data: { code: normalizedStage.code, error: normalizedStage.message },
+          };
+        }
+        const stage = normalizedStage.stage;
         ctx.onToolProgress?.(`Running Codespace rebuild stage ${stage}…`);
+        const authToken = await resolveCodespaceAuthToken(ctx.getAuthToken);
         const res = await runCodespaceWorkerStageClient({
           stage,
           projectId,
           sourceApkSha256,
-          options: stageOptions,
+          options: normalizedStage.options,
+          authToken,
+          signal: ctx.signal,
         });
         if (!res.ok) {
+          const safeError = redactPotentialSecrets(res.message);
           return {
             ok: false,
             summary: `Rebuild stage "${stage}" failed (${res.code}).`,
-            data: { code: res.code, error: res.message, status: res.status },
+            data: { code: res.code, error: safeError, status: res.status },
           };
         }
         ctx.recordActivity('AI Ran Worker Rebuild Stage', `${res.data.stage} (${projectId})`);
@@ -2701,6 +2734,106 @@ export async function executeReaTool(
         };
       }
 
+      case 'codespace_upload_working_copy_overlay': {
+        const project = resolveProject(ctx, args.projectId);
+        if (!project) {
+          return {
+            ok: false,
+            summary: 'No active APK project selected to bundle overlay revisions.',
+            data: { code: 'PROJECT_NOT_SELECTED', error: 'Import or select an APK project first.' },
+          };
+        }
+        const sourceApkSha256 = project.fileMetadata.sha256Hex?.trim().toLowerCase() || '';
+        if (!/^[a-f0-9]{64}$/.test(sourceApkSha256)) {
+          return {
+            ok: false,
+            summary: `Project "${project.name}" is missing a valid 64-char sourceApkSha256.`,
+            data: { code: 'INVALID_SOURCE_HASH', error: 'Re-import the APK so its SHA-256 digest is recorded.' },
+          };
+        }
+        const allRevs = await editorStorage.getRevisions(project.id);
+        const requestedIds = Array.isArray(args.revisionIds)
+          ? new Set(args.revisionIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim()))
+          : null;
+        let selectedRevs: WorkingCopyRevision[];
+        if (requestedIds && requestedIds.size > 0) {
+          const byId = new Map(allRevs.map((r) => [r.revisionId, r]));
+          const missingIds = [...requestedIds].filter((id) => !byId.has(id));
+          if (missingIds.length > 0) {
+            return {
+              ok: false,
+              summary: `Requested revision ID(s) not found in IndexedDB: ${missingIds.join(', ')}.`,
+              data: { code: 'STALE_OR_MISSING_REVISION', missingRevisionIds: missingIds },
+            };
+          }
+          selectedRevs = [...requestedIds].map((id) => byId.get(id)!);
+        } else {
+          const latestByPath = new Map<string, WorkingCopyRevision>();
+          for (const rev of allRevs) {
+            const existing = latestByPath.get(rev.artifactPath);
+            if (!existing || rev.workingRevisionNumber >= existing.workingRevisionNumber) {
+              latestByPath.set(rev.artifactPath, rev);
+            }
+          }
+          selectedRevs = [...latestByPath.values()];
+        }
+        const deletedPaths = Array.isArray(args.deletedPaths)
+          ? args.deletedPaths.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim())
+          : [];
+        const preservedUnknownPaths = Array.isArray(args.preservedUnknownPaths)
+          ? args.preservedUnknownPaths.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim())
+          : [];
+        const rawSnapshotId = asString(args.snapshotId).trim();
+        const snapshotId = rawSnapshotId || `snap_${sourceApkSha256.slice(0, 12)}`;
+        const chunkSizeRaw = typeof args.chunkSizeBytes === 'number' ? args.chunkSizeBytes : undefined;
+
+        ctx.onToolProgress?.(`Packing and uploading working-copy overlay (${selectedRevs.length} file(s))…`);
+        const overlayRes = await uploadWorkingCopyOverlayToCodespace({
+          projectId: project.id,
+          snapshotId,
+          sourceApkSha256,
+          revisions: selectedRevs,
+          deletedPaths,
+          preservedUnknownPaths,
+          chunkSizeBytes: chunkSizeRaw,
+          signal: ctx.signal,
+          getAuthToken: ctx.getAuthToken,
+          onProgress: (p) => {
+            if (p.phase === 'uploading' && p.totalChunks) {
+              ctx.onToolProgress?.(`Uploading overlay chunk ${p.chunkIndex}/${p.totalChunks} (${p.percent}%)…`);
+              ctx.onToolProgressDetail?.({ message: `Uploading overlay (${p.percent}%)…`, percent: p.percent });
+            }
+          },
+        });
+        if (!overlayRes.ok) {
+          const safeError = redactPotentialSecrets(overlayRes.message);
+          return {
+            ok: false,
+            summary: `Failed to upload working-copy overlay (${overlayRes.code}): ${safeError}`,
+            data: { code: overlayRes.code, error: safeError, status: overlayRes.status },
+          };
+        }
+        ctx.recordActivity(
+          'AI Uploaded Working-Copy Overlay',
+          `${overlayRes.overlayArtifactId} (${overlayRes.entryCount} entries, ${overlayRes.byteSize} bytes)`,
+        );
+        return {
+          ok: true,
+          summary: `Uploaded overlay.zip (${overlayRes.byteSize} bytes, ${overlayRes.entryCount} entries, ${overlayRes.chunkCount} chunk(s)). Pass overlayArtifactId "${overlayRes.overlayArtifactId}" and overlayManifestSha256 "${overlayRes.overlayManifestSha256}" to APPLY_EDITS or start_apk_rebuild.`,
+          data: {
+            overlayArtifactId: overlayRes.overlayArtifactId,
+            overlayManifestSha256: overlayRes.overlayManifestSha256,
+            snapshotId: overlayRes.snapshotId,
+            sourceApkSha256: overlayRes.sourceApkSha256,
+            byteSize: overlayRes.byteSize,
+            entryCount: overlayRes.entryCount,
+            revisionIds: overlayRes.revisionIds,
+            chunkCount: overlayRes.chunkCount,
+            sha256Hex: overlayRes.sha256Hex,
+          },
+        };
+      }
+
       case 'codespace_download_artifact': {
         const artifactId = asString(args.artifactId).trim();
         if (!artifactId) {
@@ -2711,6 +2844,9 @@ export async function executeReaTool(
           };
         }
         const expectedSha256 = asString(args.expectedSha256).trim() || undefined;
+        const project = resolveProject(ctx, args.projectId);
+        const targetProjectId = asString(args.projectId).trim() || project?.id || '';
+        const sourceApkSha256 = project?.fileMetadata.sha256Hex?.toLowerCase() || '';
         ctx.onToolProgress?.(`Downloading artifact ${artifactId}…`);
         const downloaded = await downloadAndVerifyCodespaceArtifact({
           artifactId,
@@ -2736,25 +2872,74 @@ export async function executeReaTool(
             summary: detail
               ? `Failed to download/verify artifact "${artifactId}" (${downloaded.code}): ${detail}`
               : `Failed to download/verify artifact "${artifactId}" (${downloaded.code}).`,
-            data: { code: downloaded.code, error: downloaded.message, status: downloaded.status },
+            data: { code: downloaded.code, error: redactPotentialSecrets(downloaded.message), status: downloaded.status },
           };
         }
-        const savedLocally = saveBytesAsBrowserDownload(
-          downloaded.bytes,
-          downloaded.fileName,
-          downloaded.contentType,
-        );
+
+        const apkCheck = validateDownloadedApkBytes(downloaded.bytes, downloaded.contentType);
+        if (!apkCheck.ok) {
+          return {
+            ok: false,
+            summary: `Downloaded artifact "${artifactId}" failed APK validation (${apkCheck.code}): ${apkCheck.message}`,
+            data: { code: apkCheck.code, error: apkCheck.message },
+          };
+        }
+
+        const signerCertSha256 = asString(args.signerCertSha256).trim() || null;
+        const schemesApplied = Array.isArray(args.schemesApplied)
+          ? args.schemesApplied.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          : [];
+        const persistRes = targetProjectId
+          ? await persistVerifiedApkToBuildHistory({
+              projectId: targetProjectId,
+              sourceApkSha256: sourceApkSha256 || downloaded.sha256Hex,
+              sourcePackageName: project?.packageNameHint ?? null,
+              artifactId,
+              fileName: downloaded.fileName,
+              outputSha256Hex: downloaded.sha256Hex,
+              byteSize: downloaded.byteSize,
+              signerCertSha256,
+              schemesApplied,
+              signingProfileId: asString(args.signingProfileId).trim() || null,
+              verifiedIndependently: args.verifiedIndependently === true,
+              persistence: ctx.buildPersistence,
+            })
+          : {
+              persisted: false,
+              buildHistoryJobId: null,
+              readyForInstallQueue: false,
+              quotaExceeded: false,
+              error: 'No project selected for build-history persistence.',
+            };
+
+        const savedLocally =
+          args.skipBrowserDownload === true
+            ? false
+            : saveBytesAsBrowserDownload(
+                downloaded.bytes,
+                downloaded.fileName,
+                downloaded.contentType,
+              );
         ctx.recordActivity('AI Downloaded Built APK', `${downloaded.fileName} (${downloaded.byteSize} bytes)`);
+        const persistNote = persistRes.persisted
+          ? `persisted to build history (${persistRes.buildHistoryJobId})`
+          : persistRes.quotaExceeded
+            ? 'NOT persisted to build history (storage quota exceeded)'
+            : `NOT persisted to build history (${persistRes.error ?? 'unknown error'})`;
         return {
           ok: true,
-          summary: savedLocally
-            ? `Downloaded and SHA-256 verified "${downloaded.fileName}" (${downloaded.byteSize} bytes); local save triggered.`
-            : `Downloaded and SHA-256 verified "${downloaded.fileName}" (${downloaded.byteSize} bytes).`,
+          summary: `Downloaded and verified "${downloaded.fileName}" (${downloaded.byteSize} bytes); ${persistNote}${savedLocally ? '; local browser download triggered' : ''}.`,
           data: {
             artifactId,
             fileName: downloaded.fileName,
             byteSize: downloaded.byteSize,
             sha256Hex: downloaded.sha256Hex,
+            contentType: downloaded.contentType,
+            persistedToBuildHistory: persistRes.persisted,
+            buildHistoryJobId: persistRes.buildHistoryJobId,
+            readyForInstallQueue: persistRes.readyForInstallQueue,
+            quotaExceeded: persistRes.quotaExceeded,
+            ...(persistRes.error ? { persistenceError: persistRes.error } : {}),
             savedLocally,
           },
         };
@@ -2781,10 +2966,12 @@ export async function executeReaTool(
           { 'Content-Type': 'application/json' },
           ctx.getAuthToken,
         );
+        const initiatedBy: 'chat_ai' | 'team_ai' =
+          ctx.caller === 'team_ai' ? 'team_ai' : 'chat_ai';
         const payload: Record<string, unknown> = {
           projectId,
           sourceApkSha256,
-          initiatedBy: 'chat_ai',
+          initiatedBy,
           mode: asString(args.mode).trim() === 'incremental' ? 'incremental' : 'clean',
           targetFormat:
             asString(args.targetFormat).trim() === 'split_apks' ? 'split_apks' : 'single_apk',
@@ -2801,6 +2988,8 @@ export async function executeReaTool(
         }
         const overlayArtifactId = asString(args.overlayArtifactId).trim();
         if (overlayArtifactId) payload.overlayArtifactId = overlayArtifactId;
+        const overlayManifestSha256 = asString(args.overlayManifestSha256).trim().toLowerCase();
+        if (overlayManifestSha256) payload.overlayManifestSha256 = overlayManifestSha256;
         const smaliDirRelativePath = asString(args.smaliDirRelativePath).trim();
         if (smaliDirRelativePath) payload.smaliDirRelativePath = smaliDirRelativePath;
         if (args.allowUnsignedOutput === true) payload.allowUnsignedOutput = true;
@@ -2821,10 +3010,11 @@ export async function executeReaTool(
         });
         const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
         if (!res.ok || !json.ok) {
+          const safeError = redactPotentialSecrets(String(json.message ?? ''));
           return {
             ok: false,
             summary: `Could not queue shared APK rebuild (${String(json.code ?? res.status)}).`,
-            data: { code: json.code, error: json.message, status: res.status },
+            data: { code: json.code, error: safeError || undefined, status: res.status },
           };
         }
         const build = json.build as { buildId?: string; status?: string } | undefined;

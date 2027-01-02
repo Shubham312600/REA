@@ -85,6 +85,7 @@ export interface RebuildJobSubmission {
   correlationId?: string;
   callbackUrl?: string;
   overlayArtifactId?: string;
+  overlayManifestSha256?: string;
   edits?: Array<Record<string, unknown>>;
   allowUnsignedOutput?: boolean;
   splitEntries?: Array<Record<string, unknown>>;
@@ -140,6 +141,7 @@ export interface RebuildJobRecord {
   correlationId?: string | null;
   callbackUrl?: string | null;
   overlayArtifactId?: string | null;
+  overlayManifestSha256?: string | null;
   edits?: Array<Record<string, unknown>>;
   allowUnsignedOutput?: boolean;
   splitEntries?: Array<Record<string, unknown>>;

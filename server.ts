@@ -1515,7 +1515,7 @@ async function startServer() {
       res.status(err.status).json({
         ok: false,
         code: err.code,
-        message: err.message,
+        message: redactPotentialSecrets(err.message).slice(0, 320),
       });
       return;
     }

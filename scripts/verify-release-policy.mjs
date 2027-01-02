@@ -36,6 +36,69 @@ export function validateVersionParity(repoRoot = process.cwd()) {
   return { versionName, versionCode };
 }
 
+export function validateLockfileParity(repoRoot = process.cwd(), { requireLockfile = false } = {}) {
+  const pkgPath = join(repoRoot, 'package.json');
+  const lockPath = join(repoRoot, 'package-lock.json');
+
+  if (!existsSync(lockPath)) {
+    if (requireLockfile) {
+      throw new Error(
+        'Missing package-lock.json (required for reproducible npm ci installs). Run "npm install --package-lock-only && npm ci" in the git checkout.',
+      );
+    }
+    return { checked: false, reason: 'LOCKFILE_ABSENT' };
+  }
+
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+  const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
+  const pkgName = String(pkg.name ?? '').trim();
+  const pkgVersion = String(pkg.version ?? '').trim();
+
+  const lockfileVersion = Number(lock.lockfileVersion);
+  if (!Number.isFinite(lockfileVersion) || lockfileVersion < 2) {
+    throw new Error(
+      `Unsupported package-lock.json lockfileVersion (${String(lock.lockfileVersion)}). Expected lockfileVersion >= 2. Run "npm install --package-lock-only && npm ci".`,
+    );
+  }
+
+  const lockVersion = String(lock.version ?? '').trim();
+  if (lockVersion !== pkgVersion) {
+    throw new Error(
+      `Lockfile version mismatch: package.json has "${pkgVersion}" but package-lock.json root version has "${lockVersion}". Run "npm install --package-lock-only && npm ci" to resync.`,
+    );
+  }
+
+  const rootEntry = lock.packages && typeof lock.packages === 'object' ? lock.packages[''] : undefined;
+  if (rootEntry && typeof rootEntry === 'object') {
+    const rootPkgVersion = String(rootEntry.version ?? '').trim();
+    if (rootPkgVersion !== pkgVersion) {
+      throw new Error(
+        `Lockfile packages[""].version mismatch: package.json has "${pkgVersion}" but package-lock.json packages[""].version has "${rootPkgVersion}". Run "npm install --package-lock-only && npm ci" to resync.`,
+      );
+    }
+    const rootPkgName = String(rootEntry.name ?? '').trim();
+    if (pkgName && rootPkgName && rootPkgName !== pkgName) {
+      throw new Error(
+        `Lockfile packages[""].name mismatch: package.json has "${pkgName}" but package-lock.json packages[""].name has "${rootPkgName}". Run "npm install --package-lock-only && npm ci" to resync.`,
+      );
+    }
+  }
+
+  const lockName = String(lock.name ?? '').trim();
+  if (pkgName && lockName && lockName !== pkgName) {
+    throw new Error(
+      `Lockfile name mismatch: package.json has "${pkgName}" but package-lock.json name has "${lockName}". Run "npm install --package-lock-only && npm ci" to resync.`,
+    );
+  }
+
+  return {
+    checked: true,
+    lockfileVersion,
+    version: lockVersion,
+    name: lockName || pkgName,
+  };
+}
+
 export function validateReleaseTag(rawTag, expectedVersion) {
   const tag = String(rawTag ?? '').trim();
   const match = SEMVER_TAG_RE.exec(tag);
@@ -108,6 +171,8 @@ function parseArgs(argv) {
       args.tag = argv[++i];
     } else if (token === '--scan-secrets') {
       args.scanSecrets = true;
+    } else if (token === '--require-lockfile') {
+      args.requireLockfile = true;
     } else if (token === '--actual-cert-sha256' && i + 1 < argv.length) {
       args.actualCert = argv[++i];
     } else if (token === '--expected-cert-sha256' && i + 1 < argv.length) {
@@ -123,6 +188,16 @@ export function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   const repoRoot = process.cwd();
   const { versionName, versionCode } = validateVersionParity(repoRoot);
+  const lockResult = validateLockfileParity(repoRoot, {
+    requireLockfile: Boolean(args.requireLockfile),
+  });
+  if (lockResult.checked) {
+    console.log(
+      `Lockfile parity verified: ${lockResult.version} (lockfileVersion=${lockResult.lockfileVersion}).`,
+    );
+  } else {
+    console.log('Lockfile parity check skipped: package-lock.json is not present in this checkout.');
+  }
 
   if (args.scanSecrets) {
     const files = collectRepoFiles(repoRoot, repoRoot);

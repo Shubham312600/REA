@@ -11,14 +11,18 @@ import {
   evaluateIndependentReviewerGate,
   evaluateTaskCompletionEvidence,
   formatDuration,
+  formatStagePlanSummary,
   getAgentDefinition,
+  inferEditFlagsFromRequestText,
   isHumanApproverId,
   isTerminalRunStatus,
   isTerminalTaskStatus,
   readWorkforceFeatureFlagsFromEnv,
+  planCodespaceRebuildStages,
   recordTaskCompleted,
   recordTaskPaused,
   recordTaskStarted,
+  resolveRebuildRoute,
   selectAgentsForRequest,
   transitionRunStatus,
   validateCreateRunRequest,
@@ -627,7 +631,24 @@ export class MultiAgentOrchestrator {
         /\b(codespace|codespace_worker_health|codespace_run_rebuild_stage|remote worker)\b/i.test(
           reqText,
         );
-      const preferNativeJvm = mentionsNativeBuild && !explicitlyRequestsCodespace;
+      const explicitMode =
+        mentionsNativeBuild && !explicitlyRequestsCodespace
+          ? 'local_pure_jvm'
+          : explicitlyRequestsCodespace
+            ? 'codespace'
+            : null;
+      const editFlags = inferEditFlagsFromRequestText(reqText);
+      const route = resolveRebuildRoute({
+        ...editFlags,
+        explicitMode,
+      });
+      const preferNativeJvm = route.executionMode === 'local_pure_jvm';
+      const stagePlan = planCodespaceRebuildStages(editFlags);
+      const stageSummary = formatStagePlanSummary(stagePlan);
+      const fallbackClause = route.requiresAapt2
+        ? ' Because this request includes resource/manifest edits requiring AAPT2, do NOT fall back to on-device pure-JVM unless librea_aapt2.so is verified LOCAL_RESOURCE_TOOLCHAIN_READY.'
+        : ' If codespace_worker_health fails with WORKER_UNREACHABLE on Android for a Smali-only edit, you may instead run the verified on-device pure-JVM pipeline (native_check_toolchain -> native_stage_snapshot -> native_assemble_smali -> native_package_apk -> native_zipalign_apk -> native_list_keystore_aliases -> native_sign_apk -> native_verify_apk).';
+      const blockerNote = route.blocker ? ` Blocker: ${route.blocker}` : '';
 
       tasks.push(
         preferNativeJvm
@@ -635,7 +656,7 @@ export class MultiAgentOrchestrator {
               taskId: 'task_dev_compile',
               agent: 'developer',
               title: 'Compile, Align, Sign & Verify APK',
-              objective: `Run the on-device pure-JVM rebuild pipeline to completion without stopping early: (1) probe native_check_toolchain and confirm dexAndSignReady, (2) stage the active APK (and any Smali working-copy files via files[]) with native_stage_snapshot and use the returned snapshotRelativePath values (e.g. "staging/base.apk"), (3) assemble Smali with native_assemble_smali, (4) package via native_package_apk (keep resources.arsc uncompressed and strip stale META-INF signatures), (5) align via native_zipalign_apk (4-byte + 16 KiB), (6) list keystore aliases via native_list_keystore_aliases (or create one via native_generate_keystore_key if none exists), (7) sign via native_sign_apk (v2/v3; approval required in non-Level-4 modes, already policy-authorized at Level 4 for passwordless ANDROID_KEYSTORE aliases), and (8) verify via native_verify_apk. Report checksums, signer certificate SHA-256, and verified signing schemes. Request: ${reqText.slice(0, 300)}`,
+              objective: `Run the on-device pure-JVM rebuild pipeline to completion without stopping early: (1) probe native_check_toolchain and confirm dexAndSignReady, (2) stage the active APK (and any Smali working-copy files via files[]) with native_stage_snapshot and use the returned snapshotRelativePath values (e.g. "staging/base.apk"), (3) assemble Smali with native_assemble_smali, (4) package via native_package_apk (keep resources.arsc uncompressed and strip stale META-INF signatures), (5) align via native_zipalign_apk (4-byte + 16 KiB), (6) list keystore aliases via native_list_keystore_aliases (or create one via native_generate_keystore_key if none exists), (7) sign via native_sign_apk (v2/v3; approval required in non-Level-4 modes, already policy-authorized at Level 4 for passwordless ANDROID_KEYSTORE aliases), and (8) verify via native_verify_apk. Report checksums, signer certificate SHA-256, and verified signing schemes. Route reason: ${route.reason}${blockerNote} Request: ${reqText.slice(0, 300)}`,
               dependsOn: [devId],
               priority: 'high',
               readOnly: false,
@@ -646,7 +667,7 @@ export class MultiAgentOrchestrator {
               taskId: 'task_dev_compile',
               agent: 'developer',
               title: 'Compile, Align, Sign & Verify APK',
-              objective: `Probe codespace_worker_health first, call codespace_upload_active_apk to upload the active APK from IndexedDB in verified chunks, then run the allowlisted Codespace rebuild pipeline (DECODE_AND_STAGE with inputArtifactId -> APPLY_EDITS -> PACKAGE_APK -> ZIPALIGN -> SIGN_APK with signingProfileId "${signingProfileId}" and registerOutputArtifact: true -> VERIFY_OUTPUT) using exact option keys, download the verified build via codespace_download_artifact, and report the output APK path, SHA-256 digest, signer certificate SHA-256, and verified signing schemes. If codespace_worker_health fails with WORKER_UNREACHABLE on Android for a Smali-only edit, you may instead run the verified on-device pure-JVM pipeline (native_check_toolchain -> native_stage_snapshot -> native_assemble_smali -> native_package_apk -> native_zipalign_apk -> native_list_keystore_aliases -> native_sign_apk -> native_verify_apk). Request: ${reqText.slice(0, 300)}`,
+              objective: `Probe codespace_worker_health first, call codespace_upload_active_apk to upload the active APK from IndexedDB in verified chunks, then run the allowlisted Codespace rebuild pipeline (${stagePlan.requiredStages.join(' -> ')}, passing inputArtifactId to DECODE_AND_STAGE and signingProfileId "${signingProfileId}" with registerOutputArtifact: true to SIGN_APK) using exact option keys, download the verified build via codespace_download_artifact, and report the output APK path, SHA-256 digest, signer certificate SHA-256, and verified signing schemes. ${stageSummary}${fallbackClause} Route reason: ${route.reason}${blockerNote} Request: ${reqText.slice(0, 300)}`,
               dependsOn: [devId],
               priority: 'high',
               readOnly: false,
@@ -1523,10 +1544,13 @@ export class MultiAgentOrchestrator {
 
       if (functionCalls.length === 0) {
         if (task.taskId === 'task_dev_compile' && round + 1 < maxRounds && missingToolNudges < maxMissingToolNudges) {
+          const taskEditFlags = inferEditFlagsFromRequestText(run.userRequest);
+          const taskStagePlan = planCodespaceRebuildStages(taskEditFlags);
           const interimCheck = evaluateTaskCompletionEvidence({
             taskId: task.taskId,
             requiredTools: task.requiredTools,
             executions: observedToolExecutions,
+            editFlags: taskEditFlags,
           });
           if (
             !interimCheck.ok &&
@@ -1574,7 +1598,7 @@ export class MultiAgentOrchestrator {
             if (interimCheck.missingStages.length > 0) {
               missingParts.push(`stages: ${interimCheck.missingStages.join(', ')}`);
             }
-            const nudgeText = `You stopped before executing all required Codespace build tools and stages. Missing ${missingParts.join('; ')}. Pass inputArtifactId from codespace_upload_active_apk to DECODE_AND_STAGE, execute PACKAGE_APK, ZIPALIGN, SIGN_APK (with registerOutputArtifact: true), and VERIFY_OUTPUT, and finish by calling codespace_download_artifact with the signed artifactId. Continue now by calling the next required tool, or if genuinely blocked explain the exact tool error.`;
+            const nudgeText = `You stopped before executing all required Codespace build tools and stages. Missing ${missingParts.join('; ')}. ${formatStagePlanSummary(taskStagePlan)} Pass inputArtifactId from codespace_upload_active_apk to DECODE_AND_STAGE, pass registerOutputArtifact: true to SIGN_APK, and finish by calling codespace_download_artifact with the signed artifactId. Continue now by calling the next required tool, or if genuinely blocked explain the exact tool error.`;
             workingSteps.push({
               type: 'user_input',
               content: [{ type: 'text', text: nudgeText }],
@@ -1773,6 +1797,9 @@ export class MultiAgentOrchestrator {
       taskId: task.taskId,
       requiredTools: task.requiredTools,
       executions: observedToolExecutions,
+      ...(task.taskId === 'task_dev_compile'
+        ? { editFlags: inferEditFlagsFromRequestText(run.userRequest) }
+        : {}),
     });
 
     if (!completionCheck.ok) {

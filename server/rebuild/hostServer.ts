@@ -824,6 +824,14 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
             });
             return;
           }
+          if (projectId && resolvedOverlay.data.projectId !== projectId) {
+            sendJson(res, 403, {
+              ok: false,
+              code: 'PROJECT_SCOPE_MISMATCH',
+              message: 'Referenced overlayArtifactId belongs to a different project.',
+            });
+            return;
+          }
           stagePayload.overlayArtifactRelativePath = resolvedOverlay.data.relativePath;
         }
 

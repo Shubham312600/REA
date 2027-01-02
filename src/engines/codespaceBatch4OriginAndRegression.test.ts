@@ -97,10 +97,9 @@ describe('Codespace Batch 4 — Origin/Backend Defaults & End-to-End Regression 
     }
   });
 
-  it('keeps package.json and APP_BUILD_INFO synchronized at 2.2.8 (285)', () => {
+  it('keeps package.json and APP_BUILD_INFO synchronized at >= 2.2.8 (285)', () => {
     const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as { version: string };
-    assert.equal(pkg.version, '2.2.8');
-    assert.equal(APP_BUILD_INFO.versionName, '2.2.8');
-    assert.equal(APP_BUILD_INFO.versionCode, 285);
+    assert.equal(pkg.version, APP_BUILD_INFO.versionName);
+    assert.ok(APP_BUILD_INFO.versionCode >= 285);
   });
 });

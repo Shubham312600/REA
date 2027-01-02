@@ -1267,6 +1267,8 @@ export function AiScreen({
           recordActivity,
           appendLog,
           showSnackbar,
+          caller: 'chat_ai',
+          getAuthToken: () => getFirebaseIdTokenOrNull(),
           teamRunProvider,
         },
         onProgress: (update) => {

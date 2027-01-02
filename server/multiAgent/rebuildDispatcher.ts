@@ -170,6 +170,7 @@ export function createRebuildDispatcher(config: RebuildDispatcherConfig = {}) {
         externalBuildId: record.buildId,
         maxRetries: record.maxRetries,
         ...(record.overlayArtifactId ? { overlayArtifactId: record.overlayArtifactId } : {}),
+        ...(record.overlayManifestSha256 ? { overlayManifestSha256: record.overlayManifestSha256 } : {}),
         ...(Array.isArray(record.edits) && record.edits.length > 0 ? { edits: record.edits } : {}),
         ...(record.allowUnsignedOutput === true ? { allowUnsignedOutput: true } : {}),
         ...(Array.isArray(record.splitEntries) && record.splitEntries.length > 0

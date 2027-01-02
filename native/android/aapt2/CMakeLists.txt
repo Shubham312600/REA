@@ -71,12 +71,37 @@ target_link_libraries(rea_aapt2 PRIVATE
 )
 
 if(REA_AAPT2_SOURCE_DIR)
-  if(NOT EXISTS "${REA_AAPT2_SOURCE_DIR}/include/aapt2/Main.h" AND NOT EXISTS "${REA_AAPT2_SOURCE_DIR}/include/aapt2_embed.h")
-    message(FATAL_ERROR "REA_AAPT2_SOURCE_DIR='${REA_AAPT2_SOURCE_DIR}' is missing expected AAPT2 headers.")
+  if(NOT REA_AAPT2_REVISION OR REA_AAPT2_REVISION STREQUAL "unset")
+    message(FATAL_ERROR
+      "REA_AAPT2_REVISION must be set to a pinned AOSP commit or tag when linking REA_AAPT2_SOURCE_DIR."
+    )
+  endif()
+  if(NOT EXISTS "${REA_AAPT2_SOURCE_DIR}/include/aapt2_embed.h")
+    message(FATAL_ERROR
+      "REA_AAPT2_SOURCE_DIR='${REA_AAPT2_SOURCE_DIR}' is missing required header include/aapt2_embed.h "
+      "(referenced by src/aapt2_runner.cpp)."
+    )
+  endif()
+  set(REA_AAPT2_LIB_DIR "${REA_AAPT2_SOURCE_DIR}/lib/${ANDROID_ABI}")
+  if(NOT IS_DIRECTORY "${REA_AAPT2_LIB_DIR}")
+    message(FATAL_ERROR
+      "REA_AAPT2_SOURCE_DIR is missing prebuilt static library directory '${REA_AAPT2_LIB_DIR}'."
+    )
+  endif()
+  set(REA_MISSING_ARCHIVES "")
+  foreach(REA_REQ_LIB aapt2_embed androidfw base ziparchive protobuf-lite expat)
+    if(NOT EXISTS "${REA_AAPT2_LIB_DIR}/lib${REA_REQ_LIB}.a")
+      list(APPEND REA_MISSING_ARCHIVES "lib${REA_REQ_LIB}.a")
+    endif()
+  endforeach()
+  if(REA_MISSING_ARCHIVES)
+    message(FATAL_ERROR
+      "Missing required AOSP AAPT2 static archives in '${REA_AAPT2_LIB_DIR}': ${REA_MISSING_ARCHIVES}"
+    )
   endif()
   target_compile_definitions(rea_aapt2 PRIVATE REA_HAVE_AOSP_AAPT2=1)
   target_include_directories(rea_aapt2 PRIVATE "${REA_AAPT2_SOURCE_DIR}/include")
-  target_link_directories(rea_aapt2 PRIVATE "${REA_AAPT2_SOURCE_DIR}/lib/${ANDROID_ABI}")
+  target_link_directories(rea_aapt2 PRIVATE "${REA_AAPT2_LIB_DIR}")
   target_link_libraries(rea_aapt2 PRIVATE
     aapt2_embed
     androidfw
