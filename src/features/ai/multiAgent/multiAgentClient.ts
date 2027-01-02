@@ -226,6 +226,7 @@ export type LocalToolRunnerFn = (
   toolName: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  onProgress?: (message: string, progressPercent?: number) => void,
 ) => Promise<{
   ok: boolean;
   summary: string;
@@ -1025,8 +1026,37 @@ export async function drainPendingClientTools(params: {
     }
 
     const startedMs = nowMsFn();
+    let lastHeartbeatSentMs = startedMs;
+    let lastHeartbeatPct = 10;
+    const emitProgress = (message: string, progressPercent?: number) => {
+      if (typeof client.reportClientToolProgress !== 'function') return;
+      const now = nowMsFn();
+      const clampedPct =
+        typeof progressPercent === 'number' && Number.isFinite(progressPercent)
+          ? Math.max(10, Math.min(94, Math.round(progressPercent)))
+          : lastHeartbeatPct;
+      if (now - lastHeartbeatSentMs < 1_500 && clampedPct - lastHeartbeatPct < 5) {
+        return;
+      }
+      lastHeartbeatSentMs = now;
+      lastHeartbeatPct = clampedPct;
+      void client
+        .reportClientToolProgress(
+          runId,
+          req.requestId,
+          {
+            nonce: req.nonce,
+            status: 'running',
+            ...(sessionId ? { sessionId } : {}),
+            progressPercent: clampedPct,
+            message: redactPotentialSecrets(message).slice(0, 280),
+          },
+          signal,
+        )
+        .catch(() => {});
+    };
     try {
-      const outcome = await toolRunner(req.toolName, req.arguments, signal);
+      const outcome = await toolRunner(req.toolName, req.arguments, signal, emitProgress);
       const durationMs = Math.max(0, nowMsFn() - startedMs);
 
       if (typeof client.reportClientToolProgress === 'function') {

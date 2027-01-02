@@ -1553,6 +1553,47 @@ export class MultiAgentOrchestrator {
             });
             continue;
           }
+          const hasHardCodespaceBlocker = observedToolExecutions.some(
+            (e) =>
+              !e.ok &&
+              /NOT_CONFIGURED|AUTH_REQUIRED|SIGNING_PROFILE_NOT_CONFIGURED|FORBIDDEN_ORIGIN|ORIGIN_NOT_ALLOWED/i.test(
+                `${e.error ?? ''} ${e.summary}`,
+              ),
+          );
+          if (
+            !interimCheck.ok &&
+            interimCheck.executionMode === 'codespace' &&
+            (interimCheck.missingTools.length > 0 || interimCheck.missingStages.length > 0) &&
+            !hasHardCodespaceBlocker
+          ) {
+            missingToolNudges += 1;
+            const missingParts: string[] = [];
+            if (interimCheck.missingTools.length > 0) {
+              missingParts.push(`tools: ${interimCheck.missingTools.join(', ')}`);
+            }
+            if (interimCheck.missingStages.length > 0) {
+              missingParts.push(`stages: ${interimCheck.missingStages.join(', ')}`);
+            }
+            const nudgeText = `You stopped before executing all required Codespace build tools and stages. Missing ${missingParts.join('; ')}. Pass inputArtifactId from codespace_upload_active_apk to DECODE_AND_STAGE, execute PACKAGE_APK, ZIPALIGN, SIGN_APK (with registerOutputArtifact: true), and VERIFY_OUTPUT, and finish by calling codespace_download_artifact with the signed artifactId. Continue now by calling the next required tool, or if genuinely blocked explain the exact tool error.`;
+            workingSteps.push({
+              type: 'user_input',
+              content: [{ type: 'text', text: nudgeText }],
+            });
+            await this.store.appendEvent({
+              id: this.nextId('evt'),
+              runId: run.id,
+              taskId: task.taskId,
+              agentId: task.assignedAgent,
+              eventType: 'AGENT_PROGRESS',
+              safePayload: {
+                message: `Continuing Codespace compile pipeline (${missingToolNudges}/${maxMissingToolNudges}) — missing ${missingParts.join('; ')}`,
+                missingTools: interimCheck.missingTools,
+                missingStages: interimCheck.missingStages,
+              },
+              createdAt: roundFinishIso,
+            });
+            continue;
+          }
         }
         break;
       }
@@ -1602,9 +1643,15 @@ export class MultiAgentOrchestrator {
             data: brokerRes.result,
           };
         } else if (brokerRes.status === 'PENDING_CLIENT_EXECUTION') {
+          const isTransferTool =
+            toolName === 'codespace_upload_active_apk' ||
+            toolName === 'codespace_download_artifact';
+          const effectiveTimeoutMs = isTransferTool
+            ? Math.min(600_000, Math.max(180_000, clientToolTimeoutMs))
+            : clientToolTimeoutMs;
           const waited = await this.toolBroker.waitForClientToolResult(
             brokerRes.requestId,
-            clientToolTimeoutMs,
+            effectiveTimeoutMs,
           );
           toolPayload = {
             ok: waited.ok,
@@ -1741,9 +1788,11 @@ export class MultiAgentOrchestrator {
         .map((e) => `Prerequisite tool "${e.toolName}" failed: ${e.error ?? e.summary}.`);
       const helperHint = failedHelperNotes.length > 0 ? ` ${failedHelperNotes.join(' ')}` : '';
       const unreachableHint = completionCheck.reasons.some((r) =>
-        /WORKER_UNREACHABLE/i.test(r),
+        /WORKER_UNREACHABLE|NETWORK_ERROR|REQUEST_TIMEOUT|ORIGIN_NOT_ALLOWED|FORBIDDEN_ORIGIN|CORS|AUTH_REQUIRED/i.test(
+          r,
+        ),
       )
-        ? ' Next step: start the remote Codespaces rebuild worker and verify REA_REBUILD_WORKER_URL / REA_REBUILD_BEARER_TOKEN, or retry on Android using the on-device pure-JVM pipeline (native_check_toolchain -> native_stage_snapshot -> native_assemble_smali -> native_package_apk -> native_zipalign_apk -> native_sign_apk -> native_verify_apk).'
+        ? ' Next step: verify backend URL & REA_ALLOWED_ORIGINS/CORS settings, ensure you are signed in with a valid session, start the remote Codespaces rebuild worker (REA_REBUILD_WORKER_URL / REA_REBUILD_BEARER_TOKEN), or retry on Android using the on-device pure-JVM pipeline (native_check_toolchain -> native_stage_snapshot -> native_assemble_smali -> native_package_apk -> native_zipalign_apk -> native_sign_apk -> native_verify_apk).'
         : '';
       const errorMsg = `Task "${task.title}" blocked from completion — missing required verified execution evidence: ${completionCheck.reasons.join(' ')}${helperHint}${unreachableHint}`;
       await this.store.appendEvent({

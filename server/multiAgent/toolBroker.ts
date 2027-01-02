@@ -154,7 +154,12 @@ export class CentralToolBroker {
   private readonly pendingClient = new Map<string, PendingClientToolRequest>();
   private readonly clientWaiters = new Map<
     string,
-    { resolve: (outcome: ClientToolWaitOutcome) => void; timer: ReturnType<typeof setTimeout> }
+    {
+      resolve: (outcome: ClientToolWaitOutcome) => void;
+      timer: ReturnType<typeof setTimeout>;
+      idleTimeoutMs: number;
+      deadlineMs: number;
+    }
   >();
   private seq = 0;
 
@@ -876,6 +881,28 @@ export class CentralToolBroker {
       mem.lastHeartbeatAt = res.request.lastHeartbeatAt;
     }
 
+    const activeWaiter = this.clientWaiters.get(input.requestId);
+    if (activeWaiter) {
+      const remainingMs = activeWaiter.deadlineMs - Date.now();
+      if (remainingMs > 0) {
+        clearTimeout(activeWaiter.timer);
+        const nextDelayMs = Math.max(500, Math.min(activeWaiter.idleTimeoutMs, remainingMs));
+        activeWaiter.timer = setTimeout(() => {
+          this.clientWaiters.delete(input.requestId);
+          this.pendingClient.delete(input.requestId);
+          void this.store.updateToolRequestStatus(input.requestId, 'expired', new Date().toISOString());
+          activeWaiter.resolve({
+            ok: false,
+            summary: `Timed out waiting for browser workstation tool execution (${Math.round(activeWaiter.idleTimeoutMs / 1000)}s idle).`,
+            result: null,
+            evidenceId: null,
+            timedOut: true,
+            error: 'CLIENT_TOOL_TIMEOUT',
+          });
+        }, nextDelayMs);
+      }
+    }
+
     if (!res.deduplicated) {
       await this.store.appendEvent({
         id: `evt_ctool_prog_${Date.now()}_${this.nextSeq()}`,
@@ -965,6 +992,9 @@ export class CentralToolBroker {
       this.clientWaiters.delete(requestId);
     }
     const clampedMs = Math.max(500, Math.min(timeoutMs, DEFAULT_CLIENT_REQUEST_TTL_MS));
+    const pendingRec = this.pendingClient.get(requestId);
+    const deadlineMs = pendingRec?.expiresAtMs ?? Date.now() + DEFAULT_CLIENT_REQUEST_TTL_MS;
+    const effectiveInitialMs = Math.max(500, Math.min(clampedMs, deadlineMs - Date.now()));
     return new Promise<ClientToolWaitOutcome>((resolve) => {
       const timer = setTimeout(() => {
         this.clientWaiters.delete(requestId);
@@ -978,8 +1008,13 @@ export class CentralToolBroker {
           timedOut: true,
           error: 'CLIENT_TOOL_TIMEOUT',
         });
-      }, clampedMs);
-      this.clientWaiters.set(requestId, { resolve, timer });
+      }, effectiveInitialMs);
+      this.clientWaiters.set(requestId, {
+        resolve,
+        timer,
+        idleTimeoutMs: clampedMs,
+        deadlineMs,
+      });
     });
   }
 

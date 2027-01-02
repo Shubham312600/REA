@@ -61,6 +61,7 @@ import {
 import {
   CodespaceWorkerError,
   deleteCodespaceArtifact,
+  abortCodespaceUpload,
   finalizeCodespaceUpload,
   getCodespaceArtifactMeta,
   initCodespaceUpload,
@@ -489,8 +490,15 @@ async function startServer() {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-Requested-With, X-Chunk-Sha256, Range',
+        );
+        res.setHeader(
+          'Access-Control-Expose-Headers',
+          'X-Artifact-Sha256, Content-Range, Accept-Ranges, Content-Length, Content-Disposition',
+        );
         res.setHeader('Access-Control-Max-Age', '600');
       } else {
         res.status(403).json({
@@ -684,9 +692,10 @@ async function startServer() {
     };
   }
 
-  // Attach verified Firebase Auth user for persistent cross-session run ownership
-  // while preserving 64-hex session cookies and GitHub OAuth tokens.
-  app.use('/api/ai', async (req, _res, next) => {
+  // Attach verified Firebase Auth user for persistent cross-session ownership
+  // across Team AI, Codespaces worker proxy, and shared rebuild jobs while
+  // preserving 64-hex session cookies and GitHub OAuth tokens.
+  const attachFirebaseUser: express.RequestHandler = async (req, _res, next) => {
     const authHeader = req.headers.authorization;
     if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
       const token = authHeader.slice(7).trim();
@@ -709,7 +718,10 @@ async function startServer() {
       }
     }
     next();
-  });
+  };
+  app.use('/api/ai', attachFirebaseUser);
+  app.use('/api/github/codespaces', attachFirebaseUser);
+  app.use('/api/rebuild-jobs', attachFirebaseUser);
 
   app.get('/api/ai/ready', async (_req, res) => {
     const report = await checkDatabaseReadiness();
@@ -1805,6 +1817,41 @@ async function startServer() {
         tenantAssertion: tenantAuth.tenantAssertion,
       });
       res.status(201).json({ ok: true, artifact });
+    } catch (err) {
+      handleCodespaceWorkerError(res, err);
+    }
+  });
+
+  app.delete('/api/github/codespaces/worker/uploads/:uploadId', async (req, res) => {
+    if (!isTrustedMutationOrigin(req)) {
+      res.status(403).json({ ok: false, code: 'FORBIDDEN_ORIGIN', message: 'Forbidden origin.' });
+      return;
+    }
+    const workerUrl = process.env['REA_REBUILD_WORKER_URL']?.trim() ?? '';
+    const bearerToken = process.env['REA_REBUILD_BEARER_TOKEN']?.trim() ?? '';
+    if (!workerUrl || !bearerToken) {
+      res.status(503).json({
+        ok: false,
+        code: 'NOT_CONFIGURED',
+        message: 'Set REA_REBUILD_WORKER_URL and REA_REBUILD_BEARER_TOKEN on the backend server before aborting uploads.',
+      });
+      return;
+    }
+    const uploadId = String(req.params.uploadId ?? '').trim();
+    if (!isValidTransferId(uploadId)) {
+      res.status(400).json({ ok: false, code: 'INVALID_INPUT', message: 'Invalid uploadId.' });
+      return;
+    }
+    const tenantAuth = buildCodespaceTenantAssertion(req);
+    if (!tenantAuth.ok) {
+      res.status(tenantAuth.status).json({ ok: false, code: tenantAuth.code, message: tenantAuth.message });
+      return;
+    }
+    try {
+      const result = await abortCodespaceUpload(workerUrl, bearerToken, uploadId, {
+        tenantAssertion: tenantAuth.tenantAssertion,
+      });
+      res.json({ ok: true, aborted: result.aborted, uploadId: result.uploadId });
     } catch (err) {
       handleCodespaceWorkerError(res, err);
     }

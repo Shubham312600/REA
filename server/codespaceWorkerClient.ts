@@ -637,6 +637,44 @@ export async function finalizeCodespaceUpload(
   return json.artifact as WorkerStoredArtifact;
 }
 
+export async function abortCodespaceUpload(
+  workerUrl: string,
+  bearerToken: string,
+  uploadId: string,
+  options?: WorkerClientOptions,
+): Promise<{ aborted: true; uploadId: string }> {
+  const { baseUrl, token } = assertConfiguredWorker(workerUrl, bearerToken);
+  if (!isValidTransferId(uploadId)) {
+    throw new CodespaceWorkerError('INVALID_INPUT', 400, 'Invalid uploadId.');
+  }
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
+  let res: Response;
+  try {
+    res = await fetchImpl(`${baseUrl}/v1/rebuild/uploads/${encodeURIComponent(uploadId)}`, {
+      method: 'DELETE',
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: buildWorkerAuthHeaders(
+        token,
+        { Accept: 'application/json' },
+        options?.tenantAssertion,
+      ),
+    });
+  } catch (err) {
+    throw new CodespaceWorkerError(
+      'WORKER_UNREACHABLE',
+      502,
+      err instanceof Error ? err.message : 'Unable to reach Codespace rebuild worker.',
+    );
+  }
+  const json = await parseWorkerJson(res);
+  if (!res.ok || json.ok === false) {
+    throwForWorkerHttpError(res, json, `Worker upload abort failed (HTTP ${res.status}).`);
+  }
+  return { aborted: true, uploadId };
+}
+
 export async function getCodespaceArtifactMeta(
   workerUrl: string,
   bearerToken: string,

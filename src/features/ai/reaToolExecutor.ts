@@ -74,9 +74,11 @@ import {
   getCodespaceStatusClient,
   getCodespaceWorkerHealthClient,
   listCodespacesClient,
+  resolveCodespaceAuthHeaders,
   runCodespaceWorkerStageClient,
   startCodespaceClient,
   stopCodespaceClient,
+  type CodespaceAuthTokenProvider,
 } from '../github/codespacesClient';
 import {
   downloadAndVerifyCodespaceArtifact,
@@ -93,7 +95,6 @@ import {
 import type { MultiAgentRunSnapshot } from './multiAgent/multiAgentClient';
 import type { RunRecord } from './multiAgent/types';
 import { resolveAiApiUrl } from './reaAgentClient';
-import { getStoredNativeSessionToken } from '../github/githubClient';
 import {
   assessJsDecompileCompleteness,
   tryRouteDecompileToNativeBaksmali,
@@ -124,7 +125,11 @@ export interface ReaToolExecutionContext {
   appendLog: (level: LogLevel, tag: string, message: string, diagnosticId?: string) => LogEntry | null;
   showSnackbar: (message: string) => void;
   onToolProgress?: (statusText: string) => void;
+  /** Optional structured progress callback for long-running transfers. */
+  onToolProgressDetail?: (detail: { message: string; percent?: number }) => void;
   signal?: AbortSignal;
+  /** Optional caller auth token provider (Firebase ID token or in-memory Team AI session token). */
+  getAuthToken?: CodespaceAuthTokenProvider;
   /** Optional live Multi-Agent Team backend hooks so Chat AI can fetch fresh server runs/reports. */
   teamRunProvider?: {
     listRuns?: () => Promise<RunRecord[]>;
@@ -2658,20 +2663,26 @@ export async function executeReaTool(
           bytes: archiveBytes,
           chunkSizeBytes: chunkSizeRaw,
           signal: ctx.signal,
+          getAuthToken: ctx.getAuthToken,
           onProgress: (p) => {
             if (p.phase === 'uploading' && p.totalChunks) {
-              ctx.onToolProgress?.(
-                `Uploading chunk ${p.chunkIndex}/${p.totalChunks} (${p.percent}%)…`,
-              );
+              const msg = `Uploading chunk ${p.chunkIndex}/${p.totalChunks} (${p.percent}%)…`;
+              ctx.onToolProgress?.(msg);
+              ctx.onToolProgressDetail?.({ message: msg, percent: p.percent });
             } else if (p.phase === 'finalizing') {
-              ctx.onToolProgress?.('Verifying uploaded APK on Codespace worker…');
+              const msg = 'Verifying uploaded APK on Codespace worker…';
+              ctx.onToolProgress?.(msg);
+              ctx.onToolProgressDetail?.({ message: msg, percent: 94 });
             }
           },
         });
         if (!uploaded.ok) {
+          const detail = redactPotentialSecrets(uploaded.message || '').trim();
           return {
             ok: false,
-            summary: `Failed to upload "${fileName}" to Codespace worker (${uploaded.code}).`,
+            summary: detail
+              ? `Failed to upload "${fileName}" to Codespace worker (${uploaded.code}): ${detail}`
+              : `Failed to upload "${fileName}" to Codespace worker (${uploaded.code}).`,
             data: { code: uploaded.code, error: uploaded.message, status: uploaded.status },
           };
         }
@@ -2705,18 +2716,26 @@ export async function executeReaTool(
           artifactId,
           expectedSha256,
           signal: ctx.signal,
+          getAuthToken: ctx.getAuthToken,
           onProgress: (p) => {
             if (p.phase === 'downloading' && p.percent > 0) {
-              ctx.onToolProgress?.(`Downloading built APK (${p.percent}%)…`);
+              const msg = `Downloading built APK (${p.percent}%)…`;
+              ctx.onToolProgress?.(msg);
+              ctx.onToolProgressDetail?.({ message: msg, percent: p.percent });
             } else if (p.phase === 'verifying') {
-              ctx.onToolProgress?.('Verifying downloaded APK SHA-256…');
+              const msg = 'Verifying downloaded APK SHA-256…';
+              ctx.onToolProgress?.(msg);
+              ctx.onToolProgressDetail?.({ message: msg, percent: 94 });
             }
           },
         });
         if (!downloaded.ok) {
+          const detail = redactPotentialSecrets(downloaded.message || '').trim();
           return {
             ok: false,
-            summary: `Failed to download/verify artifact "${artifactId}" (${downloaded.code}).`,
+            summary: detail
+              ? `Failed to download/verify artifact "${artifactId}" (${downloaded.code}): ${detail}`
+              : `Failed to download/verify artifact "${artifactId}" (${downloaded.code}).`,
             data: { code: downloaded.code, error: downloaded.message, status: downloaded.status },
           };
         }
@@ -2758,11 +2777,10 @@ export async function executeReaTool(
             },
           };
         }
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        const sessionToken = getStoredNativeSessionToken();
-        if (sessionToken && /^[a-f0-9]{64}$/.test(sessionToken)) {
-          headers['Authorization'] = `Bearer ${sessionToken}`;
-        }
+        const headers = await resolveCodespaceAuthHeaders(
+          { 'Content-Type': 'application/json' },
+          ctx.getAuthToken,
+        );
         const payload: Record<string, unknown> = {
           projectId,
           sourceApkSha256,
@@ -2847,11 +2865,7 @@ export async function executeReaTool(
             data: { error: 'Provide buildId returned by start_apk_rebuild, or use action: "list".' },
           };
         }
-        const headers: Record<string, string> = {};
-        const sessionToken = getStoredNativeSessionToken();
-        if (sessionToken && /^[a-f0-9]{64}$/.test(sessionToken)) {
-          headers['Authorization'] = `Bearer ${sessionToken}`;
-        }
+        const headers = await resolveCodespaceAuthHeaders(undefined, ctx.getAuthToken);
         let path = '/api/rebuild-jobs';
         if (action === 'list') {
           path = projectId

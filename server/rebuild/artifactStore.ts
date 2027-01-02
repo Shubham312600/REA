@@ -550,6 +550,26 @@ export function createHostArtifactStore(options: ArtifactStoreOptions) {
     return { ok: true, data: toPublicArtifact(record) };
   }
 
+  function abortUpload(
+    uploadId: string,
+    requesterOwnerId: string,
+  ): RebuildServiceResult<{ aborted: true; uploadId: string }> {
+    cleanupExpired();
+    const session = uploads.get(uploadId);
+    if (!session) {
+      return { ok: false, code: 'UPLOAD_NOT_FOUND', status: 404, message: 'Upload session not found or already cleaned up.' };
+    }
+    if (session.ownerId !== requesterOwnerId) {
+      return { ok: false, code: 'FORBIDDEN', status: 403, message: 'Cannot abort another owner’s upload.' };
+    }
+    if (session.finalized) {
+      return { ok: false, code: 'UPLOAD_ALREADY_FINALIZED', status: 409, message: 'Upload session is already finalized.' };
+    }
+    safeRmDirInside(workspaceRoot, session.sessionDir);
+    uploads.delete(uploadId);
+    return { ok: true, data: { aborted: true, uploadId } };
+  }
+
   async function registerExistingWorkspaceFile(input: {
     ownerId: string;
     projectId: string;
@@ -559,6 +579,20 @@ export function createHostArtifactStore(options: ArtifactStoreOptions) {
     cleanupExpired();
     if (!isSafeId(input.ownerId) || !isSafeId(input.projectId)) {
       return { ok: false, code: 'INVALID_IDENTIFIER', status: 400, message: 'Invalid owner or project identifier.' };
+    }
+    const normalizedNamespace = input.relativePath.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+    if (
+      (normalizedNamespace.startsWith('artifacts/') &&
+        !normalizedNamespace.startsWith(`artifacts/${input.ownerId}/`)) ||
+      (normalizedNamespace.startsWith('projects/') &&
+        !normalizedNamespace.startsWith(`projects/${input.ownerId}/`))
+    ) {
+      return {
+        ok: false,
+        code: 'FORBIDDEN',
+        status: 403,
+        message: 'Cannot register artifact inside another tenant namespace.',
+      };
     }
     const resolved = resolveSafeContainedPath(workspaceRoot, input.relativePath);
     if (!resolved || !existsSync(resolved)) {
@@ -684,6 +718,7 @@ export function createHostArtifactStore(options: ArtifactStoreOptions) {
     initUpload,
     writeUploadChunk,
     finalizeUpload,
+    abortUpload,
     registerExistingWorkspaceFile,
     getArtifact,
     findArtifactBySha256,

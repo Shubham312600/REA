@@ -1,4 +1,40 @@
-# REA v2.2.4 (`versionCode: 281`, tag `v2.2.4`)
+# REA v2.2.8 (`versionCode: 285`, tag `v2.2.8`)
+
+- **Version:** `2.2.8` (`versionCode: 285`, tag `v2.2.8`)
+- **Release `v2.2.8` — Team AI ↔ Codespaces Batch 4 (Origin/Backend Defaults & End-to-End Regression Gate):**
+  - **Worker Launcher Origin Hygiene (`scripts/start-codespace-worker.sh`):** Removed the stale hardcoded `ais-pre-` preview origin default, rejected wildcard `*` explicitly (fail-closed), and printed clear server-to-server vs direct-browser origin guidance when `REA_REBUILD_ALLOWED_ORIGIN` is unset.
+  - **Backend Health & Default-URL Diagnostics (`src/features/ai/reaAgentClient.ts`):** Added `getEffectiveAiBackendUrlInfo()` (`stored` / `env` / `default_android` / `same_origin`), separated `REQUEST_TIMEOUT` from `NETWORK_ERROR` in `checkReaAiHealth()`, and surfaced explicit CORS (`REA_ALLOWED_ORIGINS`) and default-Android-backend guidance when health probes fail.
+  - **End-to-End Regression Gate:** Added `src/engines/codespaceBatch4OriginAndRegression.test.ts` and validated the launcher script, Codespaces/Team AI/rebuild test suites, server typecheck, frontend build, and lint together.
+  - Release decision remains **`NO-GO`** pending external gates (GitHub Actions Kotlin compilation & signed APK build for `v2.2.8`, AOSP prebuilt static libs for real `librea_aapt2.so`, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests).
+
+## Previous Release — REA v2.2.7 (`versionCode: 284`, tag `v2.2.7`)
+
+- **Version:** `2.2.7` (`versionCode: 284`, tag `v2.2.7`)
+- **Release `v2.2.7` — Team AI ↔ Codespaces Batch 3 (Orchestration & Worker Artifact Integrity):**
+  - **Fail-Closed Stage Artifact Registration (`server/rebuild/hostServer.ts`):** `POST /v1/rebuild/stage` now surfaces `registerExistingWorkspaceFile()` errors directly (HTTP status, code, and message) instead of silently returning `200 ok: true` without an `artifactId`, and rejects cross-tenant `projects/` output paths before invoking `executeStage`.
+  - **Tenant Namespace Enforcement (`server/rebuild/artifactStore.ts`):** `registerExistingWorkspaceFile()` now rejects any `artifacts/` or `projects/` path outside `ownerId`'s own namespace with `403 FORBIDDEN` prior to file existence checks (avoiding cross-tenant existence oracles) while preserving root-relative workspace paths.
+  - **Codespace Auto-Continue Nudge (`src/features/ai/multiAgent/completionEvidence.ts`, `server/multiAgent/orchestrator.ts`):** Included `executionMode` on Codespace completion evidence results and extended the bounded `task_dev_compile` auto-continue nudge to Codespace mode when required tools or rebuild stages are missing, while skipping unrecoverable config/auth/origin blockers (`NOT_CONFIGURED`, `AUTH_REQUIRED`, `SIGNING_PROFILE_NOT_CONFIGURED`, `FORBIDDEN_ORIGIN`, `ORIGIN_NOT_ALLOWED`).
+  - Release decision remains **`NO-GO`** pending external gates (GitHub Actions Kotlin compilation & signed APK build for `v2.2.7`, AOSP prebuilt static libs for real `librea_aapt2.so`, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests).
+
+## Previous Release — REA v2.2.6 (`versionCode: 283`, tag `v2.2.6`)
+
+- **Version:** `2.2.6` (`versionCode: 283`, tag `v2.2.6`)
+- **Release `v2.2.6` — Team AI ↔ Codespaces Batch 2 (Upload Reliability, Heartbeats & Error Clarity):**
+  - **Upload Abort Cleanup (`server/rebuild/artifactStore.ts`, `server/rebuild/hostServer.ts`, `server/codespaceWorkerClient.ts`, `server.ts`):** Added owner-scoped `abortUpload()` and `DELETE /v1/rebuild/uploads/:uploadId` / `DELETE /api/github/codespaces/worker/uploads/:uploadId` so cancelled or failed uploads immediately remove temporary chunks and free the 5-upload quota slot.
+  - **Timeouts, Backoff & Error Classification (`src/features/github/codespacesClient.ts`, `src/features/github/codespacesArtifactBridge.ts`, `src/features/ai/reaToolExecutor.ts`):** Added linked per-request timeouts (`REQUEST_TIMEOUT` / `ABORTED` / `NETWORK_ERROR` with CORS hint), forwarded `AbortSignal` across init/chunk/finalize, added abort-aware exponential retry backoff with best-effort session cleanup on failure, and surfaced redacted error messages directly in upload/download summaries.
+  - **Live Progress Heartbeats & Recovery Hints (`src/features/ai/multiAgent/multiAgentClient.ts`, `src/components/ai/MultiAgentControlRoom.tsx`, `server/multiAgent/toolBroker.ts`, `server/multiAgent/orchestrator.ts`):** Streamed throttled progress heartbeats to refresh active client-tool idle timers within the overall TTL deadline, gave upload/download tools an extended timeout window, and broadened `unreachableHint` to match `NETWORK_ERROR`, `REQUEST_TIMEOUT`, `CORS`, and `AUTH_REQUIRED`.
+  - Release decision remains **`NO-GO`** pending external gates (GitHub Actions Kotlin compilation & signed APK build for `v2.2.6`, AOSP prebuilt static libs for real `librea_aapt2.so`, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests).
+
+## Previous Release — REA v2.2.5 (`versionCode: 282`, tag `v2.2.5`)
+
+- **Version:** `2.2.5` (`versionCode: 282`, tag `v2.2.5`)
+- **Release `v2.2.5` — Team AI ↔ Codespaces Batch 1 (CORS, Auth & Tenant Alignment):**
+  - **Server `/api` CORS Fix (`server.ts`):** Added `PUT` to `Access-Control-Allow-Methods`, added `X-Chunk-Sha256` and `Range` to `Access-Control-Allow-Headers`, and added `Access-Control-Expose-Headers` (`X-Artifact-Sha256`, `Content-Range`, `Accept-Ranges`, `Content-Length`, `Content-Disposition`) so cross-origin chunked uploads and artifact downloads stop failing preflight with `NETWORK_ERROR`.
+  - **Unified Caller Auth & Tenant Identity (`server.ts`, `src/features/github/codespacesClient.ts`, `src/features/github/codespacesArtifactBridge.ts`, `src/features/ai/reaToolExecutor.ts`, `src/components/ai/MultiAgentControlRoom.tsx`):** Extracted Firebase Bearer auth middleware (`attachFirebaseUser`) and mounted it on `/api/ai`, `/api/github/codespaces`, and `/api/rebuild-jobs`; added `resolveCodespaceAuthHeaders` and forwarded Team AI's caller token (Firebase ID token or in-memory session token) consistently across upload init/chunk/finalize, artifact metadata/download, and shared rebuild job requests.
+  - **Worker CORS Header (`server/rebuild/hostServer.ts`):** Added `X-REA-Tenant-Assertion` to the strict origin-checked `Access-Control-Allow-Headers`.
+  - Release decision remains **`NO-GO`** pending external gates (GitHub Actions Kotlin compilation & signed APK build for `v2.2.5`, AOSP prebuilt static libs for real `librea_aapt2.so`, Firebase Android SHA-1/SHA-256 registration, and physical Android 12–16 device acceptance tests).
+
+## Previous Release — REA v2.2.4 (`versionCode: 281`, tag `v2.2.4`)
 
 - **Version:** `2.2.4` (`versionCode: 281`, tag `v2.2.4`)
 - **Release `v2.2.4` — On-Device DEX Auto-Extraction & Smali Failure Diagnostics Fix:**

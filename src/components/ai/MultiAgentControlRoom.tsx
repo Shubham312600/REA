@@ -385,9 +385,16 @@ export function MultiAgentControlRoom({
       runId: activeRunId,
       autoResume: true,
       activeIntervalMs: 600,
-      toolRunner: async (toolName, args, signal) => {
+      toolRunner: async (toolName, args, signal, onProgress) => {
         const res = await executeReaTool(
-          { ...toolContextRef.current, activeProjectIdRef, signal },
+          {
+            ...toolContextRef.current,
+            activeProjectIdRef,
+            signal,
+            getAuthToken: async () => (await getFirebaseIdTokenOrNull()) ?? client.getSessionToken(),
+            onToolProgress: (msg) => onProgress?.(msg),
+            onToolProgressDetail: (detail) => onProgress?.(detail.message, detail.percent),
+          },
           toolName,
           args,
         );

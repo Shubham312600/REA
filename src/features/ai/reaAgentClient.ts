@@ -42,13 +42,17 @@ export class AiApiError extends Error {
   }
 }
 
+export type AiBackendUrlSource = 'stored' | 'env' | 'default_android' | 'same_origin';
+
 export interface AiHealthStatus {
   ok: boolean;
   configured: boolean;
   model: string;
   toolCount: number;
-  errorCode?: 'BACKEND_NOT_CONNECTED' | 'NETWORK_ERROR' | 'HTTP_ERROR';
+  errorCode?: 'BACKEND_NOT_CONNECTED' | 'NETWORK_ERROR' | 'REQUEST_TIMEOUT' | 'HTTP_ERROR';
   endpoint?: string;
+  backendSource?: AiBackendUrlSource;
+  usingDefaultAndroidBackend?: boolean;
   error?: string;
 }
 
@@ -191,12 +195,32 @@ export function setStoredAiBackendUrl(
   return normalized;
 }
 
+export function getEffectiveAiBackendUrlInfo(overrides?: {
+  storedUrl?: string | null;
+  envUrl?: string | null;
+  origin?: string;
+  isDev?: boolean;
+}): { url: string | null; source: AiBackendUrlSource } {
+  const stored =
+    overrides && 'storedUrl' in overrides
+      ? normalizeAiApiBaseUrl(overrides.storedUrl)
+      : getStoredAiBackendUrl();
+  if (stored) return { url: stored, source: 'stored' };
+
+  const envUrl =
+    overrides && 'envUrl' in overrides
+      ? normalizeAiApiBaseUrl(overrides.envUrl)
+      : normalizeAiApiBaseUrl(getConfiguredAiApiBaseUrl());
+  if (envUrl) return { url: envUrl, source: 'env' };
+
+  if (isCapacitorNativeOrigin(overrides?.origin, overrides?.isDev)) {
+    return { url: DEFAULT_ANDROID_BACKEND_URL, source: 'default_android' };
+  }
+  return { url: null, source: 'same_origin' };
+}
+
 export function getEffectiveAiBackendUrl(): string | null {
-  return (
-    getStoredAiBackendUrl() ??
-    normalizeAiApiBaseUrl(getConfiguredAiApiBaseUrl()) ??
-    (isCapacitorNativeOrigin() ? DEFAULT_ANDROID_BACKEND_URL : null)
-  );
+  return getEffectiveAiBackendUrlInfo().url;
 }
 
 export function resolveAiApiUrl(path: string, rawBase?: string): string {
@@ -306,7 +330,12 @@ export function createFetchTimeoutSignal(
 export async function checkReaAiHealth(
   timeoutMs: number = DEFAULT_AI_HEALTH_TIMEOUT_MS,
 ): Promise<AiHealthStatus> {
-  const endpoint = resolveAiApiUrl('/api/ai/health');
+  const backendInfo = getEffectiveAiBackendUrlInfo();
+  const usingDefaultAndroidBackend = backendInfo.source === 'default_android';
+  const endpoint = resolveAiApiUrl('/api/ai/health', backendInfo.url ?? undefined);
+  const defaultHint = usingDefaultAndroidBackend
+    ? ' Using the built-in default Android backend URL — verify it is running and allows this origin in REA_ALLOWED_ORIGINS, or set a custom Server URL.'
+    : '';
   const abortLink = createFetchTimeoutSignal(timeoutMs);
   try {
     const res = await fetch(endpoint, { cache: 'no-store', signal: abortLink.signal });
@@ -324,8 +353,10 @@ export async function checkReaAiHealth(
         model: REA_AI_MODEL,
         toolCount: 0,
         endpoint,
+        backendSource: backendInfo.source,
+        usingDefaultAndroidBackend,
         errorCode: parsed.isHtmlFallback ? 'BACKEND_NOT_CONNECTED' : 'HTTP_ERROR',
-        error: parsed.error || `AI server returned HTTP ${res.status}.`,
+        error: `${parsed.error || `AI server returned HTTP ${res.status}.`}${defaultHint}`,
       };
     }
 
@@ -336,8 +367,12 @@ export async function checkReaAiHealth(
         model: REA_AI_MODEL,
         toolCount: 0,
         endpoint,
+        backendSource: backendInfo.source,
+        usingDefaultAndroidBackend,
         errorCode: 'HTTP_ERROR',
-        error: redactPotentialSecrets(parsed.data.message || `AI server returned HTTP ${res.status}.`),
+        error: redactPotentialSecrets(
+          `${parsed.data.message || `AI server returned HTTP ${res.status}.`}${defaultHint}`,
+        ),
       };
     }
 
@@ -348,6 +383,8 @@ export async function checkReaAiHealth(
       model: json.model || REA_AI_MODEL,
       toolCount: typeof json.toolCount === 'number' ? json.toolCount : 0,
       endpoint,
+      backendSource: backendInfo.source,
+      usingDefaultAndroidBackend,
     };
   } catch (err) {
     const secs = Math.max(1, Math.round(timeoutMs / 1000));
@@ -358,13 +395,15 @@ export async function checkReaAiHealth(
       model: REA_AI_MODEL,
       toolCount: 0,
       endpoint,
-      errorCode: 'NETWORK_ERROR',
+      backendSource: backendInfo.source,
+      usingDefaultAndroidBackend,
+      errorCode: timedOut ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
       error: redactPotentialSecrets(
         timedOut
-          ? `AI backend (${endpoint}) did not respond within ${secs}s. If hosted on Render Free tier, wake/restart the service in Render Dashboard or set a working Server URL.`
+          ? `AI backend (${endpoint}) did not respond within ${secs}s. If hosted on Render Free tier, wake/restart the service in Render Dashboard or set a working Server URL.${defaultHint}`
           : err instanceof Error
-            ? `${err.message} (If using Render Free tier, wait 30–60s for the server to wake up.)`
-            : 'AI backend server is unreachable.',
+            ? `${err.message} (If using Render Free tier, wait 30–60s for the server to wake up, or check REA_ALLOWED_ORIGINS for CORS.)${defaultHint}`
+            : `AI backend server is unreachable.${defaultHint}`,
       ),
     };
   } finally {

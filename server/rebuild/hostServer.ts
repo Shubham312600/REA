@@ -147,7 +147,10 @@ function setSecurityHeaders(res: ServerResponse, origin: string | undefined, all
   if (allowedOrigin && origin && origin === allowedOrigin) {
     res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Chunk-Sha256, Range');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Authorization, Content-Type, X-Chunk-Sha256, Range, X-REA-Tenant-Assertion',
+    );
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Expose-Headers',
@@ -573,6 +576,26 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
         return;
       }
 
+      // DELETE /v1/rebuild/uploads/:uploadId — owner-scoped cleanup of failed/aborted upload
+      const abortUploadMatch = /^\/v1\/rebuild\/uploads\/([A-Za-z0-9_-]{4,80})$/.exec(pathname);
+      if (req.method === 'DELETE' && abortUploadMatch) {
+        if (!artifactStore) {
+          sendJson(res, 503, {
+            ok: false,
+            code: 'WORKSPACE_NOT_CONFIGURED',
+            message: 'Host rebuild workspaceRoot is not configured for binary uploads.',
+          });
+          return;
+        }
+        const abortRes = artifactStore.abortUpload(abortUploadMatch[1], ownerId);
+        if (!abortRes.ok) {
+          sendJson(res, abortRes.status, { ok: false, code: abortRes.code, message: abortRes.message });
+          return;
+        }
+        sendJson(res, 200, { ok: true, aborted: true, uploadId: abortRes.data.uploadId });
+        return;
+      }
+
       // GET /v1/rebuild/artifacts/:artifactId/download — streaming binary download with Range support
       const downloadMatch = /^\/v1\/rebuild\/artifacts\/([A-Za-z0-9_-]{4,80})\/download$/.exec(pathname);
       if (req.method === 'GET' && downloadMatch) {
@@ -806,9 +829,13 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
 
         // Reject cross-tenant output paths explicitly before invoking the stage executor.
         if (typeof body.outputApkRelativePath === 'string' && body.outputApkRelativePath.trim()) {
-          const candidateOut = body.outputApkRelativePath.trim();
-          const ownedPrefix = `artifacts/${ownerId}/`;
-          if (candidateOut.startsWith('artifacts/') && !candidateOut.startsWith(ownedPrefix)) {
+          const candidateOut = body.outputApkRelativePath.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+          const ownedArtifactsPrefix = `artifacts/${ownerId}/`;
+          const ownedProjectsPrefix = `projects/${ownerId}/`;
+          if (
+            (candidateOut.startsWith('artifacts/') && !candidateOut.startsWith(ownedArtifactsPrefix)) ||
+            (candidateOut.startsWith('projects/') && !candidateOut.startsWith(ownedProjectsPrefix))
+          ) {
             sendJson(res, 403, {
               ok: false,
               code: 'FORBIDDEN',
@@ -869,6 +896,13 @@ export function createHostRebuildServer(config: HostRebuildServerConfig) {
               sha256Hex: registered.data.sha256Hex,
               byteSize: registered.data.byteSize,
             };
+          } else {
+            sendJson(res, registered.status, {
+              ok: false,
+              code: registered.code || 'ARTIFACT_REGISTRATION_FAILED',
+              message: registered.message || 'Stage succeeded, but output artifact registration failed.',
+            });
+            return;
           }
         }
 

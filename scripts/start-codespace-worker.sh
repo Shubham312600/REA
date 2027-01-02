@@ -21,13 +21,18 @@ if [[ "$AUTO_MODE" -eq 1 && -z "${REA_REBUILD_BEARER_TOKEN:-}" ]]; then
   exit 0
 fi
 
+if [[ "${REA_REBUILD_ALLOWED_ORIGIN:-}" == "*" ]]; then
+  echo "ERROR: REA_REBUILD_ALLOWED_ORIGIN must not be '*' (use an exact HTTPS origin)." >&2
+  exit 1
+fi
+export REA_REBUILD_ALLOWED_ORIGIN="${REA_REBUILD_ALLOWED_ORIGIN:-}"
+
 if ! command -v docker >/dev/null 2>&1; then
   echo "ERROR: docker is not installed or not ready yet. Wait a few seconds and retry." >&2
   exit 1
 fi
 
 export REA_REBUILD_BEARER_TOKEN="${REA_REBUILD_BEARER_TOKEN:-$(openssl rand -hex 32)}"
-export REA_REBUILD_ALLOWED_ORIGIN="${REA_REBUILD_ALLOWED_ORIGIN:-https://ais-pre-q3lxnbmsmyuoe76qmrefab-234287674308.asia-east1.run.app}"
 
 SIGNING_ENABLED=0
 if [[ -n "${REA_SIGNING_KEYSTORE_HOST_PATH:-}" ]]; then
@@ -84,7 +89,11 @@ fi
 cat /tmp/rea-health.json
 rm -f /tmp/rea-health.json
 echo ""
-echo "Allowed Origin : ${REA_REBUILD_ALLOWED_ORIGIN}"
+if [[ -n "${REA_REBUILD_ALLOWED_ORIGIN}" ]]; then
+  echo "Allowed Origin : ${REA_REBUILD_ALLOWED_ORIGIN}"
+else
+  echo "Allowed Origin : not set (server-to-server proxy only; set REA_REBUILD_ALLOWED_ORIGIN for direct browser access)"
+fi
 if [[ "$SIGNING_ENABLED" -eq 1 ]]; then
   echo "Signing Profile: configured (${SIGNING_PROFILE_ID:-custom}, password hidden)"
 else

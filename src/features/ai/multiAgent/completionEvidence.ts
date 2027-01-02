@@ -576,6 +576,7 @@ export function evaluateTaskCompletionEvidence(input: {
       missingStages.length === 0 &&
       failedStages.length === 0 &&
       missingArtifacts.length === 0,
+    ...(executionMode ? { executionMode } : {}),
     requiredTools,
     missingTools,
     failedTools,
