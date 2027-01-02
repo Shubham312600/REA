@@ -36,6 +36,7 @@ interface InjectorModule {
     accessibilityEnabled: boolean;
     screenCaptureEnabled: boolean;
     javaVersion: string;
+    aapt2Stage: { ok: boolean; code?: string };
   };
 }
 
@@ -144,6 +145,26 @@ describe('Local Execution Batch 7: Reproducible Android Plugin Injector Upgrade'
       assert.equal(readFileSync(join(tempRoot, 'android', 'app', 'build.gradle'), 'utf8'), snapGradle);
       assert.equal(readFileSync(join(tempRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8'), snapManifest);
       assert.equal(readFileSync(join(pkgDir, 'MainActivity.java'), 'utf8'), snapMain);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('removes stale AAPT2 libraries when the current build has no verified bundle', async () => {
+    const mod = (await import('../../../../scripts/inject-android-plugins.mjs')) as InjectorModule;
+    const tempRoot = mkdtempSync(join(tmpdir(), 'rea-aapt2-stale-'));
+    const staleDir = join(tempRoot, 'android', 'app', 'src', 'main', 'jniLibs', 'arm64-v8a');
+    try {
+      createSyntheticAndroidProject(tempRoot);
+      mkdirSync(staleDir, { recursive: true });
+      const staleLibrary = join(staleDir, 'librea_aapt2.so');
+      writeFileSync(staleLibrary, 'stale-library-from-previous-build');
+
+      const result = mod.injectAndroidPlugins(tempRoot);
+
+      assert.equal(result.aapt2Stage.ok, false);
+      assert.equal(result.aapt2Stage.code, 'AAPT2_NOT_PACKAGED');
+      assert.equal(existsSync(staleLibrary), false);
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
