@@ -176,8 +176,9 @@ jobs:
   build-signed:
     name: Build & Verify Signed Release APK
     needs: verify-debug
+    # Merges to main run verification only. Publishing requires an explicit version tag
+    # or a manually dispatched workflow with public-release confirmation.
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')) ||
       (github.event_name == 'workflow_dispatch' && inputs.confirm_public_release == true)
     runs-on: ubuntu-latest
